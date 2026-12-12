@@ -113,3 +113,63 @@ def parse_game_updates(client, doc_token):
                 tools.append(line)
     return {"record_date": rec_date, "last_update": last, "this_update": this,
             "new": new, "new_total": new_total, "tools": tools}
+
+
+# ---------- 展览活动表：逐展览「新收录/新开幕」 ----------
+def parse_expo_push(client, app_token, table_id=None, open_days=7, new_days=7,
+                    exclude_status=None, max_items=20):
+    """从「展览活动表」逐条判定：
+       new_flag  = 创建时间在近 new_days 天（新收录）
+       open_flag = 活动开始时间在近 open_days 天内、未结束（实际新开幕）
+       命中任一即返回，每条带 record_id（便于端侧逐卡划掉）。"""
+    if not table_id:
+        r = client.get("/open-apis/bitable/v1/apps/%s/tables" % app_token, page_size=100)
+        for t in (r.get("data") or {}).get("items") or []:
+            if t.get("name") == "展览活动表":
+                table_id = t.get("table_id")
+                break
+        if not table_id:
+            raise ValueError("未找到「展览活动表」")
+
+    items, pt = [], None
+    while True:
+        path = "/open-apis/bitable/v1/apps/%s/tables/%s/records?page_size=200" % (app_token, table_id)
+        if pt:
+            path += "&page_token=" + pt
+        r = client.get(path)
+        d = r.get("data") or {}
+        items += d.get("items") or []
+        if d.get("has_more") and d.get("page_token"):
+            pt = d["page_token"]
+        else:
+            break
+
+    now = int(time.time() * 1000)
+    day = 86400 * 1000
+    excl = set(exclude_status or ["不关注"])
+    out = []
+    for it in items:
+        f = it.get("fields", {}) or {}
+        name = _txt(f.get("活动名称"))
+        status = _txt(f.get("展览状态"))
+        if not name or status in excl:
+            continue
+        start = _ms(f.get("活动开始时间"))
+        end = _ms(f.get("活动结束时间"))
+        created = _ms(f.get("创建时间"))
+        if end is not None and end < now:      # 已结束
+            continue
+        open_flag = bool(start) and start <= now and (now - start) <= open_days * day and (end is None or end >= now)
+        new_flag = bool(created) and (now - created) <= new_days * day
+        if not (open_flag or new_flag):
+            continue
+        out.append({
+            "record_id": it.get("record_id"), "name": name, "status": status,
+            "venue": _txt(f.get("场馆")), "city": _txt(f.get("城市")), "fee": _txt(f.get("收费信息")),
+            "start": start, "end": end, "intro": _txt(f.get("活动简介")),
+            "link": _txt(f.get("活动链接")),
+            "new_flag": new_flag, "open_flag": open_flag,
+            "badge": "新开幕" if open_flag else "新收录",
+        })
+    out.sort(key=lambda x: (0 if x["open_flag"] else 1, -(x["start"] or 0)))
+    return {"table_id": table_id, "scanned": len(items), "count": len(out), "items": out[:max_items]}

@@ -21,8 +21,9 @@ cd /home/kali/workspace/homeinfoserver/feishu
 | `GET /sheets/values?url=&range=SheetId!A1:C10` | 电子表格取值 |
 | `GET /bitable/changes?url=&table=&days=&type=新增` | 解析「变更汇总」表→最近批次(或近N天)的新增/更新/删除明细 |
 | `GET /docx/game-updates?url=` | 解析 docx「每日更新记录」→上次/本次更新时间、本次新增游戏(NS/NS2)、工具发布 |
+| `GET /expo/notify?url=&open_days=7&new_days=7&max=20&push=1` | 解析「展览活动表」→ **逐条**给出新开幕(`open_flag`)/新收录(`new_flag`)的展览，含 `record_id`；`push=1` 时每个展览单独一张卡 |
 
-以上两个「解析」端点加 `&push=1` 即把结果组装成 HomeBrief 通知**推送到墙屏**（MQTT，配置见 `config.notice`）。
+以上三个「解析」端点（`/bitable/changes`、`/docx/game-updates`、`/expo/notify`）加 `&push=1` 即把结果组装成 HomeBrief 通知**推送到墙屏**（MQTT，配置见 `config.notice`）。三者推送粒度不同：前两个是聚合卡，`/expo/notify` 是**每展览一张卡**（`id` 由 `record_id` 派生，重跑只更新不重复占位，端侧可逐卡划掉不感兴趣的）。
 
 可选参数：`?app=<名>` 选应用身份；若配了 `GATEWAY_API_TOKEN`，需 `X-API-Token: <token>`（或 `?token=`）。
 
@@ -30,6 +31,7 @@ cd /home/kali/workspace/homeinfoserver/feishu
 ```bash
 curl 'http://127.0.0.1:8787/read?url=https://xxx.feishu.cn/base/YOUR_BASE_APP_TOKEN'
 curl 'http://127.0.0.1:8787/bitable/records?url=...base/YOUR_BASE_APP_TOKEN&table_id=tblXXXXXXXXXXXXXX&page_size=3'
+curl 'http://127.0.0.1:8787/expo/notify?url=...base/YOUR_BASE_APP_TOKEN&open_days=7&max=5'   # 只看不推
 ```
 
 ## 权限

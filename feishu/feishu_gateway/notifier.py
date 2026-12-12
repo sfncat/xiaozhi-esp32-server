@@ -4,6 +4,9 @@ import re
 import json
 import time
 import subprocess
+from datetime import datetime, timezone, timedelta
+
+CST = timezone(timedelta(hours=8))
 
 
 def _short_period(s):
@@ -78,6 +81,44 @@ def build_games_notice(parsed, source="游戏雷达"):
             "layout": "list", "accent": "#22B07D",
             "items": items,
             "body": body[:280], "url": ""}
+
+
+def _period(start_ms, end_ms):
+    def f(ms):
+        return datetime.fromtimestamp(ms / 1000, CST).strftime("%m-%d") if ms else "?"
+    return "%s → %s" % (f(start_ms), f(end_ms))
+
+
+def build_expo_item_notices(parsed, source="展览雷达", accent="#7C5CFF"):
+    """每个展览单独一条通知（端侧可逐卡划掉不感兴趣的）。"""
+    notices = []
+    for e in parsed.get("items", []):
+        period = _period(e.get("start"), e.get("end"))
+        venue_city = " · ".join([p for p in (e.get("venue", ""), e.get("city", "")) if p])
+        badge = "🆕 新开幕 · " if e.get("open_flag") else "✨ 新收录 · "
+        items = [
+            {"primary": "📅 展期", "meta": period},
+            {"primary": "📍 场馆", "meta": venue_city or "—"},
+            {"primary": "🎫 收费", "meta": e.get("fee", "") or "—"},
+        ]
+        intro = (e.get("intro") or "").strip()
+        if intro:
+            items.append({"primary": "📝 简介", "meta": intro[:60]})
+        body = "%s｜%s｜%s｜%s" % (e.get("name", ""), venue_city, period, e.get("fee", ""))
+        if intro:
+            body += "｜" + intro[:40]
+        notices.append({
+            "id": "expo-" + str(e.get("record_id")),
+            "title": (badge + e.get("name", ""))[:64],
+            "source": source,
+            "subtitle": venue_city,
+            "layout": "list",
+            "accent": accent,
+            "items": items,
+            "body": body[:280],
+            "url": e.get("link", "") or "",
+        })
+    return notices
 
 
 def publish(notice, notice_cfg, dry=False):

@@ -8,7 +8,7 @@ from urllib.parse import urlparse, parse_qs
 from . import resolver, adapters, parsers, notifier
 
 _PATHS = ["/health", "/resolve", "/read", "/schema", "/bitable/records", "/sheets/values",
-          "/bitable/changes", "/docx/game-updates"]
+          "/bitable/changes", "/docx/game-updates", "/expo/notify"]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -127,6 +127,26 @@ class Handler(BaseHTTPRequestHandler):
                 if (q.get("push") or ["0"])[0] in ("1", "true", "yes"):
                     notice = notifier.build_games_notice(parsed, self.notice_cfg.get("source_games", "游戏雷达"))
                     out["push"] = notifier.publish(notice, self.notice_cfg) if notice else {"skipped": "本次无新增且无工具发布"}
+                return self._send(200, out)
+
+            if path == "/expo/notify":
+                t = self._target(client, url, q)
+                if t["obj_type"] != "bitable":
+                    return self._send(400, {"ok": False, "error": "该链接不是多维表格"})
+                od = (q.get("open_days") or [None])[0]
+                nd = (q.get("new_days") or [None])[0]
+                mx = (q.get("max") or [None])[0]
+                od = int(od) if od else 7
+                nd = int(nd) if nd else 7
+                mx = int(mx) if mx else 20
+                parsed = parsers.parse_expo_push(client, t["token"], t.get("table_id"),
+                                                 open_days=od, new_days=nd, max_items=mx)
+                out = {"ok": True, "count": parsed["count"], "scanned": parsed["scanned"], "items": parsed["items"]}
+                if (q.get("push") or ["0"])[0] in ("1", "true", "yes"):
+                    notices = notifier.build_expo_item_notices(parsed, self.notice_cfg.get("source_expo", "展览雷达"))
+                    results = [notifier.publish(n, self.notice_cfg) for n in notices]
+                    out["pushed"] = len(notices)
+                    out["push_ok"] = sum(1 for r in results if r.get("ok"))
                 return self._send(200, out)
 
             return self._send(404, {"ok": False, "error": "未知路径", "paths": _PATHS})

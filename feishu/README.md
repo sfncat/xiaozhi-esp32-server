@@ -7,6 +7,8 @@
 - **代码**：`/home/kali/workspace/homeinfoserver/feishu/`
   - `expo_notify.py`  主程序（纯标准库 + `mosquitto_pub`，无 pip 依赖）
   - `config.example.json`  配置样例
+  - `feishu_gateway/`  HTTP 网关（通用飞书云文档读服务 + HomeBrief 推送，接口见该目录 `README.md`）
+  - `tests/`           离线用例（纯标准库 + 假 client，不联网、不推 MQTT）
 - **部署**：`/home/kali/t2/testspace/feishu/`
   - `config.json`  实际配置（表 id / 窗口 / 通道 / 阈值）
   - `.env`         密钥：`FEISHU_APP_ID` `FEISHU_APP_SECRET`（秘书马应用）+ 可选 `HB_NOTICE_TOKEN`
@@ -23,6 +25,21 @@
 - `notice.mode`：`aggregate`（默认，最多 2 张卡：最近新开 / 即将开展）或 `per_exhibition`（每个展览一张卡）
 - MQTT 载荷带绝对 `expires_at`（= now + ttl_s），不带 ttl_s（符合 NOTICE-API 文档）
 - `id` 幂等：重跑只更新卡片，不重复占位
+
+## HTTP 网关：逐展览推送（`/expo/notify`）
+
+主程序是「聚合推送」（一张卡装 2 条以内）。要让端侧能**逐卡划掉不感兴趣的展览**，走网关这条：
+
+```
+GET /expo/notify?url=<多维表链接>&open_days=7&new_days=7&max=20[&push=1]
+```
+
+- 逐条判定：`open_flag` = 开始时间在近 `open_days` 天内且未结束（实际新开幕）；`new_flag` = 创建时间在近 `new_days` 天内（新收录）；命中任一即返回。
+- 每条带 `record_id`，`push=1` 时卡片 `id` 由它派生（`expo-<record_id>`），**重跑只更新不重复占位**。
+- 排除 `展览状态=不关注`；已结束的一律不返回。
+- 不带 `push=1` 只返回 JSON，用于核对筛出条目（等价于主程序的 `--dry-run`）。
+
+两者分工：`expo_notify.py` 适合 cron 定时汇总；`/expo/notify` 适合「有新展就单独占一张卡」。载荷字段仍以 HomeBrief NOTICE-API 为准。
 
 ## 用法
 ```bash
@@ -47,3 +64,4 @@
 - **先试算再推**：任何改动先 `--dry-run` 看筛出的条目与载荷，再真实推送；`--dry-run` 不得有任何网络写操作。
 - **契约在别处**：载荷字段以 HomeBrief NOTICE-API 为准，富列表方案见 `docs/HOMEBRIEF-notice-render-proposal.md`；要先改载荷，先改那份文档，再改代码。
 - **失败要留痕**：cron 跑失败写 `logs/cron.log`，不要让异常静默退出（定时任务无人值守）。
+- **新增解析 / 推送逻辑必须配离线用例**：放 `tests/`，用假 client 替掉飞书 SDK，**不联网、不推 MQTT**。跑法：`cd feishu && ../main/xiaozhi-server/.venv/bin/python -m pytest tests -q`（系统 `/usr/bin/python3` 没有 pytest，别用它跑）。

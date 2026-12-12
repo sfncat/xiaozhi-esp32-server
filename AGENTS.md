@@ -10,7 +10,7 @@ Python 侧已转 uv 工程（`pyproject.toml` + `uv.lock` 为唯一真值，`req
 ```bash
 cd main/xiaozhi-server
 uv sync --frozen      # 按锁建/更新 .venv（2026-12-12 实测通过）
-uv run pytest -q      # 2026-12-12 实测：383 passed / 5 skipped，13s
+uv run pytest -q      # 2026-12-12 实测：387 passed / 5 skipped，16s（含补丁 8 的 4 例）
 uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}，只够跑测试
 ```
 
@@ -72,7 +72,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 
 ## 完成的定义
 
-1. `cd main/xiaozhi-server && uv run pytest -x -q` 全绿（2026-12-12 基线：383 passed / 5 skipped）。环境问题写清卡在哪个依赖，不要写"应该能过"。
+1. `cd main/xiaozhi-server && uv run pytest -x -q` 全绿（2026-12-12 基线：387 passed / 5 skipped；`feishu/` 用例另跑，见该目录 README）。环境问题写清卡在哪个依赖，不要写"应该能过"。
 2. 改了工具 / 提示词 / 路由 → 跑规范 §5.1 六层用例里受影响的层，记录进程启动次数与工具顺序；只改文档且不改行为时写一句"本轮未跑评测"。
 3. 自查**完整 diff**（含未跟踪的新文件），**连续两轮无新增改动才停**；每改一次重新计数；五轮不收敛就在提交说明里明说卡在哪。
 4. 用户可见行为有变化 → 补一条 pytest 用例（规范 D8）。

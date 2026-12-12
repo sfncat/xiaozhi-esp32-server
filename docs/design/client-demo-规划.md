@@ -1,4 +1,4 @@
-# Client Demo 规划（开工文档 · 0.1.0 已落地）
+# Client Demo 规划（开工文档 · demo 已到 0.3.3，验收过完）
 
 > 目的：把「Android 手机当语音入口」从**协议已证明**推进到**手上能按一下说话、看到文字、听到回答**。
 > 本文只定范围、形态、验收与已知坑，不写业务代码。协议事实全部来自 `docs/design/android-语音入口-实测.md`（2026-12-12 实跑），不重复论证。
@@ -10,7 +10,7 @@
 | **demo 进度** | `client/android/` 已建，**0.1.0 空壳出 APK**：连 23102 + hello 回显 + 二进制帧计数；0.2.0 录放音待做（里程碑见该目录 README） |
 | 服务端 | `voiceserver` / `voiceserver-piper` 均 active；23101(HTTP/OTA) / 23102(WS) / 23103(Piper) 都在监听 |
 | 链路 | `tools/probe/ws_probe.py` 刚刚复跑通过：`stt=0.23s, llm=1.86s, first_audio=2.02s` |
-| 开发副本 | `workspace/homeinfoserver`，分支 `my_version`，工作树干净，已推送到 `de2e…` 之后的提交 |
+| 开发副本 | `workspace/homeinfoserver`，分支 `my_version`；demo 建到 0.3.3 的提交是 `d2d59d98` |
 | 测试基线 | `uv run pytest -q` → 383 passed / 5 skipped |
 | **会消失的** | 本会话起的 `:8006`（digital-human 页面）与 `:8443`（自签 HTTPS）是临时进程，**会话结束即失效**；下个会话要复现页面实验得重启，命令见实测文档 §7 |
 

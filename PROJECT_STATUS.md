@@ -8,7 +8,7 @@ updated: 2026-12-12
 
 ## 当前进展
 
-文档体系已成型（文档初始化 + 4 份设计文档自网络仓迁入 + Python 侧转 uv 工程 + 需求单按服务拆分 + Android 入口实测），代码体仍是上游小智 + 三处自研（feishu 推送、piper TTS、AirMonitor 语音定制）。原型阶段：**测试环境只打算跑本体、不重复部署模型**，模型继续用现网那套；正式部署时再做完整部署。开发副本已建 uv 环境、pytest 基线 **383 passed / 5 skipped**（13.4s）。
+文档体系已成型（文档初始化 + 4 份设计文档自网络仓迁入 + Python 侧转 uv 工程 + 需求单按服务拆分 + Android 入口实测），代码体仍是上游小智 + 三处自研（feishu 推送、piper TTS、AirMonitor 语音定制）。原型阶段：**测试环境只打算跑本体、不重复部署模型**，模型继续用现网那套；正式部署时再做完整部署。开发副本已建 uv 环境、pytest 基线 **387 passed / 5 skipped**（16s，含补丁 8 的 4 例）；`feishu/` 另有 6 例离线用例（独立跑）。
 
 2026-12-12 用 `tools/probe/ws_probe.py` 实测三种问句，得到一条硬结论：**语音通道已经通了，缺的是数据侧**——问天气（注入 AirMonitor）答对；问空气答"状况良好"但 AQI 被格式化丢弃、属编造；问日程答"没有特别的事"但根本没有日程工具。详见 `docs/design/android-语音入口-实测.md` §5。
 
@@ -24,7 +24,7 @@ updated: 2026-12-12
 main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 ```
 
-三条边界（规划文档 §二已展开）：**服务端一行代码不改**；demo 用**半双工**（播报时停录音）绕开 AEC；不做唤醒词 / 前台服务 / TLS。新目录 `client/android/` 建起来时，同一次提交里要在 `AGENTS.md`「子项目清单」登记一行并写该目录 README 的「开发纪律」节。
+三条边界（规划文档 §二已展开）：**服务端一行代码不改**；demo 用**半双工**（播报时停录音）绕开 AEC；不做唤醒词 / 前台服务 / TLS。`client/android/` 已登记进 `AGENTS.md` 子项目清单并写了该目录 README「开发纪律」节。
 
 **2026-12-12 18:33 拍板四条**（详见规划文档 §十）：
 
@@ -54,10 +54,12 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 | 4 | `build_airmonitor_report()` 补 `aqi`/`humidity`（实测被丢弃 → 问答编造） | 待开始 | | 一行级改动；接口已有 `aqi:28`，见实测 §5 |
 | 5 | 逐条比对 `docs/PATCHES.md` 的「上游状态」列（`git diff origin/main`） | 待开始 | | 只读操作，不需要运行环境 |
 | 6 | 把 §5.1 六层 72 条用例落成可跑脚本 | 待开始 | | 依赖测试基线（已完成） |
-| 7 | 给 `feishu/` 补离线用例（纯标准库，可先做） | 待开始 | | 需要 mock 飞书 API 返回 |
+| 7 | 给 `feishu/` 补离线用例（纯标准库） | 已开始 | | `/expo/notify` 已覆盖 6 例（`feishu/tests/`）；`/bitable/changes`、`/docx/game-updates` 仍无用例 |
 
 ## 最近完成
 
+- 2026-12-12 **视觉输入尺寸预处理（补丁 8）**：`core/utils/image_utils.py`（新增）+ `vision_handler.py` 接上，送 VLM 前等比缩到长边 ≤512 转 JPEG，只缩不放、ffmpeg 缺失时降级原图；开关 `server.vision_max_side`（0=关）。实测同一张 377×837 截图：视觉 token 334→118、prefill 5.2s→1.9s；按面积估算 4000×3000 手机照片原图约 11700 token、prefill 约 190s。补 4 例 pytest（大图缩、图小不动、开关关、脏数据降级），基线 383→387
+- 2026-12-12 **飞书网关逐展览推送 `/expo/notify`**：`parsers.parse_expo_push` 逐条判 `open_flag`（近 N 天新开幕）/`new_flag`（近 N 天新收录），排除「不关注」与已结束；`notifier.build_expo_item_notices` 每展一张卡，`id=expo-<record_id>` 保证重跑只更新；`push=1` 才推。配 6 例离线用例（假 client，不联网），`feishu/` 首次有测试；两份 README 同步端点与跑法
 - 2026-12-12 **0.3.2/0.3.3 + 验收实测**（`client/android/`）：0.3.2 把打断时**在途音频帧直接丢弃**（旧实现会在录音状态下 `enqueue`，用户按住说话仍听到残留；19:11:49 实测命中 1 帧）、preroll 2→3 帧治 underrun（106 帧下行 **underrun 0**，此前每轮 +1）、汇总行加 `丢弃 N 帧`。0.3.3 修**汇总行串轮**：打断只发 `abort` 不结算，服务端回的 `tts stop` 在新一轮计数器已清零后触发汇总 → 打出「第 2 轮·上行 0 帧」并丢掉第 1 轮真实数据；修法 `bargeIn()` 先 `logRoundSummary(interrupted)` 再 abort + 加「本轮无 stt 且无音频不打」守卫，真机验空按不再出假汇总。**验收数字见 `规划` §7.1**；两条归因：天气类 first_audio 2.7–3.1s 是服务端 function_call 耗时（≈2s），短按 <1s 必落空识别静默分支
 - 2026-12-12 **0.3.x 断线自愈 + 等待兜底**（`client/android/`）：0.3.0 加 `pingInterval(15s)`、close 后 2s 兜底 `cancel()`、上行连续 5 帧失败重连、退避 1/2/4/8/15s；自愈真机验端到端 **21s**（实测服务端重启到重新监听 **18s**，原 7.6s 窗口必然耗尽）。0.3.1 修「等结果」卡死——真机测出**空/无效识别结果时服务端不发任何消息**（ASR 出「？」后连接静默），而 0.3.0 的 `postDelayed`+`removeCallbacks` 配对超时会漏触发（UI 卡 >1 分钟）；改为每秒看门狗按 `tWaitingSince` 判 10s，`stt` 到达是重置而非取消。日志改落盘 `files/voiceentry.log`（`adb logcat -g` 实测主缓冲仅 **256 KiB**，3 分钟被系统日志冲干净，本次排查因此丢过现场）。真机验：`19:06:56.496 WAITING → 19:07:06.723 等了 10227ms 回 READY`，连续两次
 - 2026-12-12 **0.2.0 录放音真机通过**（`client/android/`）：新增 `AudioEngine.kt`（16k `AudioRecord` 出 960B/30ms 帧 + 24k `AudioTrack` 有界队列 200 帧，两线程隔离，WS 回调只入队）；`MainActivity` 升为状态机（IDLE/CONNECTING/READY/RECORDING/WAITING/PLAYING）+ 按住说话 + 按下即打断（`abort` + 本地清队列）+ 权限申请；日志同时进 logcat（tag `VoiceEntry`）。真机一轮：上行 91 帧 → `stt` 473ms → 首音频 2111ms（`sampleRate=24000` 经 `MediaSessionService` 证实）→ 播报中按下 10ms 内 `tts stop`。**新发现两条**：`AudioTrack` 句间 underrun；"空闲 120s 被踢"未复现（13 分钟仍 ESTAB、服务端无超时日志，触发条件待查）。规划文档 §六.3 已加更正
