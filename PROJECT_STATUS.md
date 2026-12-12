@@ -12,7 +12,7 @@ updated: 2026-12-12
 
 ## 等你决策
 
-- **DailyStack 的 token 怎么发**：日程/待办来源已定为 DailyStack（只读，契约见 `docs/design/dailystack-日程待办接入.md`）。插件要跑起来需要一枚设备令牌：`POST http://192.168.5.100:10052/api/auth/token`（要输 DailyStack 入口密码，明文只下发一次）。谁去执行、token 存 `data/.config.yaml` 还是环境变量，定了才能写插件。
+- **DailyStack 的 token 怎么发**：日程/待办来源已定为 DailyStack（只读，契约见 `docs/design/dailystack-日程待办接入.md`）。插件要跑起来需要一枚设备令牌：`POST http://192.168.5.100:10052/api/auth/token`（要输 DailyStack 入口密码，明文只下发一次）。**存放口径已按 homebrief 先例收敛为环境变量**（`homebrief/panel` 用 `HB_DAILYSTACK_TOKEN`，本项目拟用 `HIS_DAILYSTACK_TOKEN`），仍缺的是"谁去执行一次换令牌"。
 - **拉全量还是请上游加过滤**：DailyStack 的 `/api/db/query` 没有服务端过滤（`pageSize` 上限 200，`startCursor` 即 offset），查"今天的待办"得先拉全量再本地筛。行数还没量（需要 token）。选项：① 先全量 + 本地缓存；② 请 DailyStack 加 `日期`/`状态` 查询参数（要动另一个项目）。
 - **测试环境的三件细节**：`t2/testspace/infoserver` 里 manager-api 已跑（8002），本体没跑。① 端口：config 默认 8000/8003，要不要改成与现网一致（23101/23102）？② 同步方式：给测试仓加本地 remote 指向开发副本 `git pull`，还是 rsync？③ 测试环境的模型从哪读（指现网 `t2/runspace/voiceserver` 的模型目录，还是各自软链）。不决会挡住"原型阶段怎么验证改动"这件事。
 - **「汇总」层存哪**：收集来的信息（空气/屏端/照片/网络资产/展览/日程）落 SQLite、落文件，还是复用各服务自己的 DB 只做联邦查询？不决会挡住 `docs/architecture.md` 里「汇总」环节的设计，以及后面所有数据侧工具。**注意：汇总层是旁路沉淀（每次工具调用追加一条事件），不是流水线的一站。**
@@ -30,6 +30,7 @@ updated: 2026-12-12
 
 ## 最近完成
 
+- 2026-12-12 写 `docs/design/服务接口需求单-2026-12-12.md`：P0×2（VIP 转发表失联、homebrief 缺外部推送口）、P1×4、P2×4，每条带现状证据与验收命令
 - 2026-12-12 定下日程/待办的唯一来源为 DailyStack，写契约页 `docs/design/dailystack-日程待办接入.md`（VIP 地址、Bearer 令牌、`DB_PLAN` 字段、3 个坑已实测）
 - 2026-12-12 调研/规范/评审/route50 四份文档自 `network_tools_for_home` 迁入 `docs/design/`，原仓删副本并留迁出指针
 - 2026-12-12 `main/xiaozhi-server` 转 uv 工程：`pyproject.toml` 为唯一真值 + `uv.lock`，`requirements.txt` 降为导出物，CI/Docker/Makefile 同步

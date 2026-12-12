@@ -95,8 +95,11 @@ get_schedule(scope: today|week|overdue, list?: 生活|工作|家庭|个人)
 
 ## 6. 要拍板的四件
 
-1. **token 怎么发**：谁去跑一次 `/api/auth/token`（要输入 DailyStack 入口密码）；token 存
-   `main/xiaozhi-server/data/.config.yaml` 还是环境变量。**存在 data/ 下等于进了备份，但不进 git**。
+1. **token 怎么发**：谁去跑一次 `/api/auth/token`（要输入 DailyStack 入口密码）。
+   放哪**已有先例可循**：`homebrief/panel` 的 `DailyStackClient` 用环境变量
+   `HB_DAILYSTACK_URL` / `HB_DAILYSTACK_TOKEN` / `HB_DAILYSTACK_DB`（`timeout=3s`、`TTL=15s`、
+   失败沿用最后一次成功快照）。本项目建议同款口径（`HIS_DAILYSTACK_TOKEN`），
+   好处是 token 不落库、不进备份、不进 git；坏处是 unit 里要写 env。
 2. **拉全量还是等上游加过滤**：先拉全量（改零成本），还是让 DailyStack 加 `日期`/`状态` 查询参数（干净但要动另一个项目）。
 3. **要不要每日快照进汇总层**：不落快照的话，"上周完成了哪些"每次都要重拉全量；落了就有两份真相，得定谁是准的（建议 DailyStack 为准，汇总层只存"某天问过什么"）。
 4. **写回做不做**：语音打勾 / 加一条待办。做的话要单独设计 deviceId 与 rev，别顺手写。
