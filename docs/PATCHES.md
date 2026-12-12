@@ -14,6 +14,7 @@
 | 5b | 同上（`build_airmonitor_report`） | **已知缺陷**：只格式化 `weather`/`temp_min`/`temp_max`/`rain_probability`，接口返回的 `aqi`、`humidity`、`wind_speed` 被丢弃。实测问"空气怎么样"因缺 AQI 而编造（`docs/design/android-语音入口-实测.md` §5） | 无 | — | 补上 `aqi` 后复测问空气是否报数值 |
 | 6 | `airmonitor-base-prompt.txt`（新增）+ `airmonitor.config.example.yaml`（新增） | AirMonitor 专用提示词模板与配置样例 | `prompt_template` | 上游无此文件 | 起服务看日志加载的模板名 |
 | 7 | `piper-tts/server.py`（新增，本仓自研） | 本地 TTS 薄包装 + 文本归一化（`29℃` / `60%` 之类） | `PIPER_MODEL` | 不适用（非上游文件） | 测"29℃""60%"播报是否念对 |
+| 8 | `core/api/vision_handler.py` + `core/utils/image_utils.py`（新增） | 送 VLM 前把图等比缩到长边 ≤512（只缩不放），转 JPEG；原先是原图直送、只卡 5MB。实测 377×837 截图 334→118 视觉 token、prefill 5.2s→1.9s；4000×3000 手机照片约 11700 token（≈面积/1000），prefill 约 190s | `server.vision_max_side`（0=关闭） | 未修（上游无此预处理） | 发一张 4000×3000 图，看日志 `图片缩放 ... -> 长边≤512` 与端到端耗时是否回到 <5s |
 
 ## 维护约定
 

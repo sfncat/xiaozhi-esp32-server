@@ -9,6 +9,9 @@ server:
   http_port: 23101
   # OTA 下发给设备的 WS 地址，必须写局域网可达 IP
   websocket: ws://192.168.5.231:23102/xiaozhi/v1/
+  # 视觉（VLM）送图前的长边上限，像素；只缩不放，0 = 关闭预处理。
+  # 实测 512 约 120 视觉 token，1024 约 480（补丁 8，docs/PATCHES.md）
+  vision_max_side: 512
 
 selected_module:
   VAD: SileroVAD

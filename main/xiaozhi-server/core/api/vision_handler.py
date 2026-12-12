@@ -1,9 +1,11 @@
 import json
 import copy
+import asyncio
 from aiohttp import web
 from config.logger import setup_logging
 from core.api.base_handler import BaseHandler
 from core.utils.util import get_vision_url, is_valid_image_file
+from core.utils.image_utils import shrink_image
 from core.utils.vllm import create_instance
 from config.config_loader import get_private_config_from_api
 from core.utils.auth import AuthToken
@@ -22,6 +24,14 @@ class VisionHandler(BaseHandler):
         super().__init__(config)
         # 初始化认证工具
         self.auth = AuthToken(config["server"]["auth_key"])
+        # 本地补丁 8：视觉输入尺寸上限（像素），0 = 关闭预处理。
+        # 现象/实测见 core/utils/image_utils.py 文件头；开关名 server.vision_max_side。
+        try:
+            self.vision_max_side = int(
+                (config.get("server") or {}).get("vision_max_side", 512)
+            )
+        except (TypeError, ValueError):
+            self.vision_max_side = 512
 
     def _create_error_response(self, message: str) -> dict:
         """创建统一的错误响应格式"""
@@ -96,6 +106,13 @@ class VisionHandler(BaseHandler):
                 raise ValueError(
                     "不支持的文件格式，请上传有效的图片文件（支持JPEG、PNG、GIF、BMP、TIFF、WEBP格式）"
                 )
+
+            # 本地补丁 8：先缩到 VLM 友好尺寸再转 base64（默认长边 512）。
+            # 原图直送 4000x3000 约 11700 视觉 token / prefill ~190s，实测与开关见
+            # core/utils/image_utils.py 与 docs/PATCHES.md #8。
+            image_data = await asyncio.to_thread(
+                shrink_image, image_data, self.vision_max_side
+            )
 
             # 将图片转换为base64编码
             image_base64 = base64.b64encode(image_data).decode("utf-8")
