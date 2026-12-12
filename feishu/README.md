@@ -1,6 +1,6 @@
 # 展览雷达 · 新开/即将开展 → HomeBrief 推送
 
-用**秘书马**（feishu-secretary 飞书应用）凭证读取「展览活动」多维表格（`tblqsdsUW2ZzPqen`，会随时更新），
+用**秘书马**（feishu-secretary 飞书应用）凭证读取「展览活动」多维表格（`app_token`/`table_id` 见部署目录本地 `config.json`，会随时更新），
 筛出**最近新开**与**即将开展**的展览，经 **MQTT（内网 HomeBrief）** 或 **HTTP（Bearer）** 推到墙屏。
 
 ## 目录约定

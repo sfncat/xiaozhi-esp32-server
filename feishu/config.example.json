@@ -1,0 +1,27 @@
+{
+  "feishu": {
+    "domain": "feishu",
+    "app_token": "YOUR_BASE_APP_TOKEN",
+    "table_id": "tblXXXXXXXXXXXXXX"
+  },
+  "filter": {
+    "new_window_days": 14,
+    "upcoming_window_days": 30,
+    "exclude_statuses": ["不关注"]
+  },
+  "notice": {
+    "channel": "mqtt",
+    "mode": "aggregate",
+    "ttl_s": 259200,
+    "source": "展览雷达",
+    "mqtt": {
+      "host": "192.168.5.100",
+      "port": 10066,
+      "topic": "homebrief/notice"
+    },
+    "http": {
+      "url": "https://hb.669915.xyz/panel/notice",
+      "token_env": "HB_NOTICE_TOKEN"
+    }
+  }
+}

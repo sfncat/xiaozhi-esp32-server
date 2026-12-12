@@ -200,3 +200,7 @@ uploadfile
 main/digital-human/wakeword_runtime/models
 main/digital-human/wakeword_runtime/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
 sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01.tar.bz2
+
+# feishu 样例配置入库（上游 *.json 全忽略，只放行 example）
+!feishu/config.example.json
+!feishu/feishu_gateway/config.example.json

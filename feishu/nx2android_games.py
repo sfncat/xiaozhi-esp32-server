@@ -21,7 +21,7 @@ from datetime import datetime, timezone, timedelta
 
 CST = timezone(timedelta(hours=8))
 BASE = "https://open.feishu.cn"
-DEFAULT_DOC = "NzQFdvJMOowEKNxUAj2ctTM3nli"
+DEFAULT_DOC = os.environ.get("FEISHU_NX2ANDROID_DOC", "")
 TID_RE = re.compile(r"^[0-9A-F]{16}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -82,12 +82,16 @@ def key(g):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--doc", default=DEFAULT_DOC)
+    ap.add_argument("--doc", default=DEFAULT_DOC,
+                    help="docx token；未传时读环境变量 FEISHU_NX2ANDROID_DOC")
     ap.add_argument("--env", default="/home/kali/t2/testspace/feishu/.env")
     ap.add_argument("--snapshot", default="/home/kali/t2/testspace/feishu/nx2android_games.json")
     ap.add_argument("--baseline", action="store_true", help="强制只建基线，不比对")
     ap.add_argument("--json", action="store_true", help="机器可读输出")
     args = ap.parse_args()
+
+    if not args.doc:
+        sys.exit("缺少 doc token：用 --doc 指定，或设置环境变量 FEISHU_NX2ANDROID_DOC")
 
     env = load_env(args.env)
     tk = token(env["FEISHU_APP_ID"], env["FEISHU_APP_SECRET"])

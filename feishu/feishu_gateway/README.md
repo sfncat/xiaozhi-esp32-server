@@ -28,8 +28,8 @@ cd /home/kali/workspace/xiaozhi-esp32-server/feishu
 
 示例：
 ```bash
-curl 'http://127.0.0.1:8787/read?url=https://xxx.feishu.cn/base/JWdYbr0gmaD8LZstDrpcAVitnGw'
-curl 'http://127.0.0.1:8787/bitable/records?url=...base/JWdYbr...&table_id=tblqsdsUW2ZzPqen&page_size=3'
+curl 'http://127.0.0.1:8787/read?url=https://xxx.feishu.cn/base/YOUR_BASE_APP_TOKEN'
+curl 'http://127.0.0.1:8787/bitable/records?url=...base/YOUR_BASE_APP_TOKEN&table_id=tblXXXXXXXXXXXXXX&page_size=3'
 ```
 
 ## 权限
