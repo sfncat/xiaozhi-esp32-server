@@ -5,7 +5,7 @@ __pycache__/
 *$py.class
 .vscode
 .claude
-AGENTS.md
+# AGENTS.md 上游默认忽略；本项目把它当核心文档入库，故取消忽略
 
 # C extensions
 *.so
@@ -151,7 +151,9 @@ music/
 cython_debug/
 *.iml
 tmp
+.tmp/
 .history
+.workbuddy/
 .DS_Store
 main/xiaozhi-server/data
 main/xiaozhi-server/.claude

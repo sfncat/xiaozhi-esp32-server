@@ -37,3 +37,13 @@
 ```cron
 0 */6 * * * /home/kali/t2/testspace/feishu/run.sh >> /home/kali/t2/testspace/feishu/logs/cron.log 2>&1
 ```
+
+## 开发纪律
+
+- **零依赖**：只用 Python 标准库 + 外部命令 `mosquitto_pub`。不引入 pip 包、不建 venv——目标机 `/usr/bin/python3` 直接跑。
+- **代码与配置分离**：代码在本仓，`config.json` 与 `.env` 只在部署目录（`/home/kali/t2/testspace/feishu/`），**不入库**。入库的只有 `config.example.json`。
+- **样例配置不得含真实资源 ID**：`app_token` / `table_id` / 群 ID 一律用占位符（一次真实 ID 曾进过仓库，`5362a849` 已清）。
+- **幂等**：卡片 `id` 固定，重跑只更新不重复占位。改推送逻辑必须保住这条，否则每跑一次就多一张卡。
+- **先试算再推**：任何改动先 `--dry-run` 看筛出的条目与载荷，再真实推送；`--dry-run` 不得有任何网络写操作。
+- **契约在别处**：载荷字段以 HomeBrief NOTICE-API 为准，富列表方案见 `docs/HOMEBRIEF-notice-render-proposal.md`；要先改载荷，先改那份文档，再改代码。
+- **失败要留痕**：cron 跑失败写 `logs/cron.log`，不要让异常静默退出（定时任务无人值守）。
