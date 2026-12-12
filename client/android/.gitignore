@@ -1,0 +1,15 @@
+# Android 依赖本地路径（每台机器不同，不入库）
+local.properties
+
+# Gradle 本地产物
+.gradle/
+.kotlin/
+build/
+
+# 构建产物
+*.apk
+*.aab
+
+# IDE
+.idea/
+*.iml

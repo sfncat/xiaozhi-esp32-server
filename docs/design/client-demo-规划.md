@@ -1,12 +1,13 @@
-# Client Demo 规划（下个会话开工）
+# Client Demo 规划（开工文档 · 0.1.0 已落地）
 
 > 目的：把「Android 手机当语音入口」从**协议已证明**推进到**手上能按一下说话、看到文字、听到回答**。
 > 本文只定范围、形态、验收与已知坑，不写业务代码。协议事实全部来自 `docs/design/android-语音入口-实测.md`（2026-12-12 实跑），不重复论证。
 
-## 一、交接状态（下个会话开工前先看这段）
+## 一、交接状态（开工前先看这段）
 
 | 项 | 状态 |
 |---|---|
+| **demo 进度** | `client/android/` 已建，**0.1.0 空壳出 APK**：连 23102 + hello 回显 + 二进制帧计数；0.2.0 录放音待做（里程碑见该目录 README） |
 | 服务端 | `voiceserver` / `voiceserver-piper` 均 active；23101(HTTP/OTA) / 23102(WS) / 23103(Piper) 都在监听 |
 | 链路 | `tools/probe/ws_probe.py` 刚刚复跑通过：`stt=0.23s, llm=1.86s, first_audio=2.02s` |
 | 开发副本 | `workspace/homeinfoserver`，分支 `my_version`，工作树干净，已推送到 `de2e…` 之后的提交 |
@@ -121,7 +122,14 @@ OTA 只在**需要拿 ws 地址**时才用：`POST http://192.168.5.231:23101/xi
 
 1. **明文流量被禁**（最高概率）。`targetSdk ≥ 28` 时系统默认拒绝 `http://` 与 `ws://`，报 `CLEARTEXT communication not permitted`。修法二选一：`AndroidManifest.xml` 里 `android:usesCleartextTraffic="true"`（demo 够用），或 `res/xml/network_security_config.xml` 只放行 `192.168.5.231`（写进 README 当 v1 做法）。**这条是 Android 平台规则，不是本机实测**——这次没上过真机。
 2. **24k 下行**（见 §4.3）。错写成 16k 不会报错，只会声音不对，很容易被当成"服务端 TTS 有问题"去查错方向。
-3. **空闲 120s 断开**。`close_connection_no_voice_time=120`，且 `enable_websocket_ping` 默认 **false**，此时客户端发 `{"type":"ping"}` 会被**直接忽略、不刷新活跃时间**（`pingMessageHandler.py:26`）。demo 阶段不碰服务端配置，客户端实现"收到 close → 下次按键自动重连"即可。
+3. **空闲 120s 断开**（**2026-12-12 真机未复现，见下方更正**）。`close_connection_no_voice_time=120`，且 `enable_websocket_ping` 默认 **false**，此时客户端发 `{"type":"ping"}` 会被**直接忽略、不刷新活跃时间**（`pingMessageHandler.py:26`）。demo 阶段不碰服务端配置，客户端实现"收到 close → 下次按键自动重连"即可。
+   > **更正（2026-12-12 18:47 真机 + 服务端日志）**：本 demo（`manual` 模式，只在按住时上行）空闲 **13 分钟**连接仍在（`ss` 见 ESTAB），`journalctl -u voiceserver` 全程无超时日志。代码侧本应 180s 触发（`_check_timeout` 每 10s 查一次，阈值 `close_connection_no_voice_time + 60`），而 `no_voice_close_connect` 只在**收到上行音频**时才评估——两条路径都对不上实测。触发条件待查。**连带影响**：验收 #5 不能用"等 2 分钟"，改为主动断（关 Wi-Fi / 重启 App / 重启服务端）后验"下次按键能重连"。
+   >
+   > **验收 #5 实测结果（2026-12-12 19:00，已通过）**：用"重启服务端"作为断法，客户端 **21s 自愈**（19:00:22 断 → 1s/2s/4s 三次失败 → 第 4 次 8s 于 19:00:43 连回，`✓ 自愈完成`）。过程中测出两条本次才暴露的事实：
+   > - **只收到 close 帧（code=1001）+ FIN 时，`onClosed` 永不回调**。`readTimeout(0)` 下本端 socket 停在 `CLOSE-WAIT`、UI 仍显示 READY，按下去音频发不出去且无提示。治法是 `pingInterval(15s)` + close 后 2s 兜底 `cancel()` + 上行连续 5 帧发送失败触发重连（三条都已落进 0.3.0）。
+   > - **服务端重启到重新 listening 实测 18s**（18:59:02 stop → 18:59:21 listening）。退避窗口必须 ≥30s，1/2/4s 的 7.6s 窗口必然耗尽 —— 现改为 1/2/4/8/15s。
+   >
+   > **另一类"卡住"（2026-12-12 19:02 实测，0.3.1 已修）**：**空/无效识别结果时服务端不发任何消息**。ASR 得到「？」这类结果后既不发 `stt` 也不发 `tts`，连接保持、服务端日志静默，客户端于是停在自己的 `WAITING` 态。`manual` 模式下这不是 bug 而是服务端的选择（demo 不改服务端），客户端必须**自带超时脱身**。0.3.0 用的 `postDelayed` + `removeCallbacks` 配对超时实测会**漏触发**（UI 卡了 1 分钟以上），0.3.1 改成每秒一次的看门狗，按 `tWaitingSince` 判 10s；收到 `stt` 是**重置**而不是取消（因为 `stt` 之后仍可能没有 `tts`）。
 4. **`AudioRecord` 的 16k 在个别机型要先查支持**。`getMinBufferSize(16000, MONO, PCM_16BIT)` 返回负数说明不支持，退到 44100 再重采样（demo 里先按 16k 做，出问题再加分支，别提前加复杂度）。
 
 另有一条不属于坑但要写进 README：手机与服务器必须在同一网段（192.168.5.0/24），**不要走 VIP `:100`**——23101/23102 经 VIP 现在返回 502（需求单 G-0 未修）。
@@ -139,6 +147,19 @@ OTA 只在**需要拿 ws 地址**时才用：`POST http://192.168.5.231:23101/xi
 
 前 5 条是硬门槛，第 6 条是设计保证（半双工），只需确认实现里真的停了录音。
 
+### 7.1 实测结果（2026-12-12，0.3.2 版，平板 `YLP-W00` / Android 17）
+
+| # | 判据 | 实测 | 结论 |
+|---|---|---|---|
+| 1 | stt ≤ 1.5s | **338 / 348 / 373 / 436 / 456 / 491 / 534ms**（7 轮，最差余量 2.8 倍） | ✅ |
+| 2 | 首音频 ≤ 3s | 普通问答 **1159–1762ms**；**天气类（服务端 function_call）2726–3112ms** | ⚠️ 见下 |
+| 3 | 打断 1s 内静音 | 打断 → 服务端 `tts stop` **15ms**；本地队列清空 + 在途帧丢弃 | ✅ 数字 15ms，**听感经用户确认无拖尾**（2026-12-12 19:22） |
+| 4 | 连续 5 轮不崩 | 连做 6 轮，进程全程存活、session 未变（零重连） | ✅ |
+| 5 | 断开后能自愈 | `systemctl restart voiceserver` → **21s** 自愈（1/2/4/8/15s 退避） | ✅（方法由"等 2 分钟"改为主动断，理由见 §六.3 更正块） |
+| 6 | 不啸叫 | 半双工成立：播报中 `audio.isRecording == false`；录音中到达的在途帧丢弃并计数 | ✅ |
+
+**#2 的边界要说清**：3s 门槛只对普通问答成立。天气类查询本体在服务端多花约 2s（`journalctl` 对时：`大模型收到用户消息` → `发送第一段语音` 间隔 ≈2s），客户端 preroll 只占 ≤180ms。**这是工具链耗时，不是客户端回归**；demo 阶段服务端不改，记为 v1 待办（服务端侧优化 function_call 或先出"正在查"垫话）。
+
 ## 八、降级路径（构建或真机卡住时）
 
 按顺序试，别从后往前：
@@ -152,4 +173,39 @@ OTA 只在**需要拿 ws 地址**时才用：`POST http://192.168.5.231:23101/xi
 
 - **装到哪台手机**：用户手上 HONOR MEY-AN00 是逆向分析的目标设备，demo 是否装同一台？（装上去不会影响逆向，但要先说一声。）
 - **要不要顺手做 `build_airmonitor_report()` 补 aqi/humidity**：一行级改动，能让"问空气"从编造变真实，但它属于服务端改动，与 demo 不同批。
-- **demo 通过后往哪走**：进 v1（前台服务 + 唤醒词 + 屏端卡片）还是先回头补数据侧（`get_schedule` + aqi）？建议后者——语音通道已经证明，数据侧才是项目主线的缺口。
+- **demo 通过后往哪走**：进 v1（前台服务 + 唤醒词 + 屏端卡片）还是先回头补数据侧（`get_schedule` + aqi）？建议后者——语音通道已经证明，数据侧才是项目主线的缺口。**落地形态已定为合入 control 客户端**（见 §十），但"先走 A 还是先走 B"仍留待 demo 验收后按结果定。
+
+## 十、与 control 客户端的关系（2026-12-12 拍板）
+
+背景：本仓原先假设"手机上还没有入口，从零建"，实际**已有一个在用的 Android 客户端**——`workspace/HomeMedia/control/client/android/`（Kotlin + Compose，`com.stackof.scenecontrol`，1.0.020，`Api.kt` 212 行 + `MainActivity.kt` 1796 行，统一签名证书，真机装着）。因此"要不要直接做进 control"是个真问题，不是重构洁癖。
+
+**拍板结论四条**（2026-12-12，用户当场定）：
+
+| # | 结论 | 含义 |
+|---|---|---|
+| 1 | **demo 独立建** `client/android/`（本仓），不并 control | 本规划全篇照旧有效，不改设计 |
+| 2 | **允许破"零第三方运行时库"** | demo 用 OkHttp 即可，不必手写 RFC6455；未来合入 control 时同样允许引 OkHttp |
+| 3 | **鸿蒙端不涉** | demo 不出 HAP；合入 control 也不要求 Harmony 端补语音实现 |
+| 4 | **方向是后面合入 control** | demo 验收通过后再合，不在本轮做 |
+
+### 10.1 为什么 demo 阶段不并（四道闸门）
+
+1. **双端配对发版**：`control/README.md` 规定 dl 项目 `control` 的 `android`/`harmony` 变体**均必填**、版本两端一致、单调递增、只留最新一版。语音进 Android 后，Harmony 端即使没改动也得跟着升版本重打重发。
+2. **协议所有权错位**：`hello/listen/abort/stt/tts` + 16k 上行 / 24k 下行是**本仓契约**，且细节还会踩（24k、`abort` 清队列、120s 断连）。放进 control 等于改一次协议动两个仓、两次评审、两次发版。
+3. **风险隔离**：demo 的验收是"5 轮不崩 + 断开自愈"，需要随便装、随便卸；control 是**在用的遥控器**（能真实开关电视），反复卸载会清掉它的本机设置（换签名族时的已知行为），1796 行单 Activity 里再塞三线程音频子系统，坏了代价是"遥控器不能用了"。
+4. **调试节奏**：demo 要为每个坑快速迭代，不该被 dl 发版（单调递增、只留最新）的节奏绑架。
+
+### 10.2 合入时的两条路（demo 之后再选）
+
+| 路 | 做法 | 前置条件 |
+|---|---|---|
+| **A. App 零改动**（优先） | 手机 → 小智(23102) → function_call → 服务端插件 → `POST control /api/scenes/{id}/run` | 需求单 `04-control-写端点幂等.md` 的 `Idempotency-Key`；评审 `A5`（control 写操作）拍板；场景会真实开机，按规范要过 A/B/C 分级 + 闸门 |
+| **B. 模块内置** | 把 demo 里已稳定的 WS + `AudioRecord`/`AudioTrack` 模块搬进 control，加 `RECORD_AUDIO` 权限与入口 | control 侧登记"允许第三方运行时库"（改其 `AGENTS.md` 硬约束，需 owner 同意）；双端版本同步升 |
+
+A 路不碰客户端代码，B 路才需要合并。**首选 A**，因为它同时解掉"遥控器被动过"和"双端发版"两个问题。
+
+### 10.3 边界（本轮不做）
+
+- **不在 `HomeMedia/control` 仓改任何文件**：不登记子项目、不改其 README/AGENTS、不碰 `client/harmony`。
+- demo 的 OkHttp 依赖不构成对 control 的既成事实——合入时仍要按 control 的流程单独说明理由。
+- demo 目录只在**建目录的同一次提交**里登记到本仓 `AGENTS.md`「子项目清单」并写 `client/android/README.md` 的「开发纪律」节。

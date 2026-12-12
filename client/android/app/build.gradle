@@ -1,0 +1,44 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace 'com.stackof.voiceentry'
+    compileSdk 33
+
+    defaultConfig {
+        applicationId "com.stackof.voiceentry"
+        minSdk 26          // AudioRecord/AudioTrack + OkHttp 都够用；与 control 客户端同档
+        targetSdk 33
+        versionCode 6
+        versionName "0.3.3"
+    }
+
+    buildTypes {
+        debug {
+            // demo 用 AGP 自动生成的 debug 签名（~/.android/debug.keystore）。
+            // 刻意不复用 control 家族的正式证书：那是另一个 applicationId，
+            // 且 demo 会反复装卸，不该污染正式签名族。
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+    lintOptions {
+        abortOnError false
+    }
+}
+
+dependencies {
+    // 2026-12-12 拍板：允许破 control 的「零第三方运行时库」约束，demo 直接用 OkHttp。
+    // 理由：java.net.http 在 Android 上不可用，手写 RFC6455 帧是自己给自己造坑。
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+}

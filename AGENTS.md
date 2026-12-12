@@ -16,7 +16,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 
 起真服务前：在 `main/xiaozhi-server/data/` 写 `.config.yaml`（**不入库**），AirMonitor 语音定制的样例见 `airmonitor.config.example.yaml`；起来后先看日志「当前支持的函数列表」，再文本直连一条，最后才测语音。依赖细节见 `docs/uv-迁移说明.md`。
 
-客户端（Android demo，**下个会话创建**）：本机能独立出 APK——JDK 21 + `/home/kali/workspace/Android`（platforms 33/36）+ `~/.gradle` 里已有 gradle 8.5 发行版，工程骨架照 `workspace/flipclock-android-V2` 抄。范围与验收见 `docs/design/client-demo-规划.md`，**不要重设计**。
+客户端（`client/android/`，demo **0.3.3 已真机验**，验收见 `client/android/README.md` 里程碑）：本机能独立出 APK——JDK 21 + `/home/kali/workspace/Android`（platforms 33/36）+ `~/.gradle` 里已有 gradle 8.5 发行版，工程骨架照 `workspace/flipclock-android-V2` 抄。构建 `cd client/android && ./gradlew :app:assembleDebug`；装机 `adb install -r app/build/outputs/apk/debug/app-debug.apk`；范围与验收见 `docs/design/client-demo-规划.md`，**不要重设计**。
 
 已知的坑：
 
@@ -40,7 +40,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 - `feishu/`：展览 / 游戏雷达 → HomeBrief 推送网关（纯标准库 + `mosquitto_pub`）。
 - `piper-tts/`：本地 TTS，OpenAI 兼容薄包装，给 `core/providers/tts/openai.py` 用。
 - `tools/probe/`：链路探针。`ws_probe.py` 用协议直接驱动服务端（裸 PCM，等价非 ESP32 客户端），改完 30 秒验一次；用法见该目录 `README.md`。
-- `client/android/`：Android 语音入口客户端（**下个会话创建 demo**）。协议已实测，按 `docs/design/client-demo-规划.md` 实现；建目录时同批登记「子项目清单」并写该目录 README 的「开发纪律」节。
+- `client/android/`：Android 语音入口 demo（`com.stackof.voiceentry`，Kotlin + OkHttp，单 Activity + XML）。按住说话 → 出文字 → 听回答 → 能打断；验收与状态机照 `docs/design/client-demo-规划.md`，协议照 `docs/design/android-语音入口-实测.md`。**demo 独立建，验收通过后再合入 `HomeMedia/control` 的客户端**（规划 §十），本目录不登 dl、不进 control 签名族。
 - `docs/design/`：调研 / 规范 / 评审 / route50 两份 / 需求单 / Android 实测 / client demo 规划，**唯一真值**；`docs/uv-迁移说明.md` 记依赖管理；`docs/PATCHES.md` 记上游补丁；`docs/` 其余是上游文档。
 - `.tmp/`：草稿与调试日志（gitignore）。
 
@@ -54,6 +54,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 | manager | 上游智控台（api / web / mobile） | `main/manager-*` | 上游 | `main/README.md`（本项目不改） |
 | feishu | 展览 / 游戏雷达推送 | `feishu/` | 无 | `feishu/README.md`「开发纪律」 |
 | piper | 本地 TTS 包装 | `piper-tts/` | 无 | `piper-tts/README.md`「开发纪律」 |
+| voice | Android 语音入口 demo | `client/android/` | 自建 `0.x`（demo 用，不进 dl） | `client/android/README.md`「开发纪律」 |
 
 非代码目录：`docs/`（设计文档 + 上游文档）、`.tmp/`（过程产物）。
 

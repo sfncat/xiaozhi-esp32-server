@@ -1,0 +1,19 @@
+// 顶层构建脚本。依赖走 buildscript classpath（与 flipclock-android-V2 同构），
+// 不用 plugins DSL —— 少一层 pluginManagement 配置，换机器更不容易出岔子。
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.3.0'
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.24'
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}

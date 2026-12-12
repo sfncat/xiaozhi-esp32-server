@@ -1,0 +1,4 @@
+// HomeInfoServer / client.android —— 语音入口 demo
+// 骨架照 workspace/flipclock-android-V2 抄（AGP 8.3.0 + Gradle 8.5 wrapper 已验证可出 APK）。
+rootProject.name = "voiceentry"
+include ':app'

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">语音入口 Demo</string>
+    <string name="hint_url">ws://192.168.5.231:23102/xiaozhi/v1/?device-id=demo-phone&amp;client-id=demo-phone</string>
+    <string name="action_connect">连接</string>
+    <string name="action_disconnect">断开</string>
+</resources>

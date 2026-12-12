@@ -12,9 +12,11 @@ updated: 2026-12-12
 
 2026-12-12 用 `tools/probe/ws_probe.py` 实测三种问句，得到一条硬结论：**语音通道已经通了，缺的是数据侧**——问天气（注入 AirMonitor）答对；问空气答"状况良好"但 AQI 被格式化丢弃、属编造；问日程答"没有特别的事"但根本没有日程工具。详见 `docs/design/android-语音入口-实测.md` §5。
 
-## 下个会话：Android client demo
+## 进行中：Android client demo（0.3.3，验收基本过完）
 
 **目标**：手机上装 APK，按住说话 → 出文字 → 听到回答 → 能打断。开工文档是 `docs/design/client-demo-规划.md`（含状态机、线程模型、四个 Android 坑、6 条验收、降级路径），照它做，不要重新设计。
+
+**进度**：0.1.0 空壳 → 0.2.0 录放音 → 0.3.x 自愈/兜底/打断打磨，**全部真机通过**（平板 `YLP-W00` / Android 17 / API 37 / `192.168.5.130:5555`），当前 **0.3.3**。**验收实测（`规划` §7.1 有表）**：stt **338–534ms**（判据 1.5s）、首音频普通问答 **1159–1762ms**（判据 3s）、打断 15ms 静音且**听感确认无拖尾**、6 轮连做进程零重启零重连、重启服务端 **21s 自愈**、半双工成立。**两条归因要记住**：① 天气类（function_call）首音频 **2726–3112ms 超 3s 门槛**，约 2s 在服务端「大模型收到消息→第一段语音」，不是客户端回归；② 短按（<1s）几乎必然落到「空识别→服务端静默」分支，靠 10s 看门狗脱身。里程碑与开发纪律见 `client/android/README.md`。**下一步**：demo 侧已无阻塞项，转入"合入 control"的两条路评估（规划 §十）或按需补 v1 项。
 
 开工前先跑一遍探针确认服务端活着（非 0 就先去查 `voiceserver`，别调客户端）：
 
@@ -24,6 +26,15 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 三条边界（规划文档 §二已展开）：**服务端一行代码不改**；demo 用**半双工**（播报时停录音）绕开 AEC；不做唤醒词 / 前台服务 / TLS。新目录 `client/android/` 建起来时，同一次提交里要在 `AGENTS.md`「子项目清单」登记一行并写该目录 README 的「开发纪律」节。
 
+**2026-12-12 18:33 拍板四条**（详见规划文档 §十）：
+
+1. **demo 独立建**在本仓 `client/android/`，**不并进** `HomeMedia/control` 的 Android 客户端（那是个在售的遥控器 App，`com.stackof.scenecontrol` 1.0.020，双端配对发版）。本规划全篇照旧有效。
+2. **允许破"零第三方运行时库"**：demo 直接用 OkHttp，不必手写 RFC6455 帧。
+3. **鸿蒙端不涉**：demo 不出 HAP。
+4. **方向是 demo 验收后合入 control**：优先走"App 零改动"那条（语音 → 插件 → `POST /api/scenes/{id}/run`），前置是需求单 `04-control-写端点幂等.md` 与评审 `A5` 拍板；模块内置（搬 WS + 音频代码）作为备选。**本轮不在 control 仓改任何文件。**
+
+服务端状态复核（2026-12-12 18:35 探针）：链路仍通，`stt=0.26s, llm=1.87s, first_audio=2.00s, tts_stop=4.77s`，下行 `129600B ≈ 2.70s @24k`。
+
 ## 等你决策
 
 - **DailyStack 的 token 怎么发**：日程/待办来源已定为 DailyStack（只读，契约见 `docs/design/dailystack-日程待办接入.md`）。插件要跑起来需要一枚设备令牌：`POST http://192.168.5.100:10052/api/auth/token`（要输 DailyStack 入口密码，明文只下发一次）。**存放口径已按 homebrief 先例收敛为环境变量**（`homebrief/panel` 用 `HB_DAILYSTACK_TOKEN`，本项目拟用 `HIS_DAILYSTACK_TOKEN`），仍缺的是"谁去执行一次换令牌"。
@@ -31,13 +42,13 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 - **测试环境的三件细节**：`t2/testspace/infoserver` 里 manager-api 已跑（8002），本体没跑。① 端口：config 默认 8000/8003，要不要改成与现网一致（23101/23102）？② 同步方式：给测试仓加本地 remote 指向开发副本 `git pull`，还是 rsync？③ 测试环境的模型从哪读（指现网 `t2/runspace/voiceserver` 的模型目录，还是各自软链）。不决会挡住"原型阶段怎么验证改动"这件事。
 - **「汇总」层存哪**：收集来的信息（空气/屏端/照片/网络资产/展览/日程）落 SQLite、落文件，还是复用各服务自己的 DB 只做联邦查询？不决会挡住 `docs/architecture.md` 里「汇总」环节的设计，以及后面所有数据侧工具。**注意：汇总层是旁路沉淀（每次工具调用追加一条事件），不是流水线的一站。**
 - **HTTP 文本入口开不开**：规范 §8.3 C5 的鉴权没设计（谁可调 / 怎么认证 / 限不限网段）之前按已拍板结论不开；要开就得先定鉴权方案。
-- **Android 走哪条路**：已按 **B（原生 App）** 推进 demo，理由见 `android-语音入口-实测.md` §6（浏览器路线要先绕 secure context）。仍未定的是 **v1 要不要给 23101/23102 加 TLS 反代**——加了所有客户端都要走 wss，不加则手机只能在局域网用。demo 不需要这条，v1 之前必须定。
+- **Android 走哪条路**：已按 **B（原生 App）** 推进 demo，理由见 `android-语音入口-实测.md` §6（浏览器路线要先绕 secure context）。**与 control 客户端的关系已拍板**（上文四条 + 规划 §十）：demo 独立建，合入放 demo 之后。仍未定的是 **v1 要不要给 23101/23102 加 TLS 反代**——加了所有客户端都要走 wss，不加则手机只能在局域网用。demo 不需要这条，v1 之前必须定。
 
 ## TOP 待办
 
 | # | 任务 | 状态 | 负责 AI | 备注 |
 | --- | --- | --- | --- | --- |
-| 1 | **Android client demo**（按住说话 → 出文字 → 听回答 → 能打断） | 下一会话 | | 开工文档 `docs/design/client-demo-规划.md`；本机能出 APK（JDK21 + SDK + gradle 缓存均已实测） |
+| 1 | **Android client demo**（按住说话 → 出文字 → 听回答 → 能打断） | 进行中 · 0.3.3 验收已过 | | 规划 `docs/design/client-demo-规划.md` §7.1 有实测表；剩"合入 control 走哪条路"（§十）待评 |
 | 2 | `uv sync` 建 3.10 环境（torch CPU 版），跑 `uv run pytest -x -q` 留基线 | 已完成 | | 2026-12-12：383 passed / 5 skipped，13.4s；见 `docs/uv-迁移说明.md` |
 | 3 | 写 `get_schedule` 只读插件（接线 DailyStack） | 待开始 | | 契约已就绪，卡在「等你决策」第 1 条（谁去换 token） |
 | 4 | `build_airmonitor_report()` 补 `aqi`/`humidity`（实测被丢弃 → 问答编造） | 待开始 | | 一行级改动；接口已有 `aqi:28`，见实测 §5 |
@@ -47,6 +58,11 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 ## 最近完成
 
+- 2026-12-12 **0.3.2/0.3.3 + 验收实测**（`client/android/`）：0.3.2 把打断时**在途音频帧直接丢弃**（旧实现会在录音状态下 `enqueue`，用户按住说话仍听到残留；19:11:49 实测命中 1 帧）、preroll 2→3 帧治 underrun（106 帧下行 **underrun 0**，此前每轮 +1）、汇总行加 `丢弃 N 帧`。0.3.3 修**汇总行串轮**：打断只发 `abort` 不结算，服务端回的 `tts stop` 在新一轮计数器已清零后触发汇总 → 打出「第 2 轮·上行 0 帧」并丢掉第 1 轮真实数据；修法 `bargeIn()` 先 `logRoundSummary(interrupted)` 再 abort + 加「本轮无 stt 且无音频不打」守卫，真机验空按不再出假汇总。**验收数字见 `规划` §7.1**；两条归因：天气类 first_audio 2.7–3.1s 是服务端 function_call 耗时（≈2s），短按 <1s 必落空识别静默分支
+- 2026-12-12 **0.3.x 断线自愈 + 等待兜底**（`client/android/`）：0.3.0 加 `pingInterval(15s)`、close 后 2s 兜底 `cancel()`、上行连续 5 帧失败重连、退避 1/2/4/8/15s；自愈真机验端到端 **21s**（实测服务端重启到重新监听 **18s**，原 7.6s 窗口必然耗尽）。0.3.1 修「等结果」卡死——真机测出**空/无效识别结果时服务端不发任何消息**（ASR 出「？」后连接静默），而 0.3.0 的 `postDelayed`+`removeCallbacks` 配对超时会漏触发（UI 卡 >1 分钟）；改为每秒看门狗按 `tWaitingSince` 判 10s，`stt` 到达是重置而非取消。日志改落盘 `files/voiceentry.log`（`adb logcat -g` 实测主缓冲仅 **256 KiB**，3 分钟被系统日志冲干净，本次排查因此丢过现场）。真机验：`19:06:56.496 WAITING → 19:07:06.723 等了 10227ms 回 READY`，连续两次
+- 2026-12-12 **0.2.0 录放音真机通过**（`client/android/`）：新增 `AudioEngine.kt`（16k `AudioRecord` 出 960B/30ms 帧 + 24k `AudioTrack` 有界队列 200 帧，两线程隔离，WS 回调只入队）；`MainActivity` 升为状态机（IDLE/CONNECTING/READY/RECORDING/WAITING/PLAYING）+ 按住说话 + 按下即打断（`abort` + 本地清队列）+ 权限申请；日志同时进 logcat（tag `VoiceEntry`）。真机一轮：上行 91 帧 → `stt` 473ms → 首音频 2111ms（`sampleRate=24000` 经 `MediaSessionService` 证实）→ 播报中按下 10ms 内 `tts stop`。**新发现两条**：`AudioTrack` 句间 underrun；"空闲 120s 被踢"未复现（13 分钟仍 ESTAB、服务端无超时日志，触发条件待查）。规划文档 §六.3 已加更正
+- 2026-12-12 **`client/android/` 0.1.0 空壳建成并出 APK**：骨架照 `flipclock-android-V2` 抄（AGP 8.3.0 + Gradle 8.5 wrapper + Kotlin 1.9.24 + compileSdk 33 + minSdk 26，`BUILD SUCCESSFUL in 36s`）。`com.stackof.voiceentry`，1.3 MB，仅 INTERNET 权限，`launchable-activity` 已核。空壳做：连 `ws://192.168.5.231:23102/xiaozhi/v1/`（地址可改、存 SharedPreferences）→ 发 hello → 收服务端 hello → 二进制帧计数。**同时读码确认两条协议细节**：`features` 可省（MCP 初始化整段在 `if features:` 内）；客户端上报的采样率被服务端忽略（「采样率恒用配置值」），上行 16k 必须客户端自己保证。已登记 `AGENTS.md` 子项目清单并写 README「开发纪律」；构建期的坑：`@android:drawable/ic_btn_speak_now` 不是公开资源，aapt 报 `attribute value reference does not exist`，改本地 `drawable/ic_launcher.xml`
+- 2026-12-12 **定 demo 与 control 客户端的边界**（`docs/design/client-demo-规划.md` §十）：实测发现手机侧已有在用客户端 `HomeMedia/control/client/android`（Compose、`com.stackof.scenecontrol` 1.0.020、双端配对发版、零第三方运行时库硬约束）。拍板 **demo 独立建 + 允许 OkHttp + 不涉鸿蒙 + demo 后合入 control**；合入首选"App 零改动"路（语音→插件→`POST /api/scenes/{id}/run`，前置=需求单 04 幂等 + 评审 A5 拍板）。同轮探针复跑：`first_audio=2.00s`
 - 2026-12-12 写 `docs/design/client-demo-规划.md`：下个会话的开工文档（范围/不做、本机构建环境实测、状态机与线程模型、4 个 Android 坑、6 条验收、降级路径）；实测本机 JDK21 + 两处完整 SDK + gradle 8.5 缓存齐备，**能出 APK**
 - 2026-12-12 **Android 语音入口实测**（`docs/design/android-语音入口-实测.md`）：协议链通（含三轮延迟）、secure context 三点对照（`http://IP` 拿不到麦克风）、现成页面在 HTTPS 下跑通 6 轮；顺带实测出「问空气靠编、问日程无工具」。新增 `tools/probe/ws_probe.py` 作常驻探针
 - 2026-12-12 需求单**按服务拆分**为 `docs/design/需求单/`（8 份 + 索引）：每份可单独剪给对方 owner，含「交互场景 → 现状证据 → 需求 → 验收 → 通用要求 → 不请求」六节；首版单文件已删（git 历史保留）
