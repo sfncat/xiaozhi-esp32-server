@@ -37,7 +37,8 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 - `main/manager-api|web|mobile`：上游智控台，本项目未改；不要顺手动。
 - `feishu/`：展览 / 游戏雷达 → HomeBrief 推送网关（纯标准库 + `mosquitto_pub`）。
 - `piper-tts/`：本地 TTS，OpenAI 兼容薄包装，给 `core/providers/tts/openai.py` 用。
-- `docs/design/`：调研 / 规范 / 评审 / route50 两份，**唯一真值**；`docs/uv-迁移说明.md` 记依赖管理；`docs/PATCHES.md` 记上游补丁；`docs/` 其余是上游文档。
+- `tools/probe/`：链路探针。`ws_probe.py` 用协议直接驱动服务端（裸 PCM，等价非 ESP32 客户端），改完 30 秒验一次；用法见该目录 `README.md`。
+- `docs/design/`：调研 / 规范 / 评审 / route50 两份 / 需求单 / Android 实测，**唯一真值**；`docs/uv-迁移说明.md` 记依赖管理；`docs/PATCHES.md` 记上游补丁；`docs/` 其余是上游文档。
 - `.tmp/`：草稿与调试日志（gitignore）。
 
 ### 子项目清单

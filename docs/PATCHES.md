@@ -11,6 +11,7 @@
 | 3 | `core/connection.py` | few-shot 默认关闭（1.7b 实测 3/3 退化） | `enable_tool_call_fewshot` | 未修 | 同上 |
 | 4 | `core/connection.py` | 裸 JSON 工具调用兜底（模型把 `<tool_call>` 漏掉时按工具解析，不当文本念） | 无 | 未修 | 发一条应触发工具的话，看是否被 TTS 念出 JSON |
 | 5 | `plugins_func/functions/get_weather.py` | 接 AirMonitor 自有预报（`fetch_airmonitor_forecast` / `build_airmonitor_report`） | `plugins.get_weather.airmonitor_url` | 未修 | 问"今天天气"看是否走本地数据源 |
+| 5b | 同上（`build_airmonitor_report`） | **已知缺陷**：只格式化 `weather`/`temp_min`/`temp_max`/`rain_probability`，接口返回的 `aqi`、`humidity`、`wind_speed` 被丢弃。实测问"空气怎么样"因缺 AQI 而编造（`docs/design/android-语音入口-实测.md` §5） | 无 | — | 补上 `aqi` 后复测问空气是否报数值 |
 | 6 | `airmonitor-base-prompt.txt`（新增）+ `airmonitor.config.example.yaml`（新增） | AirMonitor 专用提示词模板与配置样例 | `prompt_template` | 上游无此文件 | 起服务看日志加载的模板名 |
 | 7 | `piper-tts/server.py`（新增，本仓自研） | 本地 TTS 薄包装 + 文本归一化（`29℃` / `60%` 之类） | `PIPER_MODEL` | 不适用（非上游文件） | 测"29℃""60%"播报是否念对 |
 
