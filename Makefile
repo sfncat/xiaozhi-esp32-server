@@ -12,7 +12,7 @@ test: test-fast
 test-fast: test-python test-java test-web
 
 test-python:
-	cd main/xiaozhi-server && python -m pytest -x -q
+	cd main/xiaozhi-server && uv sync --frozen && uv run pytest -x -q
 
 test-java:
 	cd main/manager-api && mvn -B -q test -DfailIfNoTests=false

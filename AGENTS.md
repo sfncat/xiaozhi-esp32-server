@@ -5,23 +5,31 @@ HomeInfoServer：以 `main/xiaozhi-server`（小智后端）为入口底座，�
 
 ## 怎么跑
 
-**当前状态：本目录尚未建起可运行环境**——无 `.venv`，`main/xiaozhi-server/data/` 为空，依赖未安装。因此启动与测试命令**尚未在本目录验证过**，不要当成已知可用。
+Python 侧已转 uv 工程（`pyproject.toml` + `uv.lock` 为唯一真值，`requirements.txt` 是导出物）。开发环境已建好：`main/xiaozhi-server/.venv` = uv 自管的 CPython 3.10.22，**不碰系统 python 3.13**。
 
-已实测：
+```bash
+cd main/xiaozhi-server
+uv sync --frozen      # 按锁建/更新 .venv（2026-12-12 实测通过）
+uv run pytest -q      # 2026-12-12 实测：383 passed / 5 skipped，13s
+uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}，只够跑测试
+```
 
-- `uv python list` → 本机有 `cpython-3.10.22`（项目要求 3.10；系统 `python3` 是 3.13.12，跑不了本项目）
-- `git status --short` / `git log --oneline -3` 正常；仓库是**完整克隆**（非 shallow），分支 `my_version`，`origin` = 自己的 fork `sfncat/xiaozhi-esp32-server`
+起真服务前：在 `main/xiaozhi-server/data/` 写 `.config.yaml`（**不入库**），AirMonitor 语音定制的样例见 `airmonitor.config.example.yaml`；起来后先看日志「当前支持的函数列表」，再文本直连一条，最后才测语音。依赖细节见 `docs/uv-迁移说明.md`。
 
-起环境（顺序固定，见规范 §7.1 D5）：
-
-1. `uv venv --python 3.10`，再装 `main/xiaozhi-server/requirements.txt`；`torch==2.2.2` 等锁死项不要升级（规范 D6）
-2. 在 `main/xiaozhi-server/data/` 建 `.config.yaml`（**不入库**）；AirMonitor 语音定制的样例见 `main/xiaozhi-server/airmonitor.config.example.yaml`
-3. `cd main/xiaozhi-server && python app.py` → 先看日志「当前支持的函数列表」→ 文本直连测一条 → 最后才测语音
-
-已记录过的坑：
+已知的坑：
 
 - 改配置改 `data/.config.yaml`，不要改 `config.yaml`；`Intent.function_call.functions` 是**整体替换**不是追加（规范 §4.1 C1）
 - `plugin_executor.get_tools()` 用 `list(set(...))`，工具顺序**跨进程启动会变**（同进程内稳定），评测必须记进程启动次数（规范 §1.1 / E10）
+- 只装 `sherpa_onnx` 会在 import 时报 `libonnxruntime.so` 缺失——uv 从 sdist 解析不到它的 `sherpa-onnx-core` 依赖，必须在 `pyproject.toml` 显式钉住（已钉，勿删）
+- 依赖不能用 `pip install` 改：`uv sync` 会按锁把 venv 复原，`requirements.txt` 会被 `uv export` 覆盖
+
+### 三份代码副本（别改错地方）
+
+| 路径 | 角色 | 规矩 |
+|---|---|---|
+| `workspace/homeinfoserver` | 开发主副本（git，分支 `my_version`） | ✅ 唯一允许改的地方，提交后仍**不 push**，先给人看 |
+| `t2/testspace/infoserver/xiaozhi-esp32-server` | 测试环境（git clone） | ❌ 不在此改码；现状只起了 manager-api（8002，需 mysql+redis），本体未起 |
+| `t2/runspace/voiceserver/{xiaozhi-server,piper-tts}` | 现网部署副本（非 git，unit `voiceserver` / `voiceserver-piper`，23101/23102/23103） | ❌ 只读；模型与实配 `data/.config.yaml` 在这里，原型阶段不重新部署 |
 
 ## 项目地图
 
@@ -29,7 +37,7 @@ HomeInfoServer：以 `main/xiaozhi-server`（小智后端）为入口底座，�
 - `main/manager-api|web|mobile`：上游智控台，本项目未改；不要顺手动。
 - `feishu/`：展览 / 游戏雷达 → HomeBrief 推送网关（纯标准库 + `mosquitto_pub`）。
 - `piper-tts/`：本地 TTS，OpenAI 兼容薄包装，给 `core/providers/tts/openai.py` 用。
-- `docs/design/`：本项目的调研与规范，**唯一真值**；`docs/` 其余文件是上游文档。
+- `docs/design/`：调研 / 规范 / 评审 / route50 两份，**唯一真值**；`docs/uv-迁移说明.md` 记依赖管理；`docs/PATCHES.md` 记上游补丁；`docs/` 其余是上游文档。
 - `.tmp/`：草稿与调试日志（gitignore）。
 
 ### 子项目清单
@@ -55,11 +63,11 @@ HomeInfoServer：以 `main/xiaozhi-server`（小智后端）为入口底座，�
 - `main/xiaozhi-server/data/`、`.env`、`.tmp/` 不入库；改 `data/` 下文件**前后各备份一次**（含 `.mcp_server_settings.json`）。
 - **会改变生产状态的动作必须留审计日志**：时间 + 来源/经手 + 动作与参数 + 结果，失败也记，落持久路径（禁 `/tmp`）；只读 `status`/`probe` 不写。
 - 工具结果不许把长 JSON 塞给模型：能 `RESPONSE` 就不 `REQLLM`，`REQLLM` 的 result ≤500 字符（规范 §3.4 / §3.7）。
-- 不新增依赖、不升级 `requirements.txt` 锁死项；确需新增先说明理由，并在提交说明里写清现有工具为什么不够用。
+- 不新增依赖、不升级 `pyproject.toml` 里的锁死项；加依赖只能 `uv add`（同时提交 `uv.lock`），并说明现有工具为什么不够用。`requirements.txt` 是导出物，改它无效。
 
 ## 完成的定义
 
-1. `cd main/xiaozhi-server && python -m pytest -x -q` 全绿。**环境未建好时**，先写清卡在哪个依赖，不要写"应该能过"。
+1. `cd main/xiaozhi-server && uv run pytest -x -q` 全绿（2026-12-12 基线：383 passed / 5 skipped）。环境问题写清卡在哪个依赖，不要写"应该能过"。
 2. 改了工具 / 提示词 / 路由 → 跑规范 §5.1 六层用例里受影响的层，记录进程启动次数与工具顺序；只改文档且不改行为时写一句"本轮未跑评测"。
 3. 自查**完整 diff**（含未跟踪的新文件），**连续两轮无新增改动才停**；每改一次重新计数；五轮不收敛就在提交说明里明说卡在哪。
 4. 用户可见行为有变化 → 补一条 pytest 用例（规范 D8）。

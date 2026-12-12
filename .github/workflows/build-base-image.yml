@@ -5,7 +5,8 @@ on:
     branches:
       - main
     paths:
-      - 'main/xiaozhi-server/requirements.txt'
+      - 'main/xiaozhi-server/uv.lock'
+      - 'main/xiaozhi-server/pyproject.toml'
       - 'Dockerfile-server-base'
       - '.github/workflows/build-base-image.yml'
 

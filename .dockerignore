@@ -5,3 +5,7 @@ __pycache__
 Dockerfile
 tmp/
 data/
+# 本地/开发 venv 不能进镜像（Dockerfile-server 会 COPY 整个 main/xiaozhi-server）
+.venv
+*.egg-info
+.pytest_cache
