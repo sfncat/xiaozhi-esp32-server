@@ -156,6 +156,8 @@ Connecting to a non-secure WebSocket server from a secure origin is deprecated.
 
 ### 6.1 原生客户端最小实现清单（据实测）
 
+> 2026-12-12：已按 B 路线立了 demo 开工文档 → `client-demo-规划.md`（范围、状态机、线程模型、Android 四个坑、验收、降级路径）。本节清单仍是最底层的协议事实来源。
+
 1. 不用 OTA 也能连：直接 `ws://192.168.5.231:23102/xiaozhi/v1/?device-id=xxx&client-id=xxx`（鉴权未开）。
 2. 发 hello：`{"type":"hello","audio_params":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":60}}`。
 3. 上行 `AudioRecord`：16k / 单声道 / s16le，每次 ≤ 32000B（建议 960B=30ms）。
