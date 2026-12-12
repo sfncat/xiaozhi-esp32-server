@@ -99,8 +99,12 @@ class ServerPluginExecutor(ToolExecutor):
         """获取所有注册的服务端插件工具"""
         tools = {}
 
-        # 获取必要的函数
-        necessary_functions = ["handle_exit_intent", "get_lunar"]
+        # 本地补丁（2026-12-08）：get_lunar 的长描述会让 qwen3:1.7b 把 get_weather
+        # 的工具调用输出成裸 JSON 文本（实测 4/4 退化），默认不加载；需要农历时
+        # 在 data/.config.yaml 设 enable_lunar_tool: true 打开。
+        necessary_functions = ["handle_exit_intent"]
+        if self.config.get("enable_lunar_tool", False):
+            necessary_functions.append("get_lunar")
 
         # 获取配置中的函数
         config_functions = self.config["Intent"][

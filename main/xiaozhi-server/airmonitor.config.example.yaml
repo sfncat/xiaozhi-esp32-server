@@ -1,0 +1,66 @@
+# AirMonitor 自托管配置示例：复制为 data/.config.yaml 后按实际环境修改。
+# 部署说明见 AirMonitor 仓库 docs/语音控制-方案文档.md §5。
+
+server:
+  ip: 0.0.0.0
+  # WebSocket 通话流端口
+  port: 23102
+  # HTTP/OTA 端口（设备 NVS ota_url 指向 http://192.168.5.231:23101/xiaozhi/ota/）
+  http_port: 23101
+  # OTA 下发给设备的 WS 地址，必须写局域网可达 IP
+  websocket: ws://192.168.5.231:23102/xiaozhi/v1/
+
+selected_module:
+  VAD: SileroVAD
+  ASR: FunASR
+  LLM: OllamaLLM
+  # 纯内网定格：本地 piper 服务（OpenAI 兼容薄包装，23103）
+  TTS: PiperTTS
+  Memory: nomem
+  Intent: function_call
+
+TTS:
+  PiperTTS:
+    type: openai
+    api_key: piper
+    api_url: http://127.0.0.1:23103/v1/audio/speech
+    model: piper
+    voice: zh_CN-huayan-medium
+    format: wav
+    output_dir: tmp/
+
+LLM:
+  OllamaLLM:
+    type: ollama
+    model_name: qwen3:1.7b
+    base_url: http://127.0.0.1:11434
+    api_key: ollama
+
+# 长通话保活（P2 现场曾出现 listening 一次性挂死）
+enable_websocket_ping: true
+
+# qwen3 小模型默认关闭 few-shot 与农历工具，避免工具调用退化成裸 JSON 文本
+enable_tool_call_fewshot: false
+enable_lunar_tool: false
+
+# 语音助手人设与精简提示词
+prompt: |
+  你是家庭空气监测设备的语音助手，说话简短自然，不啰嗦。
+prompt_template: airmonitor-base-prompt.txt
+
+# 只暴露天气工具，减少小模型工具选择干扰（handle_exit_intent 仍会自动加载）
+Intent:
+  function_call:
+    functions:
+      - get_weather
+
+# 天气：本地走 AirMonitor 自有预报（web_server 每天定时拉彩云），外地城市仍走和风
+plugins:
+  get_weather:
+    default_location: 深圳市
+    airmonitor_url: http://192.168.5.100:10057/api/forecast/latest
+    airmonitor_location: 深圳市
+    airmonitor_days: 2
+    # 查询外地城市时需要填写有效的和风凭据：
+    # api_key: ""
+    # api_host: ""

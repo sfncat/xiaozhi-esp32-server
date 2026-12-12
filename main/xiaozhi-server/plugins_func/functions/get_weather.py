@@ -17,9 +17,8 @@ GET_WEATHER_FUNCTION_DESC = {
     "function": {
         "name": "get_weather",
         "description": (
-            "获取某个地点的天气，用户应提供一个位置，比如用户说杭州天气，参数为：杭州。"
-            "如果用户说的是省份，默认用省会城市。如果用户说的不是省份或城市而是一个地名，默认用该地所在省份的省会城市。"
-            "重要：本地未来7天天气已在上下文中提供，用户未指明其他城市时绝对不要调用此工具。"
+            "查询指定城市的天气。用户问本地（深圳）天气时不要调用；"
+            "询问其他城市时调用，location 填城市名。"
         ),
         "parameters": {
             "type": "object",
@@ -248,6 +247,39 @@ def parse_weather_info(soup):
     return city_name, current_abstract, current_basic, temps_list
 
 
+async def fetch_airmonitor_forecast(source_url, days=2):
+    """读取 AirMonitor web_server 的自有逐日预报（本地数据，不走在线实时接口）。"""
+    async with httpx.AsyncClient(timeout=8) as client:
+        resp = await client.get(source_url, params={"days": days})
+        resp.raise_for_status()
+        payload = resp.json()
+    return payload.get("forecast") if payload.get("ok") else None
+
+
+def build_airmonitor_report(location, forecast):
+    """把 AirMonitor 预报格式化成语音回复文本，只保留今天/明天。"""
+    days = (forecast or {}).get("days") or []
+    if not days:
+        return None
+    lines = []
+    for index, item in enumerate(days[:2]):
+        label = "今天" if index == 0 else "明天"
+        low = item.get("temp_min")
+        high = item.get("temp_max")
+        if low is not None and high is not None:
+            temp = f"，气温 {low:.0f}~{high:.0f}℃"
+        elif high is not None:
+            temp = f"，最高 {high:.0f}℃"
+        else:
+            temp = ""
+        rain = item.get("rain_probability")
+        rain_text = f"，降水概率 {rain:.0f}%" if isinstance(rain, (int, float)) else ""
+        lines.append(
+            f"{label}：{item.get('weather', '未知')}{temp}{rain_text}"
+        )
+    return "；".join(lines)
+
+
 @register_function("get_weather", GET_WEATHER_FUNCTION_DESC, ToolType.SYSTEM_CTL)
 async def get_weather(conn: "ConnectionHandler", location: str = None, lang: str = "zh_CN"):
     from core.utils.cache.manager import cache_manager, CacheType
@@ -279,6 +311,22 @@ async def get_weather(conn: "ConnectionHandler", location: str = None, lang: str
         else:
             # 若无IP，使用默认位置
             location = default_location
+
+    # 本地天气直接读 AirMonitor 自有预报（web_server 每天定时拉彩云），不走在线实时查询
+    airmonitor_url = weather_config.get("airmonitor_url")
+    airmonitor_location = weather_config.get("airmonitor_location", "深圳市")
+    local_names = {airmonitor_location, airmonitor_location.rstrip("市")}
+    if airmonitor_url and (not location or location in local_names):
+        try:
+            days = int(weather_config.get("airmonitor_days", 2))
+            forecast = await fetch_airmonitor_forecast(airmonitor_url, days)
+            report = build_airmonitor_report(airmonitor_location, forecast)
+            if report:
+                return ActionResponse(Action.REQLLM, report, None)
+        except Exception as e:
+            logger.bind(tag=TAG).error(f"读取 AirMonitor 预报失败: {e}")
+        return ActionResponse(Action.REQLLM, "本地天气数据暂时不可用，请稍后再试", None)
+
     # 尝试从缓存获取完整天气报告
     weather_cache_key = f"full_weather_{location}_{lang}"
     cached_weather_report = cache_manager.get(CacheType.WEATHER, weather_cache_key)

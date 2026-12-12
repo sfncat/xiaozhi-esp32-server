@@ -49,8 +49,11 @@ class LLMProvider(LLMProviderBase):
             # 使用修改后的对话
             dialogue = dialogue_copy
 
+        # qwen3 本地补丁：Ollama 兼容层无视 think:false，但认 OpenAI 标准的
+        # reasoning_effort=none——不传则每轮多烧几十 reasoning token（实测 4.8s→0.4s）
+        extra = {"reasoning_effort": "none"} if self.is_qwen3 else None
         responses = self.client.chat.completions.create(
-            model=self.model_name, messages=dialogue, stream=True
+            model=self.model_name, messages=dialogue, stream=True, extra_body=extra
         )
         is_active = True
         # 用于处理跨chunk的标签
@@ -116,11 +119,13 @@ class LLMProvider(LLMProviderBase):
             # 使用修改后的对话
             dialogue = dialogue_copy
 
+        extra = {"reasoning_effort": "none"} if self.is_qwen3 else None
         stream = self.client.chat.completions.create(
             model=self.model_name,
             messages=dialogue,
             stream=True,
             tools=functions,
+            extra_body=extra,
         )
 
         is_active = True

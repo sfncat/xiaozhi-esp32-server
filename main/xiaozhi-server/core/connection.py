@@ -806,6 +806,11 @@ class ConnectionHandler:
         负样本（直接回答示例）放在动态 system 之后、紧挨真实用户消息，
         确保模型在处理用户消息前最后看到的是"不调工具"的行为模式。
         """
+        # 本地补丁（2026-12-08）：qwen3:1.7b + 精简中文提示词下，few-shot 会让
+        # 模型把工具调用输出成裸 JSON 文本（实测 3/3 退化），默认关闭。
+        # 需要时在 data/.config.yaml 设 enable_tool_call_fewshot: true 打开。
+        if not self.config.get("enable_tool_call_fewshot", False):
+            return
         if self.intent_type != "function_call":
             return
         if not hasattr(self, "func_handler") or self.func_handler is None:
@@ -1319,7 +1324,13 @@ class ConnectionHandler:
                     if content is not None and len(content) > 0:
                         content_arguments += content
 
-                    if not tool_call_flag and content_arguments.startswith("<tool_call>"):
+                    if not tool_call_flag and (
+                        content_arguments.startswith("<tool_call>")
+                        # 本地补丁（2026-12-08）：qwen3 小模型有时把工具调用输出成
+                        # 裸 JSON 文本（不带 <tool_call> 包裹），这里按工具调用处理，
+                        # 避免被当成普通回复念出来；解析失败会在下方兜底播报。
+                        or content_arguments.lstrip().startswith("{")
+                    ):
                         # print("content_arguments", content_arguments)
                         tool_call_flag = True
 
@@ -1421,6 +1432,21 @@ class ConnectionHandler:
                     self.logger.bind(tag=TAG).error(
                         f"function call error: {content_arguments}"
                     )
+                    # 裸 JSON 解析失败时，按普通文本兜底播报，避免用户完全没响应
+                    clean_text = (
+                        content_arguments.replace("<tool_call>", "")
+                        .replace("</tool_call>", "")
+                        .strip()
+                    )
+                    if clean_text:
+                        self.tts.tts_text_queue.put(
+                            TTSMessageDTO(
+                                sentence_id=current_sentence_id,
+                                sentence_type=SentenceType.MIDDLE,
+                                content_type=ContentType.TEXT,
+                                content_detail=clean_text,
+                            )
+                        )
 
             if not bHasError and len(tool_calls_list) > 0:
                 # 处理 direct_answer 虚拟工具

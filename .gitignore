@@ -156,6 +156,9 @@ tmp
 main/xiaozhi-server/data
 main/xiaozhi-server/.claude
 
+# AirMonitor piper runtime assets (downloaded separately; not versioned)
+/piper-tts/voices/
+
 main/manager-web/node_modules
 .config.yaml
 .secrets.yaml
