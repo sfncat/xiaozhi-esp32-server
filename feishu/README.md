@@ -4,7 +4,7 @@
 筛出**最近新开**与**即将开展**的展览，经 **MQTT（内网 HomeBrief）** 或 **HTTP（Bearer）** 推到墙屏。
 
 ## 目录约定
-- **代码**：`/home/kali/workspace/xiaozhi-esp32-server/feishu/`
+- **代码**：`/home/kali/workspace/homeinfoserver/feishu/`
   - `expo_notify.py`  主程序（纯标准库 + `mosquitto_pub`，无 pip 依赖）
   - `config.example.json`  配置样例
 - **部署**：`/home/kali/t2/testspace/feishu/`

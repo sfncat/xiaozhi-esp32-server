@@ -5,7 +5,7 @@
 
 ## 启动
 ```bash
-cd /home/kali/workspace/xiaozhi-esp32-server/feishu
+cd /home/kali/workspace/homeinfoserver/feishu
 /usr/bin/python3 -m feishu_gateway --config /home/kali/t2/testspace/feishu-gateway/config.json
 ```
 配置同目录 `.env` 放 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`（及可选 `GATEWAY_API_TOKEN`）。
