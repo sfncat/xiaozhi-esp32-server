@@ -30,7 +30,8 @@ updated: 2026-12-12
 
 ## 最近完成
 
-- 2026-12-12 写 `docs/design/服务接口需求单-2026-12-12.md`：P0×2（VIP 转发表失联、homebrief 缺外部推送口）、P1×4、P2×4，每条带现状证据与验收命令
+- 2026-12-12 需求单**按服务拆分**为 `docs/design/需求单/`（8 份 + 索引）：每份可单独剪给对方 owner，含「交互场景 → 现状证据 → 需求 → 验收 → 通用要求 → 不请求」六节；首版单文件已删（git 历史保留）
+- 2026-12-12 写首版 `服务接口需求单-2026-12-12.md`：P0×2（VIP 转发表失联、homebrief 缺外部推送口）、P1×4、P2×4
 - 2026-12-12 定下日程/待办的唯一来源为 DailyStack，写契约页 `docs/design/dailystack-日程待办接入.md`（VIP 地址、Bearer 令牌、`DB_PLAN` 字段、3 个坑已实测）
 - 2026-12-12 调研/规范/评审/route50 四份文档自 `network_tools_for_home` 迁入 `docs/design/`，原仓删副本并留迁出指针
 - 2026-12-12 `main/xiaozhi-server` 转 uv 工程：`pyproject.toml` 为唯一真值 + `uv.lock`，`requirements.txt` 降为导出物，CI/Docker/Makefile 同步
