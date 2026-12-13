@@ -65,6 +65,8 @@ RAPIDOCR_TEST_BASE=http://192.168.5.222:20003 .venv/bin/python test_server.py   
 
 验证记录（2026-12-13，审计见 `install.log`）：本机冒烟 16/16 通过；跨机从 231 调通（当时 10201，**1.14s/张**含 HTTP 开销）；**2026-12-13 起 222 改 20003**（`hif-ocr.service`），10201 已不监听；**同日 231/58 的 PaddleOCR 一并停止**，222:20003 为唯一入口。
 
+**systemd 托管（仓库真值）**：`systemd/hif-ocr.service` + `conf/server.env`，部署位分别在 `/etc/systemd/system/hif-ocr.service` 与 `$HIF_ROOT/rapidocr/conf/server.env`。端口/档位/host 全走 `EnvironmentFile=`，unit 里不写死数字；`LD_LIBRARY_PATH` 由 `run_server.sh` 调 `rapidocr_env.sh` 注入（CUDA 运行库在 venv 的 `nvidia-*` wheel 里，不在系统）。两件与 222 实况**逐字节一致**（`0f61fcb3…` / `bce7e2e0…`）。231 已按同路径同端口预置但 `disabled`、不监听，见 `qwen/README.md` §八。
+
 ## 三、组成
 
 | 项 | 版本 | 说明 |

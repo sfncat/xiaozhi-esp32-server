@@ -129,3 +129,89 @@ sudo systemctl daemon-reload && sudo systemctl restart hif-llm-17b
 | 200xx 端口为什么这么分、runspace 树、四条 migration、§6 七条硬规矩、§11 验收 | `docs/design/222模型层端口与runspace规划-2026-12-13.md` |
 | 四机分工、为什么 222 包日常档、显存/内存账、CLIP 落位 | `docs/design/模型部署计划-2026-12-13.md` |
 | 222 上四个 unit 的整体运维（含 OCR / fsembed） | 222 的 `$HIF_ROOT/README.md`（部署侧运维手册，不在仓库） |
+
+## 八、231 预置态：装全了，一个都不启动（2026-12-14）
+
+> 本节覆盖的是**整棵 `hif_models` 树**（4 个 unit：20001/20002 归本目录，20003 归 `rapidocr/`，20004 归 fsembed），
+> 不只本目录管的那两个 llama-server——因为它们共用同一条落地路径，拆开写会看不出「231 上一共装了什么」。
+
+**形态**：231（`kali-G751JL`）与 222 **完全同构**——同路径 `/home/kali/runspace/hif_models`、同端口 20001/20002/20003/20004、
+同 unit 名、同 conf。差异只有一处：**四个 unit 全部 `disabled` + `inactive`**，`multi-user.target.wants/` 里没有任何 `hif-*` 条目，
+所以**重启不会自启**，20001–20004 四个端口零监听。要用哪条，手工 `start` 哪条。
+
+**为什么这么做**：规划 §2.1 要求「231 的 20001 只在 222 故障窗口内临时拉起」。预置资产 + 不 enable，
+把故障切换的冷启动时间从「找盘、拷贝、装 unit」压缩到一条 `systemctl start`；而 disabled 保证平时它不会和 231 上的
+`ollama:11434`（开发用）形成「同一台机器两个 LLM 端点」的歧义。
+
+### 8.1 落地了什么
+
+| 项 | 值 |
+|---|---|
+| 资产 | 12,789 个文件 / **12.1 GB**（`.bin` 1.1G、`llm-17b` 1.1G、`llm-06b` 462M、`rapidocr` 3.7G、`fsembed` 5.2G） |
+| 传输 | 222 → 231 直连 rsync（`-a`，排除 `*.log` 与 `__pycache__`），**17m16s @ 11.7 MB/s** |
+| 为什么这么慢 | **222 的 `enp3s0` 协商在 100 Mb/s**（`ethtool` 实测，不是千兆），12G 就被链路本身锁在 ~15 分钟。再迁大件先查这个，别怀疑磁盘 |
+| 校验 | 12 个关键件 sha256 **逐一对上 222**：`llama-server`、两个 `.gguf`、四份 conf、`run_server.sh`、`server.py`、`fsembed_server.py`、`fsembed.env`、CLIP 双塔 onnx |
+| unit | 4 个 sha256 与 222 **完全相同**（`hif-llm-17b` = `ee851c72…`，与 2026-12-13 部署同值）；`systemd-analyze verify` 零告警；unit 引用的 9 条路径全部存在 |
+| venv | 两套 venv 直接 rsync **可用**（两机同为 Ubuntu 24.04.5 / Python 3.12.3 / venv 路径一致，`pyvenv.cfg` 的 `home=/usr/bin` 无需改） |
+
+venv 可用性实测（不是只看文件在）：
+
+```bash
+rapidocr/.venv/bin/python -c "from rapidocr import EngineType, ModelType, OCRVersion, RapidOCR; import fastmcp"  # → fastmcp 4.2.3 / numpy 2.5.5
+LD_LIBRARY_PATH="$(ls -d $PWD/rapidocr/.venv/lib/python3.12/site-packages/nvidia/*/lib | tr '\n' ':')" \
+  rapidocr/.venv/bin/python -c "import onnxruntime as o; print(o.get_available_providers())"  # → TensorRT / CUDA / CPU 三档都在
+fsembed/.venv/bin/python -c "import onnxruntime, faiss, tokenizers, PIL"  # → ORT 1.19.2 / faiss 1.16.0
+.bin/llama-b13171/llama-server --version                                      # → b13171 / 1.1.1-dev / 88405c1af
+```
+
+### 8.2 231 的显存账：跟 222 不一样，别照抄参数就起
+
+| | 222 | 231 |
+|---|---|---|
+| GPU | GTX 960 **3072 MiB**（sm_52） | GTX 965M **2048 MiB**（sm_52，同架构，二进制通用） |
+| 对照时已占 | **2537 MiB**（四服务常态全跑，`nvidia-smi` 实测） | **1250 MiB**：ollama 两个 llama-server 957+238、Xorg 33、gnome-shell 5 |
+| 剩余 | 3072 − 2537 = 535（四服务都在跑时） | 2048 − 1250 = **798**（新树一条都没起） |
+
+**结论（部署完实测，231 的 `nvidia-smi` 与部署前一字不差，仍是 1250 MiB）**：
+
+| unit | 需要 | 231 余 798 MiB 下能否起 |
+|---|---|---|
+| `hif-llm-17b`（20001） | **1894 MiB** VRAM | ❌ **必 OOM**。要先 `sudo systemctl stop ollama`（释放 1195）才够：2048−38−1894 = 116 余量，仍然很紧，KV 涨一点就炸 |
+| `hif-ocr`（20003） | 177 空转 / 210 跑图 / 峰值 570 | ⚠ 单独起可以（798 > 570）；**与 17b 不能共存**——17b 一起，两者相加 2464 MiB 超出 2048 |
+| `hif-llm-06b`（20002） | 79 MiB（仅 CUDA ctx）+ 1.3G RAM | ✅ 可起（CPU 档，i7-4720HQ 4C8T 比 222 的 2C4T 更快） |
+| `hif-fsembed`（20004） | **0 VRAM** + 1.5G RAM（CPU 推理） | ✅ 可起 |
+
+一句话：**231 上「17b + OCR」这套 222 的常态组合在这张 2G 卡上摆不下**，只能择一，且 17b 还得先把 ollama 让开。
+CPU 侧倒是宽裕（31G RAM / 8 线程）。
+
+### 8.3 起停
+
+```bash
+# 单起一条（不 enable 就不会开机自启）
+sudo systemctl start hif-llm-06b          # CPU 档，随便起
+sudo systemctl start hif-fsembed          # CPU 档，随便起
+sudo systemctl stop ollama && sudo systemctl start hif-llm-17b   # 17b 必须先让 ollama 让出显存
+curl -s localhost:20002/health            # llama-server 只证明进程活着，真出字要发一条 chat completion（见 §2 验收口径）
+
+# 真要开机常驻才 enable（当前刻意不 enable）
+sudo systemctl enable hif-llm-17b
+
+# 撤掉整套预置（只删 unit，资产留着）
+sudo systemctl disable --now hif-llm-17b hif-llm-06b hif-ocr hif-fsembed
+```
+
+### 8.4 与 231 既有服务的关系（都不动）
+
+| 既有 | 端口 | 与新树的关系 |
+|---|---|---|
+| `fsembed-server.service`（FrameStory，`runspace/framestory/fsembed_server`） | 10055 | **两套并存**：不同目录、不同索引、不同端口。Node 池切到 20004 之后再把这条停掉，别现在动 |
+| `ollama.service` | 127.0.0.1:11434 | 开发用，保留。它一占就是 **1195 MiB 显存**，是 17b 起不来的直接原因（见 8.2） |
+| `paddleocr.service` | 10201 | 已于 2026-12-13 停用，与新树无关 |
+
+### 8.5 没做的事（刻意的）
+
+- **没加 `ConditionPathExists=/run/HA_FAILOVER`**：规划 §2.1 给 231 提过这个写法（切换窗口内才拉起）。本次按「与 222 部署方式完全相同」执行，
+  unit sha256 与 222 逐字节一致，事故排查时两台可以互相对照。`disabled` 已经等价于「平时不会起」。
+  若要加那层双保险，只需在 231 的 unit `[Unit]` 段插一行 `ConditionPathExists=/run/HA_FAILOVER` 再 `daemon-reload` —— 代价是手工 `start` 也得先 `touch` 该文件。
+- **没写 `/etc/ha-ports.registry`**：端口没被真正占用，登记时机是「enable 并真起」那天。台账真值在 230。
+- **没带日志**：`*.log` 全部排除，231 侧各 `logs/` 目录都是空的（222 侧历史日志留在原地），第一条日志由服务自己写。

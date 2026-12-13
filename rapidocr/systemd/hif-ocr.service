@@ -1,0 +1,21 @@
+[Unit]
+Description=HIF model layer - RapidOCR small-gpu (REST + MCP, :20003)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/hif_models/rapidocr
+EnvironmentFile=/home/kali/runspace/hif_models/rapidocr/conf/server.env
+# LD_LIBRARY_PATH (venv nvidia-* wheels) is injected inside run_server.sh via rapidocr_env.sh.
+ExecStart=/bin/bash /home/kali/runspace/hif_models/rapidocr/run_server.sh --host ${HIF_OCR_HOST} --port ${HIF_OCR_PORT} --profile ${HIF_OCR_PROFILE}
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+MemoryHigh=4G
+StandardOutput=append:/home/kali/runspace/hif_models/rapidocr/logs/server.log
+StandardError=append:/home/kali/runspace/hif_models/rapidocr/logs/server.log
+
+[Install]
+WantedBy=multi-user.target
