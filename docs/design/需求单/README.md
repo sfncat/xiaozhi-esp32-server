@@ -33,6 +33,7 @@
 | `05-AirMonitor-摘要与能力枚举.md` | AirMonitor / `10057` | P2 | A-1/A-2 | 小模型被迫自己算趋势、硬编码传感器名 |
 | `06-PaddleOCR-批量与并发.md` | PaddleOCR / `58:10201` | P2 | O-1~O-3 | 拿不到置信度；排队会把语音链路拖死 |
 | `07-netinv与ha-toolkit-资产只读.md` | netinv `10059` / ha-toolkit `10050` | P2 | N-1/N-2 | 只能爬 HTML，对方改版即静默坏掉 |
+| `08-homebrief-notice-level与优先级淘汰.md` | homebrief panel / `10060` | **P0** | H-4 / H-5 / H-6 | 通知区 20 条上限按最早到期淘汰，时效最强的 red 卡必被挤掉 |
 
 ## 2. 优先级定义
 
