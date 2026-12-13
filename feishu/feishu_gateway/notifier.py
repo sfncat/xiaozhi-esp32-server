@@ -114,6 +114,7 @@ def build_expo_item_notices(parsed, source="展览雷达", accent="#7C5CFF"):
             "subtitle": venue_city,
             "layout": "list",
             "accent": accent,
+            "level": "yellow" if e.get("open_flag") else "info",
             "items": items,
             "body": body[:280],
             "url": e.get("link", "") or "",
@@ -123,7 +124,10 @@ def build_expo_item_notices(parsed, source="展览雷达", accent="#7C5CFF"):
 
 def publish(notice, notice_cfg, dry=False):
     notice = dict(notice)
-    notice["expires_at"] = int(time.time() + int(notice_cfg.get("ttl_s", 259200)))
+    if "expires_at" not in notice:          # 允许单条指定绝对到期
+        ttl = notice.pop("ttl_s", None)     # 或单条相对 TTL；都没有用全局
+        notice["expires_at"] = int(time.time() + int(ttl if ttl is not None
+                                                   else notice_cfg.get("ttl_s", 259200)))
     ch = notice_cfg.get("channel", "mqtt")
     if dry:
         return {"dry": True, "channel": ch, "payload": notice}

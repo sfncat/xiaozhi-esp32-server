@@ -113,13 +113,19 @@ def _items(evs, cap=8):
     return [{"primary": e["name"][:40], "meta": e["meta"][:60]} for e in evs[:cap]]
 
 
+# 板块 → (角标, 强调色, 等级, TTL秒; None=到今天 23:59:59)
 SEC_META = {
-    "today": ("🎭 今天/周末 · ", "#E4572E"),
-    "twoweeks": ("🎭 两周内 · ", "#4C8DFF"),
-    "mid": ("🎭 中高票价 · ", "#B06CFF"),
-    "presale": ("🎫 预售 · ", "#F4B400"),
-    "free": ("🆓 免费 · ", "#22B07D"),
+    "today": ("🎭 今天/周末 · ", "#E4572E", "red", None),
+    "presale": ("🎫 预售 · ", "#F4B400", "yellow", 86400),
+    "twoweeks": ("🎭 两周内 · ", "#4C8DFF", "info", 259200),
+    "mid": ("🎭 中高票价 · ", "#B06CFF", "info", 259200),
+    "free": ("🆓 免费 · ", "#22B07D", "info", 259200),
 }
+
+
+def _end_of_today():
+    n = datetime.now().replace(hour=23, minute=59, second=59, microsecond=0)
+    return int(n.timestamp())
 FIELD_LABEL = {"时间": "🕒 时间", "演出时间": "🕒 时间", "展期": "📅 展期",
                "地点": "📍 地点", "票价": "🎫 票价",
                "购票/备注": "📝 备注", "备注": "📝 备注", "亮点": "⭐ 亮点",
@@ -131,16 +137,17 @@ def _event_id(name):
     return "culture-" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
 
 
-def build_event_notices(secs, cap_other=5):
+def build_event_notices(secs, cap_other=0, caps=None):
     """每场活动单独一张卡（端侧可逐卡划掉）；id 按活动名哈希，跨板块稳定不重复。
 
     cap_other: 除「今天/周末」外每个板块最多推几张（0=不限）。
     """
     notices, seen = [], set()
-    for tag, (badge, accent) in SEC_META.items():
+    for tag, (badge, accent, level, ttl) in SEC_META.items():
         rows = secs.get(tag, [])
-        if tag != "today" and cap_other:
-            rows = rows[:cap_other]
+        lim = (caps or {}).get(tag, cap_other)
+        if lim is not None:
+            rows = rows[:lim]
         for e in rows:
             name = (e.get("name") or "").strip()
             if not name or name in seen:
@@ -153,7 +160,7 @@ def build_event_notices(secs, cap_other=5):
                     continue
                 items.append({"primary": label, "meta": v[:80]})
                 parts.append(v)
-            notices.append({
+            notice = {
                 "id": _event_id(name),
                 "title": (badge + name)[:64],
                 "source": "活动速报",
@@ -161,10 +168,16 @@ def build_event_notices(secs, cap_other=5):
                              or e.get("fields", {}).get("演出时间")
                              or e.get("fields", {}).get("展期") or "")[:40],
                 "layout": "list", "accent": accent,
+                "level": level,            # 接收端按 level 过滤（HomeBrief 待支持）
                 "items": items,
                 "body": "｜".join(parts)[:280],
                 "url": "",
-            })
+            }
+            if ttl is None:               # 今天/周末：当日 23:59:59 作废
+                notice["expires_at"] = _end_of_today()
+            else:
+                notice["ttl_s"] = ttl
+            notices.append(notice)
     return notices
 
 
@@ -215,8 +228,10 @@ def main():
     ap.add_argument("--env-file", default="/home/kali/.hermes/.env")
     ap.add_argument("--notice-config", default="/home/kali/t2/testspace/feishu-gateway/config.json")
     ap.add_argument("--push", action="store_true")
-    ap.add_argument("--cap-other", type=int, default=5,
-                    help="per 模式下属「今天/周末」外每板块最多推几张（0=不限）")
+    ap.add_argument("--caps", default="today=-1,presale=3,twoweeks=3,mid=0,free=0",
+                    help="每板块上限，-1=不限，0=不推；例 today=-1,twoweeks=3")
+    ap.add_argument("--cap-other", type=int, default=0,
+                    help="per 模式下属「今天/周末」外每板块最多推几张（0=全推，默认）")
     ap.add_argument("--mode", choices=["per", "aggregate"], default="per",
                     help="per=每场一张（默认）；aggregate=3 张分类卡（旧版）")
     a = ap.parse_args()
@@ -224,7 +239,12 @@ def main():
     tk = token_of(a.env_file)
     content = doc_content(tk, a.doc)
     secs = parse(content)
-    notices = build_event_notices(secs, a.cap_other) if a.mode == "per" else build_notices(secs)
+    caps = {}
+    for kv in (a.caps or "").split(","):
+        if "=" in kv:
+            k, v = kv.split("=", 1)
+            caps[k.strip()] = None if int(v) < 0 else int(v)
+    notices = build_event_notices(secs, a.cap_other, caps) if a.mode == "per" else build_notices(secs)
     docurl = "https://ccnku63d6gcn.feishu.cn/docx/%s" % a.doc
     for n in notices:
         n["url"] = docurl
