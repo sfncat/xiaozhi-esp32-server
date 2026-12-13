@@ -146,7 +146,7 @@ def parse_expo_push(client, app_token, table_id=None, open_days=7, new_days=7,
 
     now = int(time.time() * 1000)
     day = 86400 * 1000
-    excl = set(exclude_status or ["不关注"])
+    excl = set(exclude_status or ["不关注", "已参观"])
     out = []
     for it in items:
         f = it.get("fields", {}) or {}

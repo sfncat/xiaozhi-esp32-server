@@ -23,7 +23,7 @@ cd /home/kali/workspace/homeinfoserver/feishu
 | `GET /docx/game-updates?url=` | 解析 docx「每日更新记录」→上次/本次更新时间、本次新增游戏(NS/NS2)、工具发布 |
 | `GET /expo/notify?url=&open_days=7&new_days=7&max=20&push=1` | 解析「展览活动表」→ **逐条**给出新开幕(`open_flag`)/新收录(`new_flag`)的展览，含 `record_id`；`push=1` 时每个展览单独一张卡 |
 
-以上三个「解析」端点（`/bitable/changes`、`/docx/game-updates`、`/expo/notify`）加 `&push=1` 即把结果组装成 HomeBrief 通知**推送到墙屏**（MQTT，配置见 `config.notice`）。三者推送粒度不同：前两个是聚合卡，`/expo/notify` 是**每展览一张卡**（`id` 由 `record_id` 派生，重跑只更新不重复占位，端侧可逐卡划掉不感兴趣的）。
+以上三个「解析」端点（`/bitable/changes`、`/docx/game-updates`、`/expo/notify`）加 `&push=1` 即把结果组装成 HomeBrief 通知**推送到墙屏**（MQTT，配置见 `config.notice`）。`/expo/notify` 默认排除「不关注」「已参观」两种状态（2026-12-13 起）。三者推送粒度不同：前两个是聚合卡，`/expo/notify` 是**每展览一张卡**（`id` 由 `record_id` 派生，重跑只更新不重复占位，端侧可逐卡划掉不感兴趣的）。
 
 可选参数：`?app=<名>` 选应用身份；若配了 `GATEWAY_API_TOKEN`，需 `X-API-Token: <token>`（或 `?token=`）。
 
