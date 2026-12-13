@@ -219,7 +219,9 @@ def load_notice_cfg(path):
         return c.get("notice") or c
     except Exception:
         return {"channel": "mqtt", "ttl_s": 259200,
-                "mqtt": {"host": "192.168.5.100", "port": 10066, "topic": "homebrief/notice"}}
+                "mqtt": {"host": os.environ.get("HB_MQTT_HOST", "192.168.5.100"),
+                         "port": int(os.environ.get("HB_MQTT_PORT", "10066")),
+                         "topic": os.environ.get("HB_MQTT_TOPIC", "homebrief/notice")}}
 
 
 def main():

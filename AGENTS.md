@@ -63,7 +63,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 - **上游改动一律三段式**：最小侵入 + `config.get(...)` 开关 + 注释四要素（现象 / 实测数据 / 为什么这样改 / 开关名），并在同一次提交里补 `docs/PATCHES.md` 一行。未登记 = 未完成。
 - **工具名跨源全局唯一**。MCP 与插件重名会**静默顶掉**（只留一行 warning）。现有名单不要手抄：`grep -rc "^@register_function(" main/xiaozhi-server/plugins_func/functions/*.py`。
 - **新工具先定路径**（插件 / MCP，判据见规范 §3.0）；**写操作只能走插件**，且必须先过 A/B/C 分级 + 闸门；W8 故障注入用例没过之前不许上线。
-- **端点地址一律配置化**：插件用 `config.get("<biz>.base_url", default)`，MCP 用 `.mcp_server_settings.json` 的 `url`。写死地址等于把一次配置变更升级成一次上线（规范 C10）。
+- **所有 IP / 端口 / 域名一律配置化**（插件 `config.get`、MCP `.mcp_server_settings.json`、独立脚本环境变量），不限于插件/MCP，含 cron 与子项目；写死地址等于把一次配置变更升级成一次上线（规范 C10）。
 - **凭据走受管位置**（unit `Environment=` 或 `/etc/<biz>.env` 600）；不得写进 `data/.config.yaml`、`.mcp_server_settings.json` 的 `headers`/`env`，也不得入库。
 - `main/xiaozhi-server/data/`、`.env`、`.tmp/` 不入库；改 `data/` 下文件**前后各备份一次**（含 `.mcp_server_settings.json`）。
 - **会改变生产状态的动作必须留审计日志**：时间 + 来源/经手 + 动作与参数 + 结果，失败也记，落持久路径（禁 `/tmp`）；只读 `status`/`probe` 不写。
