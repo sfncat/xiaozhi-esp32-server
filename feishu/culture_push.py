@@ -56,6 +56,8 @@ def parse(content):
     secs = {tag: [] for _, tag in SECTIONS}
     cur = None
     ev = None
+    hdrs = []          # 当前表格的表头顺序（用于字段对齐）
+    in_data = False
     for tk in toks:
         if tk.startswith(STOPS):
             break
@@ -65,12 +67,19 @@ def parse(content):
                 hit = tag
                 break
         if hit:
-            cur, ev = hit, None
+            cur, ev, hdrs, in_data = hit, None, [], False
+            continue
+        if tk == "#":              # 行号列，不参与字段对齐
             continue
         if tk in HEADERS:
+            if in_data:            # 上一张表数据已结束，新表头开始
+                hdrs, in_data = [], False
+            if tk not in hdrs:
+                hdrs.append(tk)
             continue
         if is_int(tk):
-            ev = {"n": int(tk), "f": []}
+            ev = {"n": int(tk), "f": [], "h": list(hdrs)}
+            in_data = True
             if cur:
                 secs[cur].append(ev)
             continue
@@ -78,10 +87,16 @@ def parse(content):
             ev["f"].append(tk)
     out = {}
     for tag, evs in secs.items():
-        out[tag] = [{"n": e["n"],
-                     "name": e["f"][0] if e["f"] else "",
-                     "meta": " · ".join(e["f"][1:])}
-                    for e in evs if e["f"]]
+        rows = []
+        for e in evs:
+            if not e["f"]:
+                continue
+            h = e.get("h") or []
+            rows.append({"n": e["n"],
+                         "name": e["f"][0],
+                         "meta": " · ".join(e["f"][1:]),
+                         "fields": {h[i]: v for i, v in enumerate(e["f"]) if i < len(h)}})
+        out[tag] = rows
     return out
 
 
@@ -96,6 +111,55 @@ def _dates():
 
 def _items(evs, cap=8):
     return [{"primary": e["name"][:40], "meta": e["meta"][:60]} for e in evs[:cap]]
+
+
+SEC_META = {
+    "today": ("🎭 今天/周末 · ", "#E4572E"),
+    "twoweeks": ("🎭 两周内 · ", "#4C8DFF"),
+    "mid": ("🎭 中高票价 · ", "#B06CFF"),
+    "presale": ("🎫 预售 · ", "#F4B400"),
+    "free": ("🆓 免费 · ", "#22B07D"),
+}
+FIELD_LABEL = {"时间": "🕒 时间", "演出时间": "🕒 时间", "展期": "📅 展期",
+               "地点": "📍 地点", "票价": "🎫 票价",
+               "购票/备注": "📝 备注", "备注": "📝 备注", "亮点": "⭐ 亮点",
+               "开票状态": "🎟 开票", "活动名称": ""}
+
+
+def _event_id(name):
+    import hashlib
+    return "culture-" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
+
+
+def build_event_notices(secs):
+    """每场活动单独一张卡（端侧可逐卡划掉）；id 按活动名哈希，跨板块稳定不重复。"""
+    notices, seen = [], set()
+    for tag, (badge, accent) in SEC_META.items():
+        for e in secs.get(tag, []):
+            name = (e.get("name") or "").strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            items, parts = [], [name]
+            for k, v in (e.get("fields") or {}).items():
+                label = FIELD_LABEL.get(k, "· " + k)
+                if not label or not v or v == name:
+                    continue
+                items.append({"primary": label, "meta": v[:80]})
+                parts.append(v)
+            notices.append({
+                "id": _event_id(name),
+                "title": (badge + name)[:64],
+                "source": "活动速报",
+                "subtitle": (e.get("fields", {}).get("时间")
+                             or e.get("fields", {}).get("演出时间")
+                             or e.get("fields", {}).get("展期") or "")[:40],
+                "layout": "list", "accent": accent,
+                "items": items,
+                "body": "｜".join(parts)[:280],
+                "url": "",
+            })
+    return notices
 
 
 def build_notices(secs):
@@ -145,18 +209,20 @@ def main():
     ap.add_argument("--env-file", default="/home/kali/.hermes/.env")
     ap.add_argument("--notice-config", default="/home/kali/t2/testspace/feishu-gateway/config.json")
     ap.add_argument("--push", action="store_true")
+    ap.add_argument("--mode", choices=["per", "aggregate"], default="per",
+                    help="per=每场一张（默认）；aggregate=3 张分类卡（旧版）")
     a = ap.parse_args()
 
     tk = token_of(a.env_file)
     content = doc_content(tk, a.doc)
     secs = parse(content)
-    notices = build_notices(secs)
+    notices = build_event_notices(secs) if a.mode == "per" else build_notices(secs)
     docurl = "https://ccnku63d6gcn.feishu.cn/docx/%s" % a.doc
     for n in notices:
         n["url"] = docurl
 
     if not a.push:
-        print(json.dumps({"dry": True, "doc": a.doc, "sections": {k: len(v) for k, v in secs.items()},
+        print(json.dumps({"dry": True, "mode": a.mode, "doc": a.doc, "sections": {k: len(v) for k, v in secs.items()},
                           "notices": notices}, ensure_ascii=False, indent=1))
         return
 
@@ -168,7 +234,7 @@ def main():
     for n in notices:
         r = notifier.publish(n, cfg)
         res.append({"id": n["id"], "ok": r.get("ok"), "title": n["title"], "items": len(n["items"])})
-    print(json.dumps({"pushed": len(notices), "results": res}, ensure_ascii=False))
+    print(json.dumps({"mode": a.mode, "pushed": len(notices), "results": res}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

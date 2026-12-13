@@ -5,7 +5,7 @@
 | 雷达 | 数据源 | 推送粒度 | 触发 |
 |---|---|---|---|
 | 展览雷达 | 「展览活动」多维表（`app_token`/`table_id` 见部署目录 `config.json`） | **每展一张卡**（`id=expo-<record_id>`，端侧可逐卡划掉） | cron 6h → 网关 `/expo/notify?push=1` |
-| 活动速报 | 「活动速报」docx `EUZwd8qtDoLD9ZxeYG6cGjX1nab` | 3 张卡（今日/周末 · 两周内 · 免费展览） | cron 每天 08:00 → `culture_push.py --push` |
+| 活动速报 | 「活动速报」docx `EUZwd8qtDoLD9ZxeYG6cGjX1nab` | **每场一张卡**（`id=culture-<name哈希前8位>`，跨板块稳定）；`--mode aggregate` 可回退 3 张分类卡 | cron 每天 08:00 → `culture_push.py --push` |
 | 游戏雷达 | 「nx2android 支持游戏列表」docx `NzQFdvJMOowEKNxUAj2ctTM3nli` | 1 张聚合卡（新增游戏/工具发布） | cron 每天 07:50 → 网关 `/docx/game-updates?push=1` |
 
 展览聚合模式（`expo_notify.py`，2 张卡）保留但不再定时，仅作手动 dry-run 对照。
@@ -60,8 +60,9 @@ curl -s -G 'http://127.0.0.1:8787/expo/notify' \
   --data-urlencode 'open_days=7' --data-urlencode 'new_days=7' --data-urlencode 'max=20'   # 去掉 push=1 即只看不推
 
 # 活动速报（默认 dry，--push 才真推）
-/usr/bin/python3 culture_push.py            # dry
-/usr/bin/python3 culture_push.py --push     # 真推
+/usr/bin/python3 culture_push.py                     # dry（每场一张）
+/usr/bin/python3 culture_push.py --push              # 真推
+/usr/bin/python3 culture_push.py --mode aggregate    # 回退旧版 3 张分类卡
 
 # 游戏雷达（经网关；无新增且无工具发布时返回 skipped，不是错误）
 curl -s 'http://127.0.0.1:8787/docx/game-updates?url=https://ccnku63d6gcn.feishu.cn/docx/<doc_token>&push=1'
