@@ -39,6 +39,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 - `main/manager-api|web|mobile`：上游智控台，本项目未改；不要顺手动。
 - `feishu/`：展览 / 游戏雷达 → HomeBrief 推送网关（纯标准库 + `mosquitto_pub`）。
 - `piper-tts/`：本地 TTS，OpenAI 兼容薄包装，给 `core/providers/tts/openai.py` 用。
+- `rapidocr/`：本地 OCR（`/ocr` REST + `/mcp` 同端口；222 上 20003，58/231 仍 10201）。**仓库副本在此，部署副本（venv/模型/日志）在 222 `runspace/hif_models/rapidocr`**，改代码先改仓库再同步。
 - `tools/probe/`：链路探针。`ws_probe.py` 用协议直接驱动服务端（裸 PCM，等价非 ESP32 客户端），改完 30 秒验一次；用法见该目录 `README.md`。
 - `client/android/`：Android 语音入口 demo（`com.stackof.voiceentry`，Kotlin + OkHttp，单 Activity + XML）。按住说话 → 出文字 → 听回答 → 能打断；验收与状态机照 `docs/design/client-demo-规划.md`，协议照 `docs/design/android-语音入口-实测.md`。**demo 独立建，验收通过后再合入 `HomeMedia/control` 的客户端**（规划 §十），本目录不登 dl、不进 control 签名族。
 - `docs/design/`：调研 / 规范 / 评审 / route50 两份 / 需求单 / Android 实测 / client demo 规划，**唯一真值**；`docs/uv-迁移说明.md` 记依赖管理；`docs/PATCHES.md` 记上游补丁；`docs/` 其余是上游文档。
@@ -54,6 +55,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 | manager | 上游智控台（api / web / mobile） | `main/manager-*` | 上游 | `main/README.md`（本项目不改） |
 | feishu | 展览 / 游戏雷达推送 | `feishu/` | 无 | `feishu/README.md`「开发纪律」 |
 | piper | 本地 TTS 包装 | `piper-tts/` | 无 | `piper-tts/README.md`「开发纪律」 |
+| rapidocr | 本地 OCR 服务（REST + MCP 单端口） | `rapidocr/` | 无 | `rapidocr/README.md`「开发纪律」 |
 | voice | Android 语音入口 demo | `client/android/` | 自建 `0.x`（demo 用，不进 dl） | `client/android/README.md`「开发纪律」 |
 
 非代码目录：`docs/`（设计文档 + 上游文档）、`.tmp/`（过程产物）。
