@@ -1,0 +1,28 @@
+[Unit]
+Description=HIF model layer - LLM Qwen3-1.7B (llama-server, :20001)
+# 刻意只依赖 network-online，不做 After=hif-llm-06b：两者无顺序依赖，
+# 唯一交集是 CPU 线程；靠 06b 的 -ngl 0 保证不抢显存比靠启动顺序更可靠。
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/hif_models/llm-17b
+# 端口/ctx/ngl 全在 conf 里，这里不写死任何数字。
+EnvironmentFile=/home/kali/runspace/hif_models/llm-17b/conf/server.env
+# llama.cpp 的 CUDA 运行库是随 release 分发的 cudart 包，不在系统里；不写这条会报找不到 libcudart。
+Environment="LD_LIBRARY_PATH=/home/kali/runspace/hif_models/.bin/llama-b13171:/home/kali/runspace/hif_models/.bin/cudart-llama-b13171-bin-ubuntu-cuda-12.8-x64"
+Environment="CUDA_VISIBLE_DEVICES=0"
+ExecStart=/home/kali/runspace/hif_models/.bin/llama-b13171/llama-server -m /home/kali/runspace/hif_models/llm-17b/models/qwen3-1.7b-q4_k_m.gguf --host 0.0.0.0 --port ${HIF_LLM17B_PORT} -ngl ${HIF_LLM17B_NGL} -c ${HIF_LLM17B_CTX}
+# llama-server 常驻是 D1 拍板的形态（无 keep_alive）：崩了要自己回来，所以 always。
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+# 权重常驻约 1.1 G；给 6 G 上限是防 KV cache 被疯狂请求撑爆内存，正常跑不到。
+MemoryHigh=6G
+StandardOutput=append:/home/kali/runspace/hif_models/llm-17b/logs/server.log
+StandardError=append:/home/kali/runspace/hif_models/llm-17b/logs/server.log
+
+[Install]
+WantedBy=multi-user.target

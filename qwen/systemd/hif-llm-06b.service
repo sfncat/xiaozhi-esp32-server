@@ -1,0 +1,27 @@
+[Unit]
+Description=HIF model layer - LLM Qwen3-0.6B (llama-server, CPU only, :20002)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/hif_models/llm-06b
+EnvironmentFile=/home/kali/runspace/hif_models/llm-06b/conf/server.env
+Environment="LD_LIBRARY_PATH=/home/kali/runspace/hif_models/.bin/llama-b13171:/home/kali/runspace/hif_models/.bin/cudart-llama-b13171-bin-ubuntu-cuda-12.8-x64"
+# CPU only: 不给 CUDA_VISIBLE_DEVICES，NGL=0。**故意让它看不见卡**——
+# 显存 3072 MiB 是 1.7B 的地盘，0.6B 上卡要 +1156 MiB 必 OOM。
+ExecStart=/home/kali/runspace/hif_models/.bin/llama-b13171/llama-server -m /home/kali/runspace/hif_models/llm-06b/models/qwen3-0.6b-q4_k_m.gguf --host 0.0.0.0 --port ${HIF_LLM06B_PORT} -ngl ${HIF_LLM06B_NGL} -t ${HIF_LLM06B_THREADS} -c ${HIF_LLM06B_CTX}
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+# 300% 会把它节流到 25.6 t/s，实测 400% 是 34.2 t/s。222 是 2C/4T，400% = 满载 4 线程。
+CPUQuota=400%
+# Nice=10：后台记忆总结不许抢 17b 的主对话体验。
+Nice=10
+MemoryHigh=3G
+StandardOutput=append:/home/kali/runspace/hif_models/llm-06b/logs/server.log
+StandardError=append:/home/kali/runspace/hif_models/llm-06b/logs/server.log
+
+[Install]
+WantedBy=multi-user.target
