@@ -2,11 +2,11 @@
 
 > **真值位置**：代码与本文档的仓库副本在 `homeinfoserver/rapidocr/`（231 开发机）；本目录 `/home/kali/runspace/hif_models/rapidocr` 是**部署副本**——venv、模型、运行日志只在这边，改代码先改仓库再同步过来。
 > 装机：2026-12-12；服务上线：2026-12-13。
-> 对比对象：58 / 231 上的 PaddleOCR 服务（`PP-OCRv6` fast/tiny 档，REST `POST /ocr`），调用口径见 `ref/CALL.md`。
+> 对比对象：58 / 231 上的 PaddleOCR 服务（`PP-OCRv6` fast/tiny 档，REST `POST /ocr`；**已于 2026-12-13 停止，仅作历史基线**），调用口径见 `ref/CALL.md`。
 
 ## 开发纪律
 
-- **端口是配置项，不是常量**：走 `--port` / `RAPIDOCR_SERVER_PORT`，代码不写死。**222 = 20003，58 / 231 仍 10201**；改号只改 `run_server.sh` 入参或 unit 的 `EnvironmentFile`，不动代码。
+- **端口是配置项，不是常量**：走 `--port` / `RAPIDOCR_SERVER_PORT`，代码不写死。**222 = 20003（全家族唯一入口）；231 / 58 的原 10201 服务已于 2026-12-13 停止**；改号只改 `run_server.sh` 入参或 unit 的 `EnvironmentFile`，不动代码。
 - **REST 契约与 58/231 的 `paddleocr-mcp` 同款，不许改形状**：`POST /ocr` 返回 `{"text","seconds","mode"}`，外部脚本与 MCP 客户端按这个字段名解析。要加字段只能加，不改名、不改类型（口径见 `ref/CALL.md`）。
 - **REST 与 MCP 必须同端口同进程**：`/ocr` + `/mcp` 由 `fastmcp` 挂在同一个 uvicorn 上，`/health` 报 `mcp_endpoint`。拆成两个号就是把一个服务打散成两个。
 - **档位在进程启动时定死**：`--profile tiny-gpu|small-gpu|...` 决定加载哪套模型，**不支持运行期热切**；换档 = 重启。
@@ -24,12 +24,12 @@ cd /home/kali/runspace/hif_models/rapidocr
 source rapidocr_env.sh          # 设 LD_LIBRARY_PATH（CUDA 运行库在 venv 里）
 
 # 常驻服务（REST + MCP，见 §二；222 上由 hif-ocr.service 托管，:20003）
-./run_server.sh --port 20003    # 默认 small-gpu 档，222 用 20003（58/231 仍 10201）
+./run_server.sh --port 20003    # 默认 small-gpu 档，222 用 20003（231/58 原 10201 已停）
 .venv/bin/python test_server.py # 契约冒烟 16 项
 
 # 基准 / 对比
 .venv/bin/python rapidocr_bench.py --engine cpu --tier tiny   # 也可 cpu/gpu × tiny/small
-.venv/bin/python rapidocr_remote_bench.py                     # 打 58/231 取基线
+.venv/bin/python rapidocr_remote_bench.py                     # 打远端取基线（58/231 已停，需改脚本目标）
 .venv/bin/python compare.py       # 出 results/comparison.md
 .venv/bin/python metric.py        # 字符级相似度 + 关键串命中
 ```
@@ -38,10 +38,10 @@ source rapidocr_env.sh          # 设 LD_LIBRARY_PATH（CUDA 运行库在 venv �
 
 ## 二、服务（REST + MCP，2026-12-13 上线）
 
-一个端口同时给 REST 和 MCP，**契约与 58/231 的 `paddleocr-mcp/server.py` 完全同款**（调用口径见 `ref/CALL.md`），引擎换成 RapidOCR。
+一个端口同时给 REST 和 MCP，**契约与原 58/231 的 `paddleocr-mcp/server.py` 完全同款（58/231 已停）**（调用口径见 `ref/CALL.md`），引擎换成 RapidOCR。
 
 ```bash
-./run_server.sh --port 20003              # 222 固定 20003（58/231 仍 10201）
+./run_server.sh --port 20003              # 222 固定 20003（231/58 原 10201 已停）
 ./run_server.sh --profile tiny-cpu         # 换档（也可用 RAPIDOCR_SERVER_PROFILE），进程启动时定死
 .venv/bin/python test_server.py            # 契约冒烟 16 项，全绿退出 0
 RAPIDOCR_TEST_BASE=http://192.168.5.222:20003 .venv/bin/python test_server.py   # 跨机验
@@ -63,7 +63,7 @@ RAPIDOCR_TEST_BASE=http://192.168.5.222:20003 .venv/bin/python test_server.py   
 
 服务端依赖版本对齐 58/231 的 paddle 服务：`fastmcp 4.2.3`、`uvicorn 0.54.0`、`starlette 1.10.0`、`mcp 2.3.0`、`python-multipart 0.0.34`。
 
-验证记录（2026-12-13，审计见 `install.log`）：本机冒烟 16/16 通过；跨机 `192.168.5.222:10201` 从 231 调通，**1.14s/张**（含 HTTP 开销）；**2026-12-13 起 222 改 20003**（`hif-ocr.service`），10201 已不监听。
+验证记录（2026-12-13，审计见 `install.log`）：本机冒烟 16/16 通过；跨机从 231 调通（当时 10201，**1.14s/张**含 HTTP 开销）；**2026-12-13 起 222 改 20003**（`hif-ocr.service`），10201 已不监听；**同日 231/58 的 PaddleOCR 一并停止**，222:20003 为唯一入口。
 
 ## 三、组成
 
@@ -139,7 +139,7 @@ RAPIDOCR_TEST_BASE=http://192.168.5.222:20003 .venv/bin/python test_server.py   
 | **`test_server.py`** | 契约冒烟 16 项（health/simple/detailed/空图/PDF + MCP 三种输入） |
 | `rapidocr_env.sh` | 环境（LD_LIBRARY_PATH），**跑之前先 source** |
 | `rapidocr_bench.py` | 本机基准（engine × tier，出 `results/rapidocr_*.json`） |
-| `rapidocr_remote_bench.py` | 打 58/231 的 REST `/ocr` 取基线 |
+| `rapidocr_remote_bench.py` | 打远端 REST `/ocr` 取基线（默认目标原是 58/231，**两台已停**，跑前改目标地址） |
 | `compare.py` | 逐行差异 → `results/comparison.md` |
 | `metric.py` | 拼接全文字符级相似度 + 关键串命中 |
 | `micro_*.py` / `*_timing.py` / `profile_e2e.py` | 排障用的隔离测量与 profiling（当时定位 GPU 慢的工具） |

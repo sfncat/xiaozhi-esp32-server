@@ -31,7 +31,7 @@
 | `03-framestory-照片只读查询.md` | framestory / `10054`+`10055` | P1 | F-1~F-3 | 「照片」这一路收集做不了 |
 | `04-control-写端点幂等.md` | control / `10065` | P1 | C-1~C-3 | 语音重试会重复执行物理动作 |
 | `05-AirMonitor-摘要与能力枚举.md` | AirMonitor / `10057` | P2 | A-1/A-2 | 小模型被迫自己算趋势、硬编码传感器名 |
-| `06-PaddleOCR-批量与并发.md` | PaddleOCR / `58:10201` | P2 | O-1~O-3 | 拿不到置信度；排队会把语音链路拖死 |
+| `06-PaddleOCR-批量与并发.md` | ~~PaddleOCR / `58:10201`~~ **已作废**（2026-12-13 起 OCR 统一 222:20003） | P2 | O-1~O-3 | 拿不到置信度；排队会把语音链路拖死（留档参考） |
 | `07-netinv与ha-toolkit-资产只读.md` | netinv `10059` / ha-toolkit `10050` | P2 | N-1/N-2 | 只能爬 HTML，对方改版即静默坏掉 |
 | `08-homebrief-notice-level与优先级淘汰.md` | homebrief panel / `10060` | **P0** | H-4 / H-5 / H-6 | 通知区 20 条上限按最早到期淘汰，时效最强的 red 卡必被挤掉 |
 
@@ -62,7 +62,7 @@
 | G-1 | `GET /health` 返回 `{ok, name, version, serverTime, tz}` | DailyStack：`{ok, name, version, serverTime, initialized}` | 其余多数只有 `{"status":"ok"}` 或纯文本 |
 | G-2 | **时间一律带时区偏移**；日期字符串明确标注是"本地日"还是"UTC 日" | — | DailyStack `serverTime` 是 `+00:00`，而 `日期` 字段是客户端本地日，两者混用容易差一天 |
 | G-3 | 错误返回 `{"error":{"code","message"}}`，`code` 为大写蛇形 | — | control 返 `{"error":"中文"}`、framestory 返 `{"ok":false,"error":"中文"}`，都只有 message |
-| G-4 | 新服务 / 改端口必须登记 `/etc/ha-ports.registry`（端口、用途、所在机、主备） | `10052 dailystack-ha 0.0.0.0 home-a+home-b` 已登记 | 本项目要用的 `11434`（ollama）、`10201` 迁移仍需登记 |
+| G-4 | 新服务 / 改端口必须登记 `/etc/ha-ports.registry`（端口、用途、所在机、主备） | `10052 dailystack-ha 0.0.0.0 home-a+home-b` 已登记 | `11434`（ollama）仍缺登记；`10201` 已于 2026-12-13 停用（`20001`–`20004` 已登记） |
 
 ## 5. 回执方式
 
