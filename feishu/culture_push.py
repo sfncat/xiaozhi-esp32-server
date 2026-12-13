@@ -131,11 +131,17 @@ def _event_id(name):
     return "culture-" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
 
 
-def build_event_notices(secs):
-    """每场活动单独一张卡（端侧可逐卡划掉）；id 按活动名哈希，跨板块稳定不重复。"""
+def build_event_notices(secs, cap_other=5):
+    """每场活动单独一张卡（端侧可逐卡划掉）；id 按活动名哈希，跨板块稳定不重复。
+
+    cap_other: 除「今天/周末」外每个板块最多推几张（0=不限）。
+    """
     notices, seen = [], set()
     for tag, (badge, accent) in SEC_META.items():
-        for e in secs.get(tag, []):
+        rows = secs.get(tag, [])
+        if tag != "today" and cap_other:
+            rows = rows[:cap_other]
+        for e in rows:
             name = (e.get("name") or "").strip()
             if not name or name in seen:
                 continue
@@ -209,6 +215,8 @@ def main():
     ap.add_argument("--env-file", default="/home/kali/.hermes/.env")
     ap.add_argument("--notice-config", default="/home/kali/t2/testspace/feishu-gateway/config.json")
     ap.add_argument("--push", action="store_true")
+    ap.add_argument("--cap-other", type=int, default=5,
+                    help="per 模式下属「今天/周末」外每板块最多推几张（0=不限）")
     ap.add_argument("--mode", choices=["per", "aggregate"], default="per",
                     help="per=每场一张（默认）；aggregate=3 张分类卡（旧版）")
     a = ap.parse_args()
@@ -216,7 +224,7 @@ def main():
     tk = token_of(a.env_file)
     content = doc_content(tk, a.doc)
     secs = parse(content)
-    notices = build_event_notices(secs) if a.mode == "per" else build_notices(secs)
+    notices = build_event_notices(secs, a.cap_other) if a.mode == "per" else build_notices(secs)
     docurl = "https://ccnku63d6gcn.feishu.cn/docx/%s" % a.doc
     for n in notices:
         n["url"] = docurl
