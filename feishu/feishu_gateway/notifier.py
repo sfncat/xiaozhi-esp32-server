@@ -85,7 +85,7 @@ def build_games_notice(parsed, source="游戏雷达"):
 
 def _period(start_ms, end_ms):
     def f(ms):
-        return datetime.fromtimestamp(ms / 1000, CST).strftime("%m-%d") if ms else "?"
+        return datetime.fromtimestamp(ms / 1000, CST).strftime("%Y-%m-%d") if ms else "?"
     return "%s → %s" % (f(start_ms), f(end_ms))
 
 

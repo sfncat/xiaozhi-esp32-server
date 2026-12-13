@@ -11,6 +11,7 @@ import re
 import json
 import argparse
 import urllib.request
+from datetime import datetime, timedelta
 
 BASE = "https://open.feishu.cn"
 HEADERS = {"#", "活动名称", "时间", "演出时间", "展期", "地点", "票价", "备注", "亮点", "开票状态"}
@@ -84,18 +85,28 @@ def parse(content):
     return out
 
 
+def _dates():
+    """动态日期：today/周末尾，两周窗口。"""
+    now = datetime.now()
+    md = lambda d: "%d/%d" % (d.month, d.day)
+    sunday = now + timedelta(days=(6 - now.weekday()) % 7)   # 本周日；周日当天即今天
+    return {"today": md(now), "weekend_end": md(sunday),
+            "up_from": md(now + timedelta(days=1)), "up_to": md(now + timedelta(days=16))}
+
+
 def _items(evs, cap=8):
     return [{"primary": e["name"][:40], "meta": e["meta"][:60]} for e in evs[:cap]]
 
 
 def build_notices(secs):
+    D = _dates()
     notices = []
     today = secs.get("today", [])
     if today:
         notices.append({
             "id": "culture-today", "source": "活动速报",
             "title": "🎭 今日/周末速览 · %d 场（还能冲）" % len(today),
-            "subtitle": "坂田/龙华/福田北部 · 12/12–12/13",
+            "subtitle": "坂田/龙华/福田北部 · %s–%s" % (D["today"], D["weekend_end"]),
             "layout": "list", "accent": "#E4572E", "items": _items(today),
             "body": "；".join(e["name"] for e in today[:8]), "url": ""})
     up = secs.get("twoweeks", []) + secs.get("mid", []) + secs.get("presale", [])
@@ -103,7 +114,7 @@ def build_notices(secs):
         notices.append({
             "id": "culture-upcoming", "source": "活动速报",
             "title": "🎭 两周内演出 · %d 场（≤¥200/有看点）" % len(up),
-            "subtitle": "12/14–12/30 · 预售/中高价另见",
+            "subtitle": "%s–%s · 预售/中高价另见" % (D["up_from"], D["up_to"]),
             "layout": "list", "accent": "#4C8DFF", "items": _items(up),
             "body": "；".join(e["name"] for e in up[:8]), "url": ""})
     free = secs.get("free", [])
