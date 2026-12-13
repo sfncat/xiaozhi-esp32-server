@@ -55,6 +55,7 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 | 5 | 逐条比对 `docs/PATCHES.md` 的「上游状态」列（`git diff origin/main`） | 待开始 | | 只读操作，不需要运行环境 |
 | 6 | 把 §5.1 六层 72 条用例落成可跑脚本 | 待开始 | | 依赖测试基线（已完成） |
 | 7 | 给 `feishu/` 补离线用例（纯标准库） | 已开始 | | `/expo/notify` 已覆盖 6 例（`feishu/tests/`）；`/bitable/changes`、`/docx/game-updates` 仍无用例 |
+| 8 | **照片共享挂载做持久化**（`//192.168.5.211/Backup/Album_Main`） | 待开始 | | 照片路径已挂通（`/home/kali/nas/photos`，三台都有），但**没做持久化**：222 上 `systemctl show home-kali-nas-photos.mount -p FragmentPath` 为空（运行时临时 unit）、`/etc/fstab` 里也没有该条 → **重启即丢**。要做：落一个 `/etc/systemd/system/home-kali-nas-photos.mount`（含 `_netdev`、`nofail`、凭据走 600 文件不写 unit），或写进 fstab，然后 `reboot` 验证自动恢复。注意 NAS 侧 `Album_Main` 是 CIFS（`vers=3.1.1`），与 230 上那批只读 NFS 挂载是两套，别混 |
 
 ## 最近完成
 
