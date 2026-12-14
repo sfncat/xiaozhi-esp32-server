@@ -110,6 +110,28 @@ def _parse_date_range(date_str: str) -> tuple | None:
         return None
 
 
+def format_date_cn(date_str: str) -> str:
+    """摩天轮日期 → 中文短格式：`2026.12.25` → `12月25日`；跨天 `2026.12.25-2027.01.02` → `12月25日-1月2日`。
+
+    **为什么不用原格式上屏（2026-12-14）**：HomeBrief 的活动过期兜底按
+    `(\\d{1,2})[/-](\\d{1,2})` 从明细 meta 里认「活动日期」，认到就可能把整条
+    通知判为过期而不下发（判定粒度是整条通知，见需求单 10 的 H-10）。
+    原格式 `2026.12.25-2027.01.02` 会被它误解析成 `(25, 20)` 这种非法月日 ——
+    现在靠 HB「解析抛异常即放过」的分支侥幸不触发，但那是对方的实现细节，
+    对方哪天把分隔符放开就会整卡消失。中文格式不匹配该正则，兜底判定权
+    交回推送方自己（我们已按**场次结束日**过滤过期的场）。
+    """
+    if not date_str:
+        return ""
+    rng = _parse_date_range(date_str)
+    if rng is None:
+        return date_str[:16]
+    start, end = rng
+    if start == end:
+        return "%d月%d日" % (start.month, start.day)
+    return "%d月%d日-%d月%d日" % (start.month, start.day, end.month, end.day)
+
+
 def show_url(show_id: str, show_name: str) -> str:
     """生成摩天轮演出详情页 URL"""
     slug = urllib.parse.quote(show_name[:30])
@@ -164,7 +186,26 @@ class MotianlunClient:
             return {"statusCode": 0, "success": False}
 
     def fetch_all(self, max_pages: int = 50) -> list:
-        """分页拉完所有演出"""
+        """分页拉完所有演出。
+
+        **分页坑（2026-12-14 实测，勿回退）**：
+        服务端的 `offset` 会被**页对齐**（请求 130 → 回 `offset:120`；请求 140 → 回 `offset:140`），
+        且边界页会返回「整页 + 尾部余量」（`offset=140` 实返 **36** 条，`pagination.pageSize` 仍写 20，
+        `total` 还会从 156 翻倍成 312 —— 那是计数 bug，不是真有 312 条）。
+        更麻烦的是：边界页返回的 36 条里，**末尾 20 条正好是第 1 页的内容**
+        （首尾 showId 完全一致），即服务端在边界页把首页塞了回来。
+        旧实现按 `pagination.pageSize` 累加 offset，于是：边界页拿不全 → **漏 2 条**（154/156），
+        之后每页都是重复数据 → 白打 21 次请求。
+
+        修法：① 以 `pagination.offset`（服务端回显）校正基准；
+              ② 以**本页实际条数**推进 offset（`echo + len(searchData)`），不信任 `pageSize`；
+              ③ 本页 0 新增即停（防回绕死循环）。
+
+        **实测结论**：修好后 **8 页拿全 151 条**（唯一 id 稳定为 151，多轮重扫结果一致）。
+        上游 `total` 报 156，比实际可见多 5 条 —— 那是上游计数包含了列表外条目
+        （边界页把首页重复塞入导致 total 虚高），**不是分页漏项**，重扫补不回。
+        故 `total` 只作参考，不作停止判据；以「实际去重后的唯一条数」为准。
+        """
         all_shows = []
         seen_ids = set()
         offset = 0
@@ -181,7 +222,7 @@ class MotianlunClient:
             if not shows:
                 break
 
-            # 去重（防止翻页时 offset 不准导致重复）
+            # 去重（边界页与前页有重叠；offset 回绕时整页重复）
             new_shows = []
             for s in shows:
                 sid = s.get("showId")
@@ -191,18 +232,21 @@ class MotianlunClient:
             all_shows.extend(new_shows)
 
             p = d.get("pagination", {})
+            echo = p.get("offset")
+            if echo is not None:
+                offset = int(echo)
             if expected_total is None:
                 expected_total = p.get("total", 0)
 
             print(f"  page {page + 1}: offset={offset} got {len(new_shows)} new (of {len(shows)} raw), "
-                  f"total so far: {len(all_shows)}/{expected_total}", file=sys.stderr)
+                  f"unique so far: {len(all_shows)} (api total={expected_total})", file=sys.stderr)
 
-            if p.get("isLastPage") or (expected_total and len(all_shows) >= expected_total):
+            # 本页没有新条目 = 已回绕到重复区，停（防死循环）
+            if not new_shows:
                 break
 
-            # API 可能忽略 length 参数，实际 pageSize 取 pagination 返回的值
-            actual_page_size = p.get("pageSize", len(shows))
-            offset += actual_page_size
+            # 按**本页实际条数**推进，不信任 pagination.pageSize（边界页两者不一致）
+            offset += len(shows)
             time.sleep(0.5)  # 友好限速
 
         return all_shows

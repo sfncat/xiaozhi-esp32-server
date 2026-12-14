@@ -37,7 +37,8 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 
 - `main/xiaozhi-server/`：ASR + LLM + TTS + function_call 本体，二次开发主战场。工具链从 `core/providers/tools/` 起读。
 - `main/manager-api|web|mobile`：上游智控台，本项目未改；不要顺手动。
-- `feishu/`：展览 / 游戏雷达 → HomeBrief 推送网关（纯标准库 + `mosquitto_pub`）。
+- `feishu/`：展览 / 游戏雷达 → HomeBrief 推送网关（纯标准库 + `mosquitto_pub`）。**也是 HIS 唯一通知出口的实现**（`feishu_gateway/notifier.py` 的 `publish()`：HTTP 主路 → 重试 → MQTT 兜底 → outbox + 审计），飞书 / 摩天轮 / 活动速报都从这里出去。
+- `motianlun/`：摩天轮演出抓取 + **HIS 侧适配器**（标准接入模式 B：业务零改动，定时调其只读 H5 接口）。产出**一张**聚合卡走 HIS 统一出口；与飞书活动速报靠共享价目表做**跨源比价去重**（谁便宜谁做主）。
 - `piper-tts/`：本地 TTS，OpenAI 兼容薄包装，给 `core/providers/tts/openai.py` 用。
 - `rapidocr/`：本地 OCR（`/ocr` REST + `/mcp` 同端口）。**全家族唯一入口 = `192.168.5.222:20003`**；58/231 的原 PaddleOCR `:10201` 已于 2026-12-13 停止（unit 仍留着，可回退）。**仓库副本在此，部署副本（venv/模型/日志）在 222 `runspace/hif_models/rapidocr`**，改代码先改仓库再同步。
 - `qwen/`：222 模型层的 Qwen3-1.7B（`:20001` GPU）/ 0.6B（`:20002` CPU）两个 llama-server 的部署件（conf + systemd unit + 落地脚本）。**权重与 llama.cpp 二进制不入库**，只在 222 `runspace/hif_models/`；装/改/回滚一律走 `qwen/scripts/deploy.sh`。
@@ -55,7 +56,8 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 |---|---|---|---|---|
 | xiaozhi | 小智后端二次开发主体 | `main/xiaozhi-server/` | 跟上游 commit，不自建版本号 | `docs/design/小智二次开发规范.md` |
 | manager | 上游智控台（api / web / mobile） | `main/manager-*` | 上游 | `main/README.md`（本项目不改） |
-| feishu | 展览 / 游戏雷达推送 | `feishu/` | 无 | `feishu/README.md`「开发纪律」 |
+| feishu | 展览 / 游戏雷达推送 **+ HIS 唯一通知出口** | `feishu/` | 无 | `feishu/README.md`「开发纪律」 |
+| motianlun | 摩天轮演出 → HIS 通知适配器 | `motianlun/` | 无 | `motianlun/README.md`「开发纪律」 |
 | piper | 本地 TTS 包装 | `piper-tts/` | 无 | `piper-tts/README.md`「开发纪律」 |
 | rapidocr | 本地 OCR 服务（REST + MCP 单端口） | `rapidocr/` | 无 | `rapidocr/README.md`「开发纪律」 |
 | qwen | 222 模型层 Qwen3 LLM 部署（llama-server ×2） | `qwen/` | 无（跟 llama.cpp b13171） | `qwen/README.md`「开发纪律」 |

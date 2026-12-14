@@ -17,6 +17,9 @@ import json
 import argparse
 import urllib.request
 import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import load_env, tenant_token as _tenant_token
 from datetime import datetime, timezone, timedelta
 
 CST = timezone(timedelta(hours=8))
@@ -26,26 +29,9 @@ TID_RE = re.compile(r"^[0-9A-F]{16}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def load_env(path):
-    d = {}
-    if os.path.exists(path):
-        for line in open(path, encoding="utf-8"):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                d[k.strip()] = v.strip().strip('"').strip("'")
-    return d
-
-
 def token(app_id, app_secret):
-    body = json.dumps({"app_id": app_id, "app_secret": app_secret}).encode()
-    req = urllib.request.Request(BASE + "/open-apis/auth/v3/tenant_access_token/internal",
-                                 data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=15) as r:
-        resp = json.loads(r.read())
-    if resp.get("code") != 0:
-        raise RuntimeError("token 失败: %s" % resp)
-    return resp["tenant_access_token"]
+    """取 tenant token（收敛到 common.tenant_token）。"""
+    return _tenant_token(app_id, app_secret, timeout=15)
 
 
 def raw_content(tk, doc):

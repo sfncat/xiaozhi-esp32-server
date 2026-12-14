@@ -21,32 +21,18 @@ import argparse
 import subprocess
 import urllib.request
 import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import load_env, tenant_token as _tenant_token
 from datetime import datetime, timezone, timedelta
 
 CST = timezone(timedelta(hours=8))
 
 
-def load_env(path):
-    d = {}
-    if os.path.exists(path):
-        for line in open(path, encoding="utf-8"):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                d[k.strip()] = v.strip().strip('"').strip("'")
-    return d
-
-
 def get_tenant_token(base, app_id, app_secret, timeout=15):
-    body = json.dumps({"app_id": app_id, "app_secret": app_secret}).encode()
-    req = urllib.request.Request(
-        base + "/open-apis/auth/v3/tenant_access_token/internal",
-        data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        resp = json.loads(r.read())
-    if resp.get("code") != 0 or not resp.get("tenant_access_token"):
-        raise RuntimeError("tenant_access_token 失败: %s" % resp)
-    return resp["tenant_access_token"]
+    """取 tenant token（收敛到 common.tenant_token；base 仅保留兼容旧调用签名）。"""
+    domain = "lark" if "larksuite" in (base or "") else "feishu"
+    return _tenant_token(app_id, app_secret, domain=domain, timeout=timeout)
 
 
 def _get(url, token, timeout=20):
@@ -156,14 +142,15 @@ def _line(it):
 def build_notices(newly, upcoming, cfg, now_ms):
     ttl = int(cfg["notice"].get("ttl_s", 259200))
     src = cfg["notice"].get("source", "展览雷达")
-    expires_at = int(time.time() + ttl)
     mode = cfg["notice"].get("mode", "aggregate")
     notices = []
 
     def push(nid, title, body, url=""):
+        # 用 ttl_s 而非 expires_at：HTTP 主路由 HB 换算到期（两边时钟不分叉），
+        # MQTT 兜底时由 notifier 换算成绝对 expires_at。
         notices.append({
             "id": nid, "title": title[:64], "body": body[:280],
-            "url": url or "", "source": src, "expires_at": expires_at,
+            "url": url or "", "source": src, "ttl_s": ttl,
         })
 
     if mode == "per_exhibition":
@@ -185,41 +172,26 @@ def build_notices(newly, upcoming, cfg, now_ms):
     return notices
 
 
-def publish_mqtt(mqtt_cfg, notice, dry_run):
-    payload = {k: notice[k] for k in ("id", "title", "body", "url", "source", "expires_at")}
-    payload["source"] = notice.get("source", "")
-    msg = json.dumps(payload, ensure_ascii=False)
-    cmd = ["mosquitto_pub", "-h", str(mqtt_cfg["host"]), "-p", str(mqtt_cfg["port"]),
-           "-t", mqtt_cfg.get("topic", "homebrief/notice"), "-m", msg]
-    if dry_run:
-        print("  [DRY][MQTT] " + msg)
-        return True
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        print("  [MQTT 失败] " + (r.stderr or "").strip(), file=sys.stderr)
-        return False
-    print("  [MQTT 已推] " + notice["title"])
-    return True
+def _publish_all(notices, notice_cfg, dry_run):
+    """统一出口：交给 `feishu_gateway.notifier.publish`（HIS 唯一出口）。
 
-
-def publish_http(http_cfg, token, notice, http_headers, dry_run):
-    body = json.dumps({k: notice[k] for k in ("id", "title", "body", "url", "source", "expires_at")},
-                      ensure_ascii=False).encode()
-    if dry_run:
-        print("  [DRY][HTTP] " + body.decode())
-        return True
-    req = urllib.request.Request(http_cfg["url"], data=body, method="POST",
-                                 headers={"Content-Type": "application/json", **http_headers})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            print("  [HTTP %d] %s" % (r.status, notice["title"]))
-        return True
-    except urllib.error.HTTPError as e:
-        print("  [HTTP %d] %s -> %s" % (e.code, notice["title"], e.read()[:200]), file=sys.stderr)
-        return False
-    except Exception as e:  # noqa
-        print("  [HTTP 异常] %s -> %s" % (notice["title"], e), file=sys.stderr)
-        return False
+    **改这里之前（勿回退）**：本文件曾自带 `publish_mqtt()` / `publish_http()` 两套实现
+    （旧 `:188-222`），与 `feishu_gateway/notifier.py` 并存 —— 同一件事两份代码，
+    重试/审计/兜底语义不一致。2026-12-14 整改：删双实现，统一走 `notifier.publish`。
+    """
+    from feishu_gateway import notifier
+    ok = 0
+    for n in notices:
+        if dry_run:
+            r = notifier.publish(n, notice_cfg, dry=True)
+        else:
+            r = notifier.publish(n, notice_cfg)
+        if r.get("ok") or r.get("dry"):
+            ok += 1
+        else:
+            print("  [推送失败] %s: %s" % (n.get("id"), r.get("error") or r.get("http_error")),
+                  file=sys.stderr)
+    return ok
 
 
 def main():
@@ -276,17 +248,7 @@ def main():
         return 0
 
     nc = cfg["notice"]
-    channel = nc.get("channel", "mqtt")
-    ok = 0
-    for n in notices:
-        if channel == "http":
-            hb_token = os.environ.get(nc["http"].get("token_env", "HB_NOTICE_TOKEN"), "")
-            if not hb_token and not args.dry_run:
-                print("  [跳过 HTTP] 缺 token", file=sys.stderr)
-                continue
-            ok += publish_http(nc["http"], hb_token, n, {"Authorization": "Bearer " + hb_token} if hb_token else {}, args.dry_run)
-        else:
-            ok += publish_mqtt(nc["mqtt"], n, args.dry_run)
+    ok = _publish_all(notices, nc, args.dry_run)
     print("完成：%d/%d 条%s" % (ok, len(notices), "（dry-run）" if args.dry_run else ""))
     return 0
 

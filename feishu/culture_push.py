@@ -11,7 +11,10 @@ import re
 import json
 import argparse
 import urllib.request
-from datetime import datetime, timedelta
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import load_env, tenant_token as _tenant_token
+from datetime import date, datetime, timedelta
 
 BASE = "https://open.feishu.cn"
 HEADERS = {"#", "活动名称", "时间", "演出时间", "展期", "地点", "票价", "备注", "亮点", "开票状态"}
@@ -20,23 +23,10 @@ SECTIONS = [("今天/周末速览", "today"), ("未来两周演出", "twoweeks")
 STOPS = ("场馆位置参考", "购票渠道", "更新记录")
 
 
-def load_env(p):
-    d = {}
-    for line in open(p):
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            k, v = line.split("=", 1)
-            d[k.strip()] = v.strip().strip('"').strip("'")
-    return d
-
-
 def token_of(env_file):
+    """取 tenant token（收敛到 common.tenant_token）。"""
     e = load_env(env_file)
-    body = json.dumps({"app_id": e["FEISHU_APP_ID"], "app_secret": e["FEISHU_APP_SECRET"]}).encode()
-    r = json.loads(urllib.request.urlopen(urllib.request.Request(
-        BASE + "/open-apis/auth/v3/tenant_access_token/internal", data=body,
-        headers={"Content-Type": "application/json"}), timeout=15).read())
-    return r["tenant_access_token"]
+    return _tenant_token(e["FEISHU_APP_ID"], e["FEISHU_APP_SECRET"], timeout=15)
 
 
 def doc_content(token, doc):
@@ -109,17 +99,69 @@ def _dates():
             "up_from": md(now + timedelta(days=1)), "up_to": md(now + timedelta(days=16))}
 
 
+def _event_dates(fields):
+    """活动字段里抽日期（`M/D` 或 `M-D`）。取自「时间 / 演出时间 / 展期」。"""
+    ds = []
+    for k in ("时间", "演出时间", "展期"):
+        v = (fields or {}).get(k) or ""
+        for m, d in re.findall(r"(\d{1,2})\s*[/-]\s*(\d{1,2})", v):
+            ds.append((int(m), int(d)))
+    return ds
+
+
+def is_expired(fields, today=None):
+    """这场活动是否已经结束（口径与 HomeBrief 的活动过期兜底一致）。
+
+    **为什么推送方要自己判**：HomeBrief `active()` 里有活动过期兜底
+    （`HomeBrief/panel/app/notices.py` `_activity_passed`）—— 只要一条明细的
+    活动日期早于今天，**整条通知**就不下发。而推送方收到的是 `ok: true`，
+    屏上却什么都没有（静默失配，2026-12-14 生产实测：6 张「今天/周末」卡
+    因 meta 里写着 12/12、12/13 被静默剔除）。
+
+    口径对齐：取字段里**最晚**的日期，`< 今天` 才算结束；月日非法 → 不算结束
+    （与 HB 的 `except ValueError: return False` 一致）。
+    """
+    ds = _event_dates(fields)
+    if not ds:
+        return False
+    today = today or date.today()
+    best = max(ds)
+    try:
+        return date(today.year, best[0], best[1]) < today
+    except ValueError:
+        return False
+
+
+def filter_expired(secs, today=None):
+    """剔除各板块里已结束的活动。返回 (新 secs, 被剔除的场名列表)。"""
+    today = today or date.today()
+    dropped = []
+    out = {}
+    for tag, evs in secs.items():
+        keep = []
+        for e in evs:
+            if is_expired(e.get("fields"), today):
+                dropped.append(e.get("name", ""))
+                continue
+            keep.append(e)
+        out[tag] = keep
+    return out, dropped
+
+
 def _items(evs, cap=8):
     return [{"primary": e["name"][:40], "meta": e["meta"][:60]} for e in evs[:cap]]
 
 
 # 板块 → (角标, 强调色, 等级, TTL秒; None=到今天 23:59:59)
+# 板块 → (角标, 强调色, 等级, TTL秒; None=到今天 23:59:59)
+# **accent 必须是 HB 色板名**（`HomeBrief/panel/app/models.py:191`：`blue/purple/green/teal`），
+# 传 `#RRGGBB` 会被静默丢弃、回落主题色（2026-12-14 修正）。
 SEC_META = {
-    "today": ("🎭 今天/周末 · ", "#E4572E", "red", None),
-    "presale": ("🎫 预售 · ", "#F4B400", "yellow", 86400),
-    "twoweeks": ("🎭 两周内 · ", "#4C8DFF", "info", 259200),
-    "mid": ("🎭 中高票价 · ", "#B06CFF", "info", 259200),
-    "free": ("🆓 免费 · ", "#22B07D", "info", 259200),
+    "today": ("🎭 今天/周末 · ", "teal", "red", None),
+    "presale": ("🎫 预售 · ", "green", "yellow", 86400),
+    "twoweeks": ("🎭 两周内 · ", "blue", "info", 259200),
+    "mid": ("🎭 中高票价 · ", "purple", "info", 259200),
+    "free": ("🆓 免费 · ", "green", "info", 259200),
 }
 
 
@@ -224,11 +266,68 @@ def load_notice_cfg(path):
                          "topic": os.environ.get("HB_MQTT_TOPIC", "homebrief/notice")}}
 
 
+def record_prices(secs, prices_path):
+    """把飞书速报里各场的最低票价写进价目表（供摩天轮侧跨源比价）。
+
+    **跨源去重口径（2026-12-14 拍板：谁便宜谁做主）**：摩天轮与飞书速报都推深圳演出，
+    实测 3 条完全同名。两边都报得出最低票价时价低者做主；一方无价（待查/免费）不参与裁决。
+    价目表落持久路径（禁 /tmp），带 `updated_at`，超期视为过期 —— 因此与两个 cron 的执行顺序无关。
+
+    **按源分槽**（`common.PriceTable`）：同名演出两个源都报过价时互不覆盖，
+    否则后写的源会冲掉先写的源的价，裁决必然失效。
+    """
+    if not prices_path:
+        return 0
+    from common import PriceTable, normalize_name, parse_price, SOURCE_FEISHU
+    table = PriceTable(prices_path)
+    n = 0
+    for tag, evs in secs.items():
+        for e in evs:
+            name = (e.get("name") or "").strip()
+            if not name:
+                continue
+            price = parse_price((e.get("fields") or {}).get("票价"))
+            table.put(normalize_name(name), price, SOURCE_FEISHU)
+            n += 1
+    table.save()
+    return n
+
+
+def filter_by_peer_price(secs, prices_path):
+    """对称裁决：对方源（摩天轮）更便宜 → 本源让位（不推该场）。
+
+    **为什么飞书侧也要裁决**：拍板口径是「谁便宜谁做主」，若只有摩天轮侧让位，
+    飞书侧仍会把贵的那张推上屏 —— 等于没去重。两侧对称执行才成立。
+
+    `secs` 是板块字典；返回 (保留的 secs, 被让位的演出名列表)。
+    """
+    if not prices_path or not os.path.exists(prices_path):
+        return secs, []
+    from common import PriceTable, normalize_name, parse_price, should_yield, SOURCE_MOTIANLUN
+    table = PriceTable(prices_path)
+    kept, yielded = {}, []
+    for tag, evs in secs.items():
+        rows = []
+        for e in evs:
+            name = (e.get("name") or "").strip()
+            norm = normalize_name(name) if name else ""
+            mine = parse_price((e.get("fields") or {}).get("票价"))
+            theirs = table.get(norm, SOURCE_MOTIANLUN) if norm else None
+            if should_yield(mine, theirs):
+                yielded.append(name)
+                continue
+            rows.append(e)
+        kept[tag] = rows
+    return kept, yielded
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--doc", default="EUZwd8qtDoLD9ZxeYG6cGjX1nab")
     ap.add_argument("--env-file", default="/home/kali/.hermes/.env")
     ap.add_argument("--notice-config", default="/home/kali/t2/testspace/feishu-gateway/config.json")
+    ap.add_argument("--prices", default=None,
+                    help="价目表路径（默认 <notice-config 同目录>/run/show-prices.json，供摩天轮跨源比价）")
     ap.add_argument("--push", action="store_true")
     ap.add_argument("--caps", default="today=-1,presale=3,twoweeks=3,mid=0,free=0",
                     help="每板块上限，-1=不限，0=不推；例 today=-1,twoweeks=3")
@@ -246,6 +345,31 @@ def main():
         if "=" in kv:
             k, v = kv.split("=", 1)
             caps[k.strip()] = None if int(v) < 0 else int(v)
+
+    prices_path = a.prices or os.path.join(
+        os.path.dirname(os.path.abspath(a.notice_config)), "run", "show-prices.json")
+
+    # 剔除已结束的活动（口径与 HB 活动过期兜底一致）。
+    # 必须在裁决与建卡之前做：已结束的场不该上屏，也不该参与跨源比价。
+    expired = []
+    try:
+        secs, expired = filter_expired(secs)
+        if expired:
+            print("[INFO] 剔除已结束活动 %d 场：%s" % (len(expired), "、".join(expired[:8])),
+                  file=sys.stderr)
+    except Exception as e:                          # noqa: BLE001 —— 过滤失败不阻断推送
+        print("[WARN] 过期过滤失败（不阻断推送）：%s" % e, file=sys.stderr)
+
+    # 对称裁决：摩天轮更便宜 → 飞书让位（不推该场）。不阻断推送（失败即全推）。
+    yielded = []
+    try:
+        secs, yielded = filter_by_peer_price(secs, prices_path)
+        if yielded:
+            print("[INFO] 跨源让位 %d 场（对方更便宜）：%s" % (len(yielded), "、".join(yielded[:5])),
+                  file=sys.stderr)
+    except Exception as e:                          # noqa: BLE001 —— 裁决失败不阻断推送
+        print("[WARN] 跨源裁决失败（不阻断推送）：%s" % e, file=sys.stderr)
+
     notices = build_event_notices(secs, a.cap_other, caps) if a.mode == "per" else build_notices(secs)
     docurl = "https://ccnku63d6gcn.feishu.cn/docx/%s" % a.doc
     for n in notices:
@@ -253,8 +377,17 @@ def main():
 
     if not a.push:
         print(json.dumps({"dry": True, "mode": a.mode, "doc": a.doc, "sections": {k: len(v) for k, v in secs.items()},
+                          "expired": expired,
+                          "yielded": yielded,
                           "notices": notices}, ensure_ascii=False, indent=1))
         return
+
+    # 写价目表（跨源比价用；失败不阻断推送）
+    try:
+        np = record_prices(secs, prices_path)
+        print("[INFO] 价目表写入 %d 条 → %s" % (np, prices_path), file=sys.stderr)
+    except Exception as e:                          # noqa: BLE001 —— 价目表失败不阻断推送
+        print("[WARN] 价目表写入失败（不阻断推送）：%s" % e, file=sys.stderr)
 
     # 真推：复用 gateway.notifier.publish
     sys.path.insert(0, "/home/kali/workspace/homeinfoserver/feishu")
@@ -264,7 +397,8 @@ def main():
     for n in notices:
         r = notifier.publish(n, cfg)
         res.append({"id": n["id"], "ok": r.get("ok"), "title": n["title"], "items": len(n["items"])})
-    print(json.dumps({"mode": a.mode, "pushed": len(notices), "results": res}, ensure_ascii=False))
+    print(json.dumps({"mode": a.mode, "pushed": len(notices), "expired": len(expired),
+                      "yielded": len(yielded), "results": res}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

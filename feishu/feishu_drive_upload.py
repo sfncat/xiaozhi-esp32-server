@@ -19,31 +19,21 @@ import argparse
 import urllib.request
 import urllib.error
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import load_env, tenant_token as _tenant_token
+
 BASE = "https://open.feishu.cn"
 
 
-def load_env(p):
-    d = {}
-    if p and os.path.exists(p):
-        for line in open(p):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                d[k.strip()] = v.strip().strip('"').strip("'")
-    return d
-
-
 def tenant_token(env_file):
+    """取 tenant token（收敛到 common.tenant_token）。"""
     e = load_env(env_file)
     if not e.get("FEISHU_APP_ID") or not e.get("FEISHU_APP_SECRET"):
         raise SystemExit("env 缺少 FEISHU_APP_ID / FEISHU_APP_SECRET: %s" % env_file)
-    body = json.dumps({"app_id": e["FEISHU_APP_ID"], "app_secret": e["FEISHU_APP_SECRET"]}).encode()
-    req = urllib.request.Request(BASE + "/open-apis/auth/v3/tenant_access_token/internal",
-                                 data=body, headers={"Content-Type": "application/json"})
-    r = json.loads(urllib.request.urlopen(req, timeout=15).read())
-    if r.get("code") != 0:
-        raise SystemExit("取 token 失败: %s" % r)
-    return r["tenant_access_token"]
+    try:
+        return _tenant_token(e["FEISHU_APP_ID"], e["FEISHU_APP_SECRET"], timeout=15)
+    except Exception as e:                          # noqa: BLE001 —— 保留旧的 SystemExit 语义
+        raise SystemExit("取 token 失败: %s" % e)
 
 
 def api(method, path, token, body=None, ctype="application/json"):

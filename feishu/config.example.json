@@ -10,7 +10,7 @@
     "exclude_statuses": ["不关注"]
   },
   "notice": {
-    "channel": "mqtt",
+    "channel": "http",
     "mode": "aggregate",
     "ttl_s": 259200,
     "source": "展览雷达",
@@ -20,8 +20,11 @@
       "topic": "homebrief/notice"
     },
     "http": {
-      "url": "https://hb.669915.xyz/panel/notice",
-      "token_env": "HB_NOTICE_TOKEN"
-    }
+      "url": "http://192.168.5.100:10060/panel/notice",
+      "token_env": "HB_NOTICE_TOKEN",
+      "token_file": "/home/kali/t2/testspace/feishu-gateway/secrets/hb-notice.env"
+    },
+    "audit_log": "/home/kali/t2/testspace/feishu-gateway/run/notice-audit.log",
+    "outbox": "/home/kali/t2/testspace/feishu-gateway/run/notice-outbox.jsonl"
   }
 }

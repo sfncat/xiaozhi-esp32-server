@@ -1,12 +1,43 @@
 # -*- coding: utf-8 -*-
-"""把解析结果组装成 HomeBrief 通知（v2 双载荷：items[] 富列表 + body 纯文本兜底）并推送。"""
+"""把解析结果组装成 HomeBrief 通知（v2 双载荷：items[] 富列表 + body 纯文本兜底）并推送。
+
+**出口语义（2026-12-14 整改，HIS 唯一出口）**：
+主路 `POST /panel/notice`（Bearer `HB_NOTICE_TOKEN`，唯一权威入口）→ 失败则**同 id 全量载荷**
+发一次 MQTT `homebrief/notice` 兜底 → 仍失败则落 outbox + 审计，**不丢卡、不静默**。
+
+改这里之前（勿回退）：
+- 现象：只走 `mosquitto_pub` CLI，`ch=="http"` 分支显式 `raise RuntimeError`，
+  HTTP 通道是**死的**（`feishu/config.example.json` 里 `http.url`+`token_env` 早已写好，代码没接）。
+- 实测数据：231 侧 `HB_NOTICE_TOKEN` 原为空值；broker 不可达时飞书推送静默失败（只查 returncode）。
+- 为什么这样改：§5 统一分发出口「HB 展示 = POST /panel/notice 唯一权威入口，MQTT 仅作兜底」；
+  讨论稿 D1「推送决策归 HIS」；盘点文档 §5 P1。
+- 开关名：`notice.channel`（`http` 默认 / `mqtt` 一行回退旧行为）。
+
+**载荷字段以 HB F17 `NoticeRequest` 为准**（`HomeBrief/panel/app/main.py:391-411`）：
+`id/title/body/url/source/level/ttl_s/subtitle/layout/accent/items`。
+`expires_at` **由 HB 算**（`ttl_s` 换算），HIS 不再自算，避免两边时钟口径分叉。
+"""
+import os
 import re
 import json
 import time
 import subprocess
+import sys
 from datetime import datetime, timezone, timedelta
 
+# feishu/ 不是包（无 __init__.py）；common.py 在上一级目录，按绝对路径补进 sys.path。
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import common  # noqa: E402
+
 CST = timezone(timedelta(hours=8))
+
+# HB `NoticeRequest` 接受的字段（`main.py:391-411`）。MQTT 兜底时必须同 id 全量载荷，
+# 否则 HB 侧 `notices.add()` 会因缺 title 直接失败。
+_HTTP_FIELDS = ("id", "title", "body", "url", "source", "level", "ttl_s",
+                "subtitle", "layout", "accent", "items")
+# MQTT 载荷用绝对到期时刻（HB MQTT 通道只认 expires_at，不认 ttl_s）
+_MQTT_FIELDS = ("id", "title", "body", "url", "source", "level",
+                "subtitle", "layout", "accent", "items", "expires_at")
 
 
 def _short_period(s):
@@ -47,7 +78,7 @@ def build_expo_notice(parsed, source="展览雷达"):
             "title": ("新增展览 · %d 个（%s）" % (n, parsed.get("batch_date") or ""))[:64],
             "source": source,
             "subtitle": "批次 %s" % (parsed.get("batch_date") or ""),
-            "layout": "list", "accent": "#7C5CFF",
+            "layout": "list", "accent": "purple",
             "items": items,
             "body": body[:280], "url": ""}
 
@@ -78,7 +109,7 @@ def build_games_notice(parsed, source="游戏雷达"):
 
     return {"id": "games-update", "title": title, "source": source,
             "subtitle": "更新 %s（上次 %s）" % (parsed.get("this_update") or "", parsed.get("last_update") or ""),
-            "layout": "list", "accent": "#22B07D",
+            "layout": "list", "accent": "green",
             "items": items,
             "body": body[:280], "url": ""}
 
@@ -89,7 +120,7 @@ def _period(start_ms, end_ms):
     return "%s → %s" % (f(start_ms), f(end_ms))
 
 
-def build_expo_item_notices(parsed, source="展览雷达", accent="#7C5CFF"):
+def build_expo_item_notices(parsed, source="展览雷达", accent="purple"):
     """每个展览单独一条通知（端侧可逐卡划掉不感兴趣的）。"""
     notices = []
     for e in parsed.get("items", []):
@@ -122,20 +153,165 @@ def build_expo_item_notices(parsed, source="展览雷达", accent="#7C5CFF"):
     return notices
 
 
+def _mqtt_payload(notice, now):
+    """MQTT 兜底载荷：同 id **全量**字段 + 绝对 expires_at。
+
+    HB MQTT 通道把载荷整条交给 `notices.add()`（`HomeBrief/panel/app/mqtt.py:120-127`），
+    缺 title 会直接失败——所以这里必须带全，不能只发 `{id}`。
+    """
+    payload = {k: notice[k] for k in _MQTT_FIELDS if k in notice}
+    if "expires_at" not in payload:
+        ttl = notice.get("ttl_s")
+        if ttl is None:
+            ttl = 259200
+        payload["expires_at"] = now + int(ttl)
+    return payload
+
+
+def _http_payload(notice, now):
+    """HTTP 载荷：HB F17 字段；到期一律用 ttl_s 表达（HB 侧换算）。
+
+    **为什么统一成 ttl_s**：HB `NoticeRequest`（`main.py:391-411`）只收 `ttl_s`，
+    `expires_at` 由服务端算（`main.py:433-439`）——HIS 自算会在两边时钟不一致时
+    把卡算早/算晚。若上游给的是绝对 `expires_at`（如飞书速报「今天/周末」档
+    要当日 23:59 作废），这里按 `expires_at - now` 换算成相对 TTL。
+    """
+    payload = {k: notice[k] for k in _HTTP_FIELDS if k in notice and notice[k] is not None}
+    payload.pop("expires_at", None)
+    if payload.get("ttl_s") is None:
+        exp = notice.get("expires_at")
+        if exp is not None:
+            # HB 的 ttl_s=0 是「常驻不消失」，不是「已过期」——下限给 60s
+            # （HB `NOTICE_MIN_TTL_S` 同值，低于它会被 clamp 上来）。
+            payload["ttl_s"] = max(60, int(exp) - now)
+        else:
+            payload["ttl_s"] = int(notice.get("_default_ttl_s", 259200))
+    return payload
+
+
+def _publish_mqtt(mqtt_cfg, payload):
+    """发 MQTT（兜底通道）。返回 (ok, err)。"""
+    cmd = ["mosquitto_pub", "-h", str(mqtt_cfg["host"]), "-p", str(mqtt_cfg["port"]),
+           "-t", mqtt_cfg.get("topic", "homebrief/notice"), "-m", json.dumps(payload, ensure_ascii=False)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    except Exception as e:                          # noqa: BLE001 —— 缺命令/超时
+        return False, "%s: %s" % (type(e).__name__, e)
+    if r.returncode != 0:
+        return False, (r.stderr or "").strip() or "returncode=%d" % r.returncode
+    return True, ""
+
+
 def publish(notice, notice_cfg, dry=False):
+    """HIS 唯一出口：HTTP 主路 → MQTT 兜底 → outbox + 审计。
+
+    返回 dict：`{ok, channel, payload, ...}`；`ok` 表示**至少投递成功一次**。
+    失败时进程不抛异常（不丢卡、不静默——outbox 与审计里有据可查）。
+    """
     notice = dict(notice)
-    if "expires_at" not in notice:          # 允许单条指定绝对到期
-        ttl = notice.pop("ttl_s", None)     # 或单条相对 TTL；都没有用全局
-        notice["expires_at"] = int(time.time() + int(ttl if ttl is not None
-                                                   else notice_cfg.get("ttl_s", 259200)))
-    ch = notice_cfg.get("channel", "mqtt")
+    ch = (notice_cfg.get("channel") or "http").lower()
+    now = int(time.time())
+    # 全局默认 TTL（配置 notice.ttl_s，缺省 3 天）；单条可用 ttl_s / expires_at 覆盖。
+    notice.setdefault("_default_ttl_s", int(notice_cfg.get("ttl_s", 259200)))
+
     if dry:
         return {"dry": True, "channel": ch, "payload": notice}
-    if ch == "http":
-        raise RuntimeError("HTTP 通道未启用（本服务默认走 MQTT）")
+
+    audit_path = notice_cfg.get("audit_log")
+    outbox_path = notice_cfg.get("outbox")
+    actor = notice_cfg.get("source") or "his-feishu"
+
+    # ---- MQTT-only 回退通道（配置一行切回旧行为）----
+    if ch == "mqtt":
+        mq = notice_cfg.get("mqtt", {})
+        payload = _mqtt_payload(notice, now)
+        ok, err = _publish_mqtt(mq, payload)
+        res = {"ok": ok, "channel": "mqtt", "payload": payload}
+        if not ok:
+            res["error"] = err
+            if outbox_path:
+                common.outbox_append(outbox_path, notice.get("id"), payload, err)
+            if audit_path:
+                common.audit(audit_path, actor, "notice.publish",
+                             {"id": notice.get("id"), "channel": "mqtt"},
+                             ok=False, reason=err)
+        else:
+            if audit_path:
+                common.audit(audit_path, actor, "notice.publish",
+                             {"id": notice.get("id"), "channel": "mqtt"}, ok=True)
+        return res
+
+    # ---- HTTP 主路 ----
+    http_cfg = notice_cfg.get("http", {})
+    url = http_cfg.get("url")
+    payload = _http_payload(notice, now)
+    detail = None
+    headers = None
+
+    if not url:
+        detail = "notice.http.url 未配置"
+    else:
+        # token 只从环境变量取（凭据走受管位置，不写进 config）
+        token_env = http_cfg.get("token_env") or "HB_NOTICE_TOKEN"
+        token = os.environ.get(token_env, "")
+        if not token:
+            # 兜底：600 受管文件。cron 直接跑独立脚本时没有 systemd 注入的
+            # 环境变量（网关进程有），走这里取同一个 token，路径写在配置里。
+            token_file = http_cfg.get("token_file")
+            if token_file:
+                try:
+                    token = common.load_env(token_file).get(token_env, "")
+                except Exception as e:              # noqa: BLE001 —— 读不到就当没 token
+                    detail = "读 token 文件失败 %s: %s" % (token_file, e)
+        if not token and not detail:
+            detail = "缺少 %s（HTTP 主路需要 Bearer token）" % token_env
+        else:
+            headers = {"Authorization": "Bearer " + token}
+            # 重试 1 次（惯例：失败 sleep 1 再试一次）
+            ok, detail = common.http_post_json(url, payload, headers=headers, timeout=20)
+            if not ok:
+                time.sleep(1)
+                ok, detail = common.http_post_json(url, payload, headers=headers, timeout=20)
+            if ok:
+                if audit_path:
+                    common.audit(audit_path, actor, "notice.publish",
+                                 {"id": notice.get("id"), "channel": "http"}, ok=True)
+                return {"ok": True, "channel": "http", "payload": payload}
+
+    # ---- HTTP 不可用/失败 → 同 id 全量载荷发一次 MQTT 兜底 ----
     mq = notice_cfg.get("mqtt", {})
-    msg = json.dumps(notice, ensure_ascii=False)
-    cmd = ["mosquitto_pub", "-h", str(mq["host"]), "-p", str(mq["port"]),
-           "-t", mq.get("topic", "homebrief/notice"), "-m", msg]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    return {"ok": r.returncode == 0, "stderr": (r.stderr or "").strip(), "payload": notice}
+    mq_payload = _mqtt_payload(notice, now)
+    mq_ok, mq_err = (False, "未配置 mqtt")
+    if mq:
+        mq_ok, mq_err = _publish_mqtt(mq, mq_payload)
+
+    res = {"ok": mq_ok, "channel": "http+mqtt", "payload": payload,
+           "http_error": detail, "mqtt_ok": mq_ok}
+    if not mq_ok:
+        res["error"] = "HTTP: %s / MQTT: %s" % (detail, mq_err)
+        if outbox_path:
+            common.outbox_append(outbox_path, notice.get("id"), mq_payload, res["error"])
+    if audit_path:
+        common.audit(audit_path, actor, "notice.publish",
+                     {"id": notice.get("id"), "channel": "http+mqtt"},
+                     ok=mq_ok, reason=None if mq_ok else res.get("error"))
+    return res
+
+
+def replay_outbox(notice_cfg, limit=None):
+    """只读重放入口：把 outbox 里的失败载荷重投一次。返回逐条结果。
+
+    **不自动重放**——故障期间的消息在恢复后集中刷屏，所以必须人工触发。
+    """
+    outbox_path = notice_cfg.get("outbox")
+    if not outbox_path:
+        return {"ok": False, "error": "notice.outbox 未配置"}
+    rows = common.outbox_read(outbox_path)
+    if limit:
+        rows = rows[-int(limit):]
+    results = []
+    for row in rows:
+        payload = row.get("payload") or {}
+        r = publish(payload, notice_cfg)
+        results.append({"id": row.get("id"), "ok": r.get("ok"), "error": r.get("error")})
+    return {"ok": True, "count": len(results), "results": results}

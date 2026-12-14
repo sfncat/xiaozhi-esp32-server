@@ -1,0 +1,19 @@
+[Unit]
+Description=HIS Feishu gateway (HomeInfoServer 通知出口：展览雷达 / 游戏雷达)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/workspace/homeinfoserver/feishu
+# 飞书应用凭据（部署现场文件，不入库）
+EnvironmentFile=/home/kali/t2/testspace/feishu-gateway/.env
+# HomeBrief 通知推送令牌（600 受管文件，不入库）
+EnvironmentFile=/home/kali/t2/testspace/feishu-gateway/secrets/hb-notice.env
+ExecStart=/usr/bin/python3 -m feishu_gateway --config /home/kali/t2/testspace/feishu-gateway/config.json
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

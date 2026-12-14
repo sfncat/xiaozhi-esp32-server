@@ -6,21 +6,20 @@ import sys
 import json
 import argparse
 
-from .auth import FeishuAuth
-from .server import make_server
+# feishu/ 不是包（无 __init__.py），网关以 `python3 -m feishu_gateway` 从 feishu/ 下启动；
+# common.py 在上一级目录，这里按绝对路径补进 sys.path 后导入。
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import common  # noqa: E402
+
+from .auth import FeishuAuth  # noqa: E402
+from .server import make_server  # noqa: E402
 
 _ENV_RE = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
 
 
 def load_env(path):
-    d = {}
-    if os.path.exists(path):
-        for line in open(path, encoding="utf-8"):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                d[k.strip()] = v.strip().strip('"').strip("'")
-    return d
+    """读 env 文件（收敛到 feishu/common.py）。"""
+    return common.load_env(path)
 
 
 def _expand(obj, env):

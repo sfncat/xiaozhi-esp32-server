@@ -10,6 +10,45 @@ cd /home/kali/workspace/homeinfoserver/feishu
 ```
 配置同目录 `.env` 放 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`（及可选 `GATEWAY_API_TOKEN`）。
 
+**现网已改 systemd 托管**（2026-12-14，此前是裸进程）：
+
+```bash
+sudo systemctl status his-feishu-gateway
+sudo systemctl restart his-feishu-gateway
+sudo journalctl -u his-feishu-gateway -f
+```
+
+unit 在 `/etc/systemd/system/his-feishu-gateway.service`（源件 `feishu/systemd/his-feishu-gateway.service`），
+用两个 `EnvironmentFile` 注入凭据：`.env`（飞书 app）+ `secrets/hb-notice.env`（HomeBrief 推送令牌）。
+
+## 通知出口（notifier.py）
+
+本目录的 `notifier.py` 是 **HIS 唯一通知出口** —— 飞书展览 / 游戏雷达 / 活动速报、摩天轮折扣，
+全部从 `publish()` 出去。**别在调用方各写一套发送逻辑。**
+
+```
+HTTP POST /panel/notice  →  失败重试 1 次  →  同 id 全量 MQTT 兜底  →  双失败落 outbox + 审计
+```
+
+| 配置项（`config.json` 的 `notice` 段） | 说明 |
+|---|---|
+| `channel` | `http`（现行主路）/ `mqtt`（回退开关） |
+| `http.url` | HB 推送端点。现网 `http://192.168.5.100:10060/panel/notice`（内网 VIP，跟随 HA 漂移） |
+| `http.token_env` | 环境变量名，默认 `HB_NOTICE_TOKEN` |
+| `http.token_file` | 600 受管文件路径（cron 独立脚本走这条；网关进程走 systemd 注入） |
+| `mqtt.{host,port,topic}` | 兜底通道，`homebrief/notice` |
+| `audit_log` | 审计落盘路径（禁 `/tmp`） |
+| `outbox` | 双失败时的待重放记录 |
+
+**HTTP 与 MQTT 的载荷口径不同**（别搞混）：
+
+| | HTTP 主路 | MQTT 兜底 |
+|---|---|---|
+| 到期 | 相对 `ttl_s`（HB 服务端换算成绝对 `expires_at`） | **绝对 `expires_at`**（MQTT 通道只认绝对时刻） |
+| 字段 | HB F17 白名单 | 同 id **全量**字段 + 绝对到期（缺 `title` 会直接失败） |
+
+`replay_outbox(cfg)` 可重放 outbox 里的记录。
+
 ## 接口
 | 方法 路径 | 说明 |
 |---|---|
@@ -23,7 +62,7 @@ cd /home/kali/workspace/homeinfoserver/feishu
 | `GET /docx/game-updates?url=` | 解析 docx「每日更新记录」→上次/本次更新时间、本次新增游戏(NS/NS2)、工具发布 |
 | `GET /expo/notify?url=&open_days=7&new_days=7&max=20&push=1` | 解析「展览活动表」→ **逐条**给出新开幕(`open_flag`)/新收录(`new_flag`)的展览，含 `record_id`；`push=1` 时每个展览单独一张卡 |
 
-以上三个「解析」端点（`/bitable/changes`、`/docx/game-updates`、`/expo/notify`）加 `&push=1` 即把结果组装成 HomeBrief 通知**推送到墙屏**（MQTT，配置见 `config.notice`）。`/expo/notify` 默认排除「不关注」「已参观」两种状态（2026-12-13 起）。三者推送粒度不同：前两个是聚合卡，`/expo/notify` 是**每展览一张卡**（`id` 由 `record_id` 派生，重跑只更新不重复占位，端侧可逐卡划掉不感兴趣的）。
+以上三个「解析」端点（`/bitable/changes`、`/docx/game-updates`、`/expo/notify`）加 `&push=1` 即把结果组装成 HomeBrief 通知**推送到墙屏**（出口见上节「通知出口」）。`/expo/notify` 默认排除「不关注」「已参观」两种状态（2026-12-13 起）。三者推送粒度不同：前两个是聚合卡，`/expo/notify` 是**每展览一张卡**（`id` 由 `record_id` 派生，重跑只更新不重复占位，端侧可逐卡划掉不感兴趣的）。
 
 可选参数：`?app=<名>` 选应用身份；若配了 `GATEWAY_API_TOKEN`，需 `X-API-Token: <token>`（或 `?token=`）。
 

@@ -1,11 +1,16 @@
 # 摩天轮（motianlun.cn）深圳演出折扣 RSS 爬虫 —— 部署与对接文档
 
+> **2026-12-14 更新**：本文件描述的 **RSS 对外订阅路径已保留但不部署**（无 `/var/www/rss`、无 nginx location、无订阅者）。
+> **墙屏推送走另一条路**：`motianlun/notifier.py`（HIS 侧适配器）→ HIS 统一出口 → HomeBrief。
+> 推送相关的口径、部署、纪律见 **`motianlun/README.md`**；本文只讲 RSS 抓取与部署。
+
 ## 1. 产出位置
 
 | 文件 | 用途 |
 |------|------|
-| `tools/molianlun_rss.py` | 主爬虫（Python 标准库，零第三方依赖） |
-| `tools/molianlun_rss_cron.sh` | cron 定时 wrapper（自动建目录、输出日志） |
+| `molianlun_rss.py` | 主爬虫（Python 标准库，零第三方依赖） |
+| `molianlun_rss_cron.sh` | cron 定时 wrapper（自动建目录、输出日志） |
+| `notifier.py` | **墙屏推送适配器**（2026-12-14 新增，见 `motianlun/README.md`） |
 
 ## 2. 运行环境
 

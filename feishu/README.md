@@ -28,11 +28,47 @@
 - 排除 `展览状态 ∈ exclude_statuses`（默认 `["不关注"]`；可加 `已参观`）
 
 ## 推送
-- `notice.channel`：`mqtt`（默认，内网免鉴权 `192.168.5.100:10066`，topic `homebrief/notice`）或 `http`（需 `HB_NOTICE_TOKEN`）
+
+**HIS 唯一出口**（2026-12-14 整改）：所有通知都从 `feishu_gateway/notifier.py` 的 `publish()` 出去，
+谁都不许自己发 HTTP 或 MQTT。链路是：
+
+```
+HTTP POST /panel/notice  →  失败重试 1 次  →  同 id 全量 MQTT 兜底  →  双失败落 outbox + 审计
+```
+
+- `notice.channel`：`http`（**现行主路**，2026-12-14 起）or `mqtt`（回退开关，配置一行切回旧行为）
 - **展览默认逐展一张卡**（2026-12-13 起）：cron 直接调网关 `/expo/notify?push=1`，`id=expo-<record_id>` 幂等
 - `expo_notify.py` 的 `notice.mode`：`aggregate`（2 张卡）或 `per_exhibition`——聚合脚本已退出定时，仅供手动对照
-- MQTT 载荷带绝对 `expires_at`（= now + ttl_s），不带 ttl_s（符合 NOTICE-API 文档）
+- **HTTP 主路用相对 `ttl_s`**（HB 服务端换算成绝对 `expires_at`）；**MQTT 兜底用绝对 `expires_at`**（MQTT 通道只认绝对时刻，不认 `ttl_s`）
 - `id` 幂等：重跑只更新卡片，不重复占位
+- 令牌：只从环境变量 `HB_NOTICE_TOKEN` 或 `notice.http.token_file` 指向的 **600 受管文件**取，**绝不写进 config.json**
+
+### 出口凭据
+
+| 场景 | 取法 |
+|---|---|
+| 网关进程（展览雷达 / 游戏雷达） | systemd unit 的 `EnvironmentFile` 注入 `HB_NOTICE_TOKEN` |
+| cron 独立脚本（活动速报 / 摩天轮） | `notice.http.token_file` 指向的 600 文件（`secrets/hb-notice.env`） |
+
+现网文件（不入库）：
+
+```
+/home/kali/t2/testspace/feishu-gateway/.env                     # 飞书 app 凭据，600
+/home/kali/t2/testspace/feishu-gateway/secrets/hb-notice.env    # HB 推送令牌，600
+```
+
+> 08 号需求单曾写「不要分发 `HB_NOTICE_TOKEN`（我们继续走 MQTT）」——**已作废**，
+> 口径变更见 `docs/design/需求单/10-homebrief-通知配额与档位分配.md` 的 H-9。
+
+### 审计与 outbox
+
+| 项 | 路径 |
+|---|---|
+| 审计（每次推送都记，含 ok / reason） | `/home/kali/t2/testspace/feishu-gateway/run/notice-audit.log` |
+| outbox（HTTP + MQTT 双失败才写） | `/home/kali/t2/testspace/feishu-gateway/run/notice-outbox.jsonl` |
+| 价目表（跨源比价，飞书 / 摩天轮共用） | `/home/kali/t2/testspace/feishu-gateway/run/show-prices.json` |
+
+**禁 `/tmp`**（AGENTS.md 硬约束）。outbox 里的记录可用 `feishu_gateway.notifier.replay_outbox(cfg)` 重放。
 
 ## HTTP 网关：逐展览推送（`/expo/notify`）
 
@@ -71,7 +107,7 @@ curl -s 'http://127.0.0.1:8787/docx/game-updates?url=https://ccnku63d6gcn.feishu
 /usr/bin/python3 nx2android_games.py --doc <doc_token>
 ```
 
-## 定时（2026-12-13 现行 crontab）
+## 定时（2026-12-14 现行 crontab）
 
 ```cron
 # 展览雷达：每 6 小时经 feishu_gateway 逐展推卡（每展一张，端侧可逐卡划掉）
@@ -80,9 +116,30 @@ curl -s 'http://127.0.0.1:8787/docx/game-updates?url=https://ccnku63d6gcn.feishu
 0 8 * * * /usr/bin/python3 /home/kali/workspace/homeinfoserver/feishu/culture_push.py --push >> /home/kali/t2/testspace/feishu/logs/culture.log 2>&1
 # 游戏雷达：每天 7:50（依赖 7:00 daily_game_check 已更新文档）
 50 7 * * * curl -s -m 60 'http://127.0.0.1:8787/docx/game-updates?url=<game docx链接>&push=1' >> /home/kali/t2/testspace/feishu/logs/game.log 2>&1
+# 摩天轮折扣演出：每天 8:10（排在活动速报之后 → 飞书侧先写价目表，跨源比价才有对手价）
+10 8 * * * /usr/bin/python3 /home/kali/workspace/homeinfoserver/motianlun/notifier.py --push >> /home/kali/t2/testspace/feishu/logs/motianlun.log 2>&1
 ```
 
-前置：网关常驻 `systemctl --user status feishu-gateway`（unit `~/.config/systemd/user/feishu-gateway.service`，Restart=on-failure）。
+**顺序不能反**：活动速报 8:00 写价目表 → 摩天轮 8:10 读价目表裁决。价目表带 14 天 TTL，
+即便 8:00 那次失败，8:10 仍能用上一轮的价裁决（执行顺序无关，但先写后读更准）。
+
+### 网关托管（2026-12-14 起）
+
+网关**从裸进程改为 systemd 托管**（此前是手工起的裸进程，重启即失）：
+
+| 项 | 值 |
+|---|---|
+| unit | `/etc/systemd/system/his-feishu-gateway.service`（源件在 `feishu/systemd/`） |
+| 监听 | `127.0.0.1:8787` |
+| 凭据 | 两个 `EnvironmentFile`：`.env`（飞书）+ `secrets/hb-notice.env`（HB 令牌） |
+| 运维 | `systemctl status / restart / enable --now his-feishu-gateway` |
+
+```bash
+sudo systemctl restart his-feishu-gateway        # 改配置或换令牌后
+sudo journalctl -u his-feishu-gateway -f          # 看日志
+```
+
+> 旧 README 写的 `systemctl --user status feishu-gateway` **作废**（那个 user unit 并不存在）。
 
 排除状态：逐展模式默认排除 `["不关注", "已参观"]`（`parsers.parse_expo_push`）；聚合脚本走 `config.json` 的 `filter.exclude_statuses`，同样含「已参观」。
 
@@ -94,5 +151,8 @@ curl -s 'http://127.0.0.1:8787/docx/game-updates?url=https://ccnku63d6gcn.feishu
 - **幂等**：卡片 `id` 固定，重跑只更新不重复占位。改推送逻辑必须保住这条，否则每跑一次就多一张卡。
 - **先试算再推**：任何改动先 `--dry-run` 看筛出的条目与载荷，再真实推送；`--dry-run` 不得有任何网络写操作。
 - **契约在别处**：载荷字段以 HomeBrief NOTICE-API 为准，富列表方案见 `docs/HOMEBRIEF-notice-render-proposal.md`；要先改载荷，先改那份文档，再改代码。
+- **出口只有一个**：所有通知都走 `feishu_gateway.notifier.publish()`，**不许自己发 HTTP 或 MQTT**。改了推送逻辑就在那里改，别在调用方各写一套。
+- **`accent` 必须是 HB 色板名**（`blue` / `purple` / `green` / `teal`）：传 `#RRGGBB` 会被 HB 静默丢弃、回落主题色（2026-12-14 修正）。
+- **过期活动要在推送侧剔掉**：HB 的活动过期兜底是**整条通知**粒度 —— 一条明细的日期过期，整张卡就不下发，而推送方拿到的是 `ok: true`（静默失配）。2026-12-14 生产实测：6 张「今天/周末」卡因 meta 里写着 12/12、12/13 被静默剔除。`culture_push.filter_expired()` 按**最晚**活动日期过滤（口径与 HB 一致）。
 - **失败要留痕**：cron 跑失败写 `logs/cron.log`，不要让异常静默退出（定时任务无人值守）。
 - **新增解析 / 推送逻辑必须配离线用例**：放 `tests/`，用假 client 替掉飞书 SDK，**不联网、不推 MQTT**。跑法：`cd feishu && ../main/xiaozhi-server/.venv/bin/python -m pytest tests -q`（系统 `/usr/bin/python3` 没有 pytest，别用它跑）。
