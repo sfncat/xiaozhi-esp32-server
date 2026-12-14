@@ -1,11 +1,13 @@
 # 对接单 · homebrief panel 改从 HIS 取日程/待买
 
 > 收件方：HomeBrief owner（`workspace/HomeBrief`，panel `10060`）
-> 提出：HomeInfoServer　日期：2026-12-15　优先级：**P1**（本单是 `12` 号整改单的**前置**）
+> 提出：HomeInfoServer　日期：2026-12-15　优先级：**P1**
 > 编号：**S-1 / S-2 / S-3**（HB 侧日程取数改造；与需求单 02 的 H-3、10 号单的编号不冲突）
 > 依据：`docs/design/角色定位与消息统一规范-2026-12-14.md` §8（HB 整改专项）、§2 硬规矩 ①②
 > 性质：本单**只给接口契约与改造要求**，不改你们的代码。你们按自己仓库的流程排期。
 > **我们这边的端点已经上线并实测通过**（2026-12-15 00:16，231 `192.168.5.231:10069`），可以立即联调。
+> **与 12 号整改单的关系**：12 号单（撤除 DS 直连）**不再以本单为前置** —— 那条直连从来没通过过，撤除零风险。
+> 两单可并行，也可**合并成一次改造**（要动的文件是同一批）。
 
 ## 〇、一句话
 
@@ -69,14 +71,14 @@
 
 ### 2.1 你们的直连现状（代码位置 + 线上实测）
 
-| 项 | 事实 | 位置 |
+| 项 | 事实 | 位置（230 部署副本行号） |
 |---|---|---|
-| 客户端类 | `DailyStackClient.todo()`：无令牌 → `return None`，**不发请求** | `panel/app/upstreams.py:284-323` |
-| 地址/令牌/库 ID | `HB_DAILYSTACK_URL`（默认 `https://ds.669915.xyz`）、`HB_DAILYSTACK_TOKEN`、`HB_DAILYSTACK_DB` | `panel/app/upstreams.py:30-32` |
-| 令牌实际来源 | **只有环境变量**，unit 与进程 environ 里都没有 → `configured:false` | 线上 `/health` 实测 |
+| 客户端类 | `DailyStackClient.todo()`：无令牌 → `return None`，**不发请求** | `panel/app/upstreams.py:284-334`（`todo()` 在 300-323） |
+| 地址/令牌/库 ID | `HB_DAILYSTACK_URL`（默认 `https://ds.669915.xyz`）、`HB_DAILYSTACK_TOKEN`、`HB_DAILYSTACK_DB` | `panel/app/upstreams.py:30-32`（29 是注释行） |
+| 令牌实际来源 | **只有环境变量**，unit 与进程 environ 里都没有 → `configured:false` | 线上 `/health` 实测（2026-12-15 00:25） |
 | 面板组装 | `todo = dailystack.todo() if cfg.modules["todo"].on else None` | `panel/app/main.py:246` |
-| 屏端消费 | `renderTodoCard()` 读 `t.time` / `t.title` / `t.text`，取前 6 条 | `panel/app/web/kiosk.js:707-719` |
-| 空态语义 | `dataState()`：`null` → `empty`（屏上「暂无数据」）；`data.stale` → `stale` | `panel/app/web/kiosk.js:301-305` |
+| 屏端消费 | `renderTodoCard()` 读 `t.time` / `t.title` / `t.text`，取前 6 条 | `panel/app/web/kiosk.js:838-850` |
+| 空态语义 | `dataState()`：`null` → `empty`（屏上「暂无数据」）；`data.stale` → `stale` | `panel/app/web/kiosk.js:314-318` |
 
 **已核实无需你们改的部分**（免得重复劳动）：
 
@@ -239,6 +241,21 @@ Environment=HIS_VIEW_TOKEN=<我们给你的令牌>
 }
 ```
 
+**配套要改的两处（漏了会显示原始 key / 文档与代码不一致）**：
+
+| 位置 | 现状 | 改成 |
+|---|---|---|
+| `panel/app/web/app.js:689`　`const labels = { airmonitor: "...", dailystack: "DailyStack（待办）" }` | 前端设置页按 key 取显示名 | 删 `dailystack` 键，**补 `his_view: "HIS 视图（待办）"`** —— 不补的话设置页会直接显示 `his_view` 这个原始 key |
+| `panel/README.md:26-28 / :34` | 文档里还写着 `HB_DAILYSTACK_*` 三行与 "DailyStack 待办" | 同步改成 HIS 视图读令牌与新端点 |
+
+> 这两处的完整撤除清单在 **12 号整改单** §2.1。若两单合并成一次改造，一并改掉即可。
+
+### S-6 过渡期保持 `/dashboard` 的 `todo` 字段形状恒定（必须）
+
+撤掉 DS 客户端、还没接上 HIS 客户端的那段窗口里，请**保留 `"todo": None` 这个键**，不要把 `todo` 从 `/dashboard` 返回体里整个删掉。
+
+理由：`kiosk.js:314` 的 `dataState()` 是 `if (data == null) return "empty";` —— `undefined` 也满足 `== null`，屏端仍显示「待办 暂无数据」，不会崩。但字段形状会变（键消失），与规范 §8.4「`/dashboard` 保持 schema 恒定」冲突，也容易让下游误判。
+
 ## 四、验收
 
 ```bash
@@ -271,8 +288,8 @@ curl -s -H "Authorization: Bearer $T" $V/api/view \
   | python3 -c "import json,sys;d=json.load(sys.stdin);print('日程',len(d['schedule']),'待买',len(d['shopping']),'游标',d['cursors'])"
 
 # 6) 端点改造后，HB 侧自查（你们自己跑）
-cd HomeBrief && grep -R "HB_DAILYSTACK_TOKEN\|ds.669915.xyz" panel/app/ && echo "还有残留" || echo "无残留 ✅"
-# 期望：无残留（这一条是 12 号整改单的验收项，本单先不要求）
+cd HomeBrief && grep -R -n -E "HB_DAILYSTACK_TOKEN|ds\.669915\.xyz" panel/app/ && echo "还有残留" || echo "无残留 ✅"
+# 期望：无残留（撤除动作的完整清单在 12 号整改单 §2.1/§四，本单只要求「接上 HIS 后不再直连 DS」）
 
 # 7) 屏端真的显示出来了
 curl -s http://192.168.5.100:10060/dashboard \
@@ -286,7 +303,7 @@ curl -s http://192.168.5.100:10060/dashboard \
 
 | # | 要求 | 本服务现状 |
 |---|---|---|
-| G-1 | `/health` 带 version | 你们已有 `version`（`config_rev` 旁）；本单不涉及 |
+| G-1 | `/health` 带 version | ⚠️ **你们现在没有** —— 实测顶层键只有 `ok / config_rev / mqtt_connected / ota_plan_rev / upstreams / ts`，**无 `version`**。本单不要求补，但改 `upstreams` 段时顺手加上是好事（我们这边 `schedule-view` 的 `/health` 是带 `version` 的） |
 | G-2 | 时间带时区 / epoch | ✅ 我们给的 `serverTime` / `updated_at` 均带 `+08:00` 或 `+00:00` 偏移 |
 | G-3 | 错误体统一 | ✅ 我们返回 `{"error":{"code","message"}}`，code 为大写蛇形（`UNAUTHORIZED` / `BAD_SCOPE` / `BAD_LIMIT` / `NOT_FOUND` / `TOKEN_NOT_CONFIGURED`） |
 | G-4 | 端口登记 | ✅ `10069` 已登记台账（`10069|tcp|his-schedule-view|0.0.0.0|home-b`） |
@@ -309,7 +326,7 @@ curl -s http://192.168.5.100:10060/dashboard \
 **附：我们这边为这次对接做的准备（已完成，不依赖你们）**
 
 - DS 订阅器已上线并稳定运行（96 条事件，游标 204/205，事件幂等、重启续拉实测通过）；
-- HIS 只读视图服务已上线（`his-schedule-view.service`，active + enabled），26 个离线用例全绿（含折叠口径、scope 过滤、鉴权三态、错误码）；
+- HIS 只读视图服务已上线（`his-schedule-view.service`，active + enabled），**28 个离线用例**全绿（含折叠口径、scope 过滤、鉴权三态、错误码）；
 - 视图端点**不持 DS 凭据**，DS 令牌只在订阅器里；HB 拿到的是一枚独立的只读令牌；
 - 端口已登记台账，HA 双机漂移时 `home-b` 上的本服务随 231 走，VIP 转发问题我们来处理。
 
