@@ -1,10 +1,16 @@
 {
   "base_url": "http://192.168.5.100:10052",
   "token_env": "HIS_DAILYSTACK_TOKEN",
+  "mode": "sse",
   "timeout_s": 3.0,
   "poll_interval_s": 30,
   "max_events_per_poll": 200,
   "max_batches_per_poll": 10,
+  "reconnect_min_s": 1.0,
+  "reconnect_max_s": 30.0,
+  "batch_delay_s": 1.0,
+  "fallback_poll_s": 60.0,
+  "connect_timeout_s": 90.0,
   "databases": {
     "schedule": "kfcOwpte1qIqLkJaUI4Tnf",
     "shopping": "qc474m7rUNsB79z4mtmK3l"

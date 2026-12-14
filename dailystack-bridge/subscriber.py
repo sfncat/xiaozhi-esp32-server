@@ -13,12 +13,24 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+import sse
+
 CST = timezone(timedelta(hours=8))
+
+#: SSE 模式的默认参数（config.json 可逐项覆盖）
+SSE_DEFAULTS = {
+    "reconnect_min_s": 1.0,      # 正常断开（bye）后的重连间隔
+    "reconnect_max_s": 30.0,     # 异常断开时的退避上限
+    "batch_delay_s": 1.0,        # 收到推送后批量落盘的等待窗口
+    "fallback_poll_s": 60.0,     # 兜底轮询周期（SSE 总线是进程内的，HA 切备推不过来）
+    "connect_timeout_s": 90.0,   # 单条 SSE 连接的读超时（DS 30s 一次 : ping 保活）
+}
 
 
 def now_iso():
@@ -86,31 +98,38 @@ def _append_line(path, obj):
 
 
 class CursorStore:
-    """每个 databaseId 一个 seq 位点；只在事件成功落盘后才推进。"""
+    """每个 databaseId 一个 seq 位点；只在事件成功落盘后才推进。
+
+    SSE 模式下有多个线程（每库一条 SSE 连接 + 落盘主线程）会碰它，故加锁。
+    """
 
     def __init__(self, path):
         self.path = path
         self.data = {}
+        self._lock = threading.Lock()
 
     def load(self):
-        if not os.path.exists(self.path):
-            self.data = {}
+        with self._lock:
+            if not os.path.exists(self.path):
+                self.data = {}
+                return self.data
+            with open(self.path, encoding="utf-8") as f:
+                obj = json.load(f)
+            if not isinstance(obj, dict):
+                raise ValueError("游标文件不是 JSON 对象: %s" % self.path)
+            self.data = {str(k): int(v) for k, v in obj.items()}
             return self.data
-        with open(self.path, encoding="utf-8") as f:
-            obj = json.load(f)
-        if not isinstance(obj, dict):
-            raise ValueError("游标文件不是 JSON 对象: %s" % self.path)
-        self.data = {str(k): int(v) for k, v in obj.items()}
-        return self.data
 
     def get(self, db_id):
-        return int(self.data.get(str(db_id), 0))
+        with self._lock:
+            return int(self.data.get(str(db_id), 0))
 
     def commit(self, updates):
-        merged = dict(self.data)
-        merged.update({str(k): int(v) for k, v in updates.items()})
-        _atomic_json(self.path, merged)
-        self.data = merged
+        with self._lock:
+            merged = dict(self.data)
+            merged.update({str(k): int(v) for k, v in updates.items()})
+            _atomic_json(self.path, merged)
+            self.data = merged
 
 
 def audit(path, action, detail, ok=True):
@@ -219,14 +238,20 @@ def normalize_change(change, kind, received_at=None):
 
 
 # ------------------------------------------------------------------- poll ----
-def poll_once(cfg, paths, client, store, dry=False):
-    """每类各拉到游标末端；先写事件，再提交游标；失败写审计且不推进。"""
+def poll_once(cfg, paths, client, store, dry=False, kinds=None):
+    """每类各拉到游标末端；先写事件，再提交游标；失败写审计且不推进。
+
+    ``kinds`` 限定本次要拉的库（None = 全部）。SSE 模式下按库分别触发，
+    避免一个库的变更把另一个库也拉一遍。
+    """
     limit = int(cfg.get("max_events_per_poll", 200))
     max_batches = int(cfg.get("max_batches_per_poll", 10))
     events = []
     cursors = {}
     try:
         for kind, db_id in cfg["databases"].items():
+            if kinds is not None and kind not in kinds:
+                continue
             start = store.get(db_id)
             since = start
             collected = []
@@ -271,6 +296,146 @@ def _append_lines(path, events):
         os.fsync(f.fileno())
 
 
+# -------------------------------------------------------------------- sse ----
+class SseCoordinator:
+    """SSE 主通道 + pull 兜底。
+
+    - **每库一条 SSE 连接，各自位点**（需求单 09 §八 的「HIS 实现按后者」：
+      不采用指南示例的多库共用一条连接，省掉 max/min 位点推理，也避免一库
+      gap 拖垮另一库）。
+    - **SSE 帧只当闹钟**：收到 ``change`` 帧只把该库标记 dirty，落盘仍走 pull。
+      原因见 ``sse.py`` 头注：DS 的 ``log_change`` 异常路径会发无 data 的骨架帧，
+      直接落盘会写出 payload 全空的 upsert。
+    - **重连前先追平**：DS 指南要求启动与重连时先用 pull 追平；gap 同理。
+    - **周期性兜底 pull**：SSE 总线是 DS **进程内**的，HA 切备时别的进程写的
+      变更不会实时推过来，所以再留一条低频 pull 兜底。
+    """
+
+    def __init__(self, cfg, paths, client, store, token, stream_factory=None):
+        self.cfg = cfg
+        self.paths = paths
+        self.client = client
+        self.store = store
+        self.token = token
+        self.opts = dict(SSE_DEFAULTS)
+        for key in SSE_DEFAULTS:
+            if cfg.get(key) is not None:
+                self.opts[key] = cfg[key]
+        self._dirty = set()
+        self._dirty_lock = threading.Lock()
+        self._poll_lock = threading.Lock()
+        self._revoked = set()
+        self._stop = threading.Event()
+        self._threads = []
+        # 注入点：离线用例用假流替代真实 SSE 连接（签名与 sse.SseStream 一致）
+        self._stream_factory = stream_factory or (
+            lambda base_url, token, database_id, since, timeout:
+            sse.SseStream(base_url, token, database_id, since, timeout=timeout))
+
+    # ---- 内部 ----
+    def poll(self, kinds=None):
+        """落盘入口：串行化，避免两个线程同时写 events.jsonl / cursor.json。"""
+        with self._poll_lock:
+            return poll_once(self.cfg, self.paths, self.client, self.store, kinds=kinds)
+
+    def mark_dirty(self, kind):
+        with self._dirty_lock:
+            self._dirty.add(kind)
+
+    def take_dirty(self):
+        with self._dirty_lock:
+            kinds = set(self._dirty)
+            self._dirty.clear()
+            return kinds
+
+    def stop(self):
+        self._stop.set()
+
+    # ---- SSE 线程（每库一条）----
+    def _worker(self, kind, db_id):
+        opts = self.opts
+        min_s = float(opts["reconnect_min_s"])
+        max_s = float(opts["reconnect_max_s"])
+        backoff = min_s
+        while not self._stop.is_set():
+            if kind in self._revoked:
+                return
+            failed = False
+            since = self.store.get(db_id)
+            try:
+                stream = self._stream_factory(
+                    self.cfg["base_url"], self.token, db_id, since,
+                    float(opts["connect_timeout_s"]))
+                audit(self.paths["audit_log"], "sse_connect",
+                      {"kind": kind, "database_id": db_id, "since": since})
+                for frame in stream.frames():
+                    if self._stop.is_set():
+                        break
+                    if frame.name == sse.FRAME_CHANGE:
+                        self.mark_dirty(kind)
+                    elif frame.name == sse.FRAME_GAP:
+                        payload = sse.frame_payload(frame) or {}
+                        audit(self.paths["audit_log"], "sse_gap",
+                              {"kind": kind, "since": payload.get("since"),
+                               "pending": payload.get("pending"),
+                               "truncated": payload.get("truncated"),
+                               "reason": payload.get("reason")})
+                        self.mark_dirty(kind)
+                        break
+                    elif frame.name == sse.FRAME_BYE:
+                        audit(self.paths["audit_log"], "sse_bye", {"kind": kind})
+                        break
+                    elif frame.name == sse.FRAME_REVOKED:
+                        audit(self.paths["audit_log"], "sse_revoked",
+                              {"kind": kind, "reason": "device token revoked"}, ok=False)
+                        self._revoked.add(kind)
+                        return
+            except Exception as exc:  # noqa: BLE001 网络异常 → 退避重连
+                failed = True
+                audit(self.paths["audit_log"], "sse_error",
+                      {"kind": kind, "error": "%s: %s" % (type(exc).__name__, exc)},
+                      ok=False)
+            # 重连前追平（gap / 断连 / bye 一律先 pull 补平再连）
+            try:
+                self.poll(kinds={kind})
+            except Exception as exc:  # noqa: BLE001 poll_once 内部已写审计
+                audit(self.paths["audit_log"], "sse_catchup_failed",
+                      {"kind": kind, "error": "%s: %s" % (type(exc).__name__, exc)},
+                      ok=False)
+            if failed:
+                wait = backoff
+                backoff = min(backoff * 2, max_s)
+            else:
+                wait = min_s
+                backoff = min_s
+            if self._stop.wait(wait):
+                return
+
+    # ---- 主线程 ----
+    def run(self):
+        for kind, db_id in self.cfg["databases"].items():
+            thread = threading.Thread(target=self._worker, args=(kind, db_id),
+                                      name="sse-%s" % kind, daemon=True)
+            thread.start()
+            self._threads.append(thread)
+        last_fallback = time.time()
+        while not self._stop.is_set():
+            self._stop.wait(float(self.opts["batch_delay_s"]))
+            kinds = self.take_dirty()
+            if kinds:
+                try:
+                    self.poll(kinds=kinds)
+                except Exception:  # noqa: BLE001 poll_once 内部已写审计
+                    pass
+            now = time.time()
+            if now - last_fallback >= float(self.opts["fallback_poll_s"]):
+                last_fallback = now
+                try:
+                    self.poll()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
 def cmd_status(cfg, paths):
     store = CursorStore(paths["state_file"])
     store.load()
@@ -282,6 +447,7 @@ def cmd_status(cfg, paths):
         "state_file": paths["state_file"],
         "event_log": paths["event_log"],
         "event_count": n,
+        "mode": cfg.get("mode", "sse"),
         "cursors": {name: {"database_id": db, "seq": store.get(db)}
                     for name, db in cfg["databases"].items()},
     }
@@ -295,6 +461,8 @@ def main(argv=None):
     mode.add_argument("--daemon", action="store_true", help="常驻，按 poll_interval_s 循环")
     mode.add_argument("--status", action="store_true", help="只读：打印游标与事件数")
     ap.add_argument("--dry-run", action="store_true", help="只拉并打印事件，不写状态/事件/审计")
+    ap.add_argument("--mode", choices=("sse", "poll"),
+                    help="daemon 模式：sse=订阅主通道+pull 兜底（默认）；poll=纯轮询")
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -310,6 +478,14 @@ def main(argv=None):
     client = DsClient(cfg["base_url"], token, timeout=cfg.get("timeout_s", 3.0))
 
     if args.daemon:
+        run_mode = args.mode or cfg.get("mode", "sse")
+        if run_mode == "sse":
+            coordinator = SseCoordinator(cfg, paths, client, store, token)
+            try:
+                coordinator.run()
+            except KeyboardInterrupt:
+                coordinator.stop()
+            return 0
         interval = float(cfg.get("poll_interval_s", 30))
         while True:
             try:

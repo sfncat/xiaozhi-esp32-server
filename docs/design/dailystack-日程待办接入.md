@@ -182,11 +182,50 @@ schedule 62 upsert + 33 delete、shopping 1 upsert；游标 schedule `→204`、
 | 审计 | `run/audit.log` 记录时间 / 来源 / 游标 / 事件数；失败也记；`--dry-run` `--status` 不写 |
 
 **未实测**：DS 端写入一条日程后本订阅器的**增量落盘**路径（避免污染真实日程库，用户可自行验）。
-**未做**：SSE 主通道（需求单 09 §八 的 V-4/V-6）—— 当前 30s 轮询已满足分钟级需求，
-按 §8.1「将来要秒级再做 ping + 回拉」的约定，本轮不接。
 
 ```bash
 # 用户侧自验增量（在 DS 网页加一条日程后，30s 内应看到新事件）
 wc -l /home/kali/t2/testspace/his-dailystack/run/events.jsonl
 tail -3 /home/kali/t2/testspace/his-dailystack/run/events.jsonl
 ```
+
+### 8.4 SSE 主通道（2026-12-14 23:03 切换）
+
+**为什么补**：§8.1 当初拍「秒级留给将来」是因为当时 DS 1.9.0 的 SSE 还没修（D-11~D-14 四个真 bug）。
+DS 1.9.2 把这些全修了之后，需求单 09 §八 的结论已经是「**可以开始接 SSE 主通道**」——
+而 SSE 是 **DS 原生就有的订阅通道，HIS 当客户端连即可，DS 一行代码都不用改**，
+当初把它和「要 DS 改代码的 webhook」归到一类是个判断失误。现已改正。
+
+**结构**：**SSE 主通道 + pull 兜底**，不是「二选一」。
+
+| 环节 | 做法 |
+|---|---|
+| 连接 | 每库一条 `GET /api/sync/events?databaseId=<id>&since=<seq>`（各自位点，**不共用 `since`**） |
+| 帧的用法 | **只当闹钟**：`change` 帧把该库标 dirty，落盘仍由 pull 完成 |
+| 为什么不当真相源 | DS 的 `log_change` 在读不到记录内容时会退化成**无 `data` 的骨架帧**（`server.py:988-990`），直接落盘会写出 payload 全空的 upsert |
+| 兜底一 | 启动 / 重连前先 pull 追平 |
+| 兜底二 | 收到 `gap` 帧（积压 > 256 / 队列溢出）→ 立刻 pull 补洞再重连 |
+| 兜底三 | 周期性 pull（`fallback_poll_s=60`）—— DS 的 SSE 总线是**进程内**的，HA 切备时别的进程写的变更不会实时推过来 |
+| 控制帧 | `bye`（10 分钟轮换）→ 带位点重连；`revoked`（令牌吊销）→ **停止重连**，交人工 |
+| 落盘批处理 | `batch_delay_s=1`，收到推送后攒一下再拉，避免一串变更打一串请求 |
+
+**实测**（2026-12-14）：
+
+| 验证项 | 结果 |
+|---|---|
+| SSE 端点 | `GET /api/sync/events` 200；帧形如 `id:` / `event: change` / `data:`，与 `pull.changes[]` 同形 |
+| upsert 帧 | **带完整 `data`**（`日期`/`内容`/`类型`/`状态`/`种类` 都在） |
+| delete 帧 | 带 `deleted:true`，无 `data` |
+| 负面 | scope 外库 → 403；不带凭证 → 401 |
+| **端到端推送** | 对 DS **隔离实例**写入一条变更 → **0.13s 落盘**；兜底轮询设成 1 小时，落盘只可能来自推送 |
+| 生产连接 | 两条 SSE 连接建立后持续稳定，无重连；60s 兜底 poll 正常 |
+| 幂等 | 事件数恒 96、游标恒 204/205 |
+
+**代码**：`dailystack-bridge/sse.py`（帧解析 + 连接器）+ `subscriber.py` 的 `SseCoordinator`（线程编排）。
+离线用例三层共 21 例（`test_subscriber.py` 8 + `test_sse.py` 12 + `test_e2e_sse.py` 1）。
+
+**踩到的坑**：`urlopen` 返回的行是 **bytes**，按 str 解析会报
+`TypeError: a bytes-like object is required, not 'str'`（离线用例没暴露，因为假流喂的是 str；
+端到端用例和生产实连各撞了一次）。现已统一解码，并补了 bytes 用例。
+
+**仍未做**：SSE 帧直接落盘（不做，理由见上）、多库共用一条连接（不做，见 §8.4「各自位点」）。

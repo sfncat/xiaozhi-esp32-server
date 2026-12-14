@@ -46,15 +46,40 @@ python3 subscriber.py --config /path/to/config.json --status
 `systemd/his-dailystack-subscriber.service` 是 unit 样例：`EnvironmentFile=/etc/his-dailystack.env`。
 `--status` 是只读，不写审计。
 
-### 2.1 上线实况（2026-12-14 22:35 已部署）
+### 2.0 两种模式（`config.json` 的 `mode`）
+
+| mode | 行为 | 用途 |
+|---|---|---|
+| `sse`（默认） | **SSE 订阅为主通道** + pull 兜底 | 常态运行，变更秒级到达 |
+| `poll` | 纯轮询，每 `poll_interval_s` 拉一轮 | SSE 不可用时的降级；`--mode poll` 可临时切 |
+
+`sse` 模式的结构：
+
+- **每库一条 SSE 长连接**（各自位点，**不共用 `since`** —— 免掉多库共用连接的 max/min 位点推理，
+  也避免一库 gap 拖垮另一库）。端点：`GET /api/sync/events?databaseId=<id>&since=<seq>`，Bearer 认证。
+- **SSE 帧只当闹钟**：`change` 帧只把该库标记 dirty，落盘仍由 pull 完成。
+  原因：DS 的 `log_change` 在读不到记录内容时会退化成**无 data 的骨架帧**（DS `server.py:988-990`
+  的 `except: pass`），直接拿帧落盘会写出 payload 全空的 upsert —— 需求单 09 §一 S2 记录过这个坑。
+  **「pull 是唯一真相源」这条口径在 SSE 模式下继续成立。**
+- **pull 兜底有三条**：启动 / 重连前追平、`gap` 帧后补洞、周期性 `fallback_poll_s`（默认 60s）。
+  周期兜底不能省：DS 的 SSE 总线是**进程内**的，HA 切备时别的进程写的变更不会实时推过来。
+- **控制帧**：`gap` → 追平后重连；`bye`（DS 侧 10 分钟正常轮换）→ 带当前位点重连；
+  `revoked`（令牌被吊销）→ **停止重连**，交人工处理。
+- 异常断连按 `reconnect_min_s` → `reconnect_max_s` 退避重连。
+- 落盘批处理窗口 `batch_delay_s`（默认 1s）：收到推送后攒一下再拉，避免一串变更打一串请求。
+
+参数都在 `config.json`（部署目录，不入库），默认值见 `subscriber.py` 的 `SSE_DEFAULTS`。
+
+### 2.1 上线实况（2026-12-14 22:35 部署，23:03 切 SSE 主通道）
 
 | 项 | 实值 |
 |---|---|
 | 部署机 | 231（`kali-G751JL`），HIS 本体同机 |
 | 部署目录 | `/home/kali/t2/testspace/his-dailystack/`（`config.json` + `run/`，不入库） |
-| 代码来源 | 仓库 `workspace/homeinfoserver/dailystack-bridge/subscriber.py`（unit 直接跑仓库代码） |
+| 代码来源 | 仓库 `workspace/homeinfoserver/dailystack-bridge/{subscriber,sse}.py`（unit 直接跑仓库代码） |
 | systemd unit | `his-dailystack-subscriber.service`（`/etc/systemd/system/`），`active` + `enabled` |
 | 凭据 | `/etc/his-dailystack.env`，`600 root:root`，只含 `HIS_DAILYSTACK_TOKEN` |
+| 模式 | `mode=sse`（SSE 主通道 + pull 兜底，兜底周期 60s） |
 | 落盘 | `run/events.jsonl`（96 条历史事件）、`run/cursor.json`（schedule 204 / shopping 205）、`run/audit.log` |
 | 上游 | DS VIP `http://192.168.5.100:10052`（1.9.2） |
 
@@ -85,6 +110,9 @@ ssh linux222 'ssh linux231 "journalctl -u his-dailystack-subscriber.service -n 2
 - `run/cursor.json`：`{"<databaseId>": <seq>}`，事件落盘成功后才原子提交（`tmp` + `replace` + `fsync`）。
 - `run/events.jsonl`：每行一个事件，字段见下；追加写 + `fsync`，不会覆盖。
 - `run/audit.log`：时间 / 来源 / 动作与参数 / 结果；失败也记。**禁止指向 `/tmp`**。
+  SSE 模式额外记这些动作：`sse_connect`（连接建立，带 since）、`sse_gap`（服务端说积压超限 / 队列溢出）、
+  `sse_bye`（服务端 10 分钟轮换）、`sse_revoked`（令牌被吊销，`result=fail`）、
+  `sse_error`（连接异常，`result=fail`）、`sse_catchup_failed`（重连前追平失败）。
 
 事件形状：
 
@@ -108,6 +136,13 @@ ssh linux222 'ssh linux231 "journalctl -u his-dailystack-subscriber.service -n 2
 - **配置分离**：地址/库 ID/路径在 `config.json`（部署目录，不入库）；`*.json` 默认被忽略，样例靠 `.gitignore` 白名单入库。
 - **凭据受管**：只在 `HIS_DAILYSTACK_TOKEN` 环境变量；不进配置、不进事件、不进审计、不入库。
 - **先落盘再推游标**：任何异常都不提交位点；重跑同一轮只会跳过已处理的 `seq`，重复推同 id 不产生新事件。
-- **写审计**：`poll` 成功/失败都记到持久路径；`--dry-run` / `--status` 不写。
+- **SSE 帧不当真相源**：帧只用来标记「这个库脏了」，落盘内容一律来自 pull。
+  骨架帧（无 `data`）直接落盘会写出空 payload —— 这是 DS 异常路径的真实行为，别改。
+- **每库一条 SSE 连接 + 各自位点**：不共用 `since`（DS 指南示例用 `max`，那是多库共用一条连接的前提；
+  我们一库一条，各用各的位点，不存在这个推理）。
+- **pull 兜底不能省**：SSE 总线是 DS 进程内的，HA 切备推不过来；`fallback_poll_s` 默认 60s。
+- **写审计**：`poll` 成功/失败都记到持久路径；`--dry-run` / `--status` 不写。SSE 生命周期事件也记。
 - **新增归一化逻辑必须配离线用例**：`tests/` 用假 client，不联网、不碰真实 token。
   跑法：`cd main/xiaozhi-server && .venv/bin/python -m pytest ../../dailystack-bridge/tests -q`。
+  离线用例分三层：`test_subscriber.py`（归一化与位点）、`test_sse.py`（帧解析与 worker 状态机）、
+  `test_e2e_sse.py`（起 DS **隔离实例**跑真实推送；找不到 DailyStack 源码时自动 skip）。
