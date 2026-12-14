@@ -9,7 +9,8 @@
 
 ## 开发纪律
 
-- **参数只改 `conf/*.env`，不改 unit**。端口 / ctx / ngl / 线程全是 systemd `EnvironmentFile=` 注入的，unit 里不写死任何数字；改完 `systemctl daemon-reload && systemctl restart <unit>`。
+- **参数只改 `conf/*.env`，不改 unit**。端口 / ctx / ngl / 线程 / KV 类型全是 systemd `EnvironmentFile=` 注入的，unit 里不写死任何数字；改完 `systemctl daemon-reload && systemctl restart <unit>`。
+- **17b 的 `HIF_LLM17B_CACHE_TYPE` 必须为 `q8_0`**（2026-12-14 用户拍板，222/231 双边）。默认 f16 @6K 占 1894–1900 MiB，q8_0 逐进程实测 **1582 MiB**（省 ~313）。222 把余量让给 OCR 峰值，231 那张 2G 卡离了它只剩 100 出头的余量。0.6B 是 CPU-only、KV 在 RAM，**不需要**这项。
 - **`LLAMA_ARG_REASONING=off` 不许删**。Qwen3 默认开 thinking，正文塞进 `reasoning_content`、`content` 返回**空串**，下游 xiaozhi 的 OpenAI provider 直接哑掉。关在服务端，不靠请求方传参。
 - **0.6B 的 `HIF_LLM06B_NGL` 必须为 0**。上卡只快一倍，但要 +1156 MiB，`2470 + 1156 = 3626 > 3072` 必 OOM。它做后台记忆总结，33.5 t/s 生成 200 token ≈ 6 s，用户无感。
 - **`CPUQuota=400%` 别降回 300%**：300% 会把它节流到 **25.6 t/s**，400% 实测 **34.2 t/s**（222 是 2C/4T，400% = 4 线程满载）。
@@ -26,10 +27,10 @@
 
 | 号 | unit | 模型 | 落位 | 常态占用 | 干什么 |
 |---|---|---|---|---|---|
-| **20001** | `hif-llm-17b` | Qwen3-1.7B Q4_K_M | GPU `-ngl 99 -c 6144` | **1900 MiB VRAM** | 语音对话主链路 |
+| **20001** | `hif-llm-17b` | Qwen3-1.7B Q4_K_M | GPU `-ngl 99 -c 6144`，KV `q8_0` | **1582 MiB VRAM**（逐进程实测） | 语音对话主链路 |
 | **20002** | `hif-llm-06b` | Qwen3-0.6B Q4_K_M | CPU `-ngl 0 -t 4` | 79 MiB VRAM（仅 CUDA ctx）+ 1.3 G RAM | 记忆总结 / 意图识别（后台） |
 
-两者**常驻**是 D1 拍板的形态：`llama-server` 没有 `keep_alive`，加载即占显存。空出来的 602 MiB 也没人用，而省下这 1900 只能换来 2.4 s 冷启动，不划算。
+两者**常驻**是 D1 拍板的形态：`llama-server` 没有 `keep_alive`，加载即占显存。空出来的 1490 MiB 也没人用，而省下这 1582 只能换来 2.4 s 冷启动，不划算。（2026-12-13 基线是 f16 占 1900 / 余 602；12-14 起 17b 改 q8_0 后逐进程实测 1582 / 余 1490，省出的 313 MiB 归 OCR 峰值；222 总显存 2537 → 2224。）
 
 ## 二、装（从零到能跑）
 
@@ -85,8 +86,9 @@ https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-b131
 | 参数 | 值 | 理由 |
 |---|---|---|
 | `HIF_LLM17B_PORT` | 20001 | 服务身份，主备同号（规划 §2.1） |
-| `HIF_LLM17B_CTX` | 6144 | 训练是 40960，刻意只给 6K：显存 3072 里 1900 已被权重+KV 吃掉，再大就把 OCR 的惰性加载挤爆 |
+| `HIF_LLM17B_CTX` | 6144 | 训练是 40960，刻意只给 6K：显存 3072 里 1582 已被权重+q8_0 KV 吃掉，再大就挤 OCR 的惰性加载 |
 | `HIF_LLM17B_NGL` | 99 | 全部上卡；降到 0 退化成 CPU（37.6 → 个位数 t/s） |
+| `HIF_LLM17B_CACHE_TYPE` | **q8_0** | 2026-12-14 起双边启用。`-ctk/-ctv` 走 unit 的变量引用；f16→q8_0 省约 313 MiB（1894–1900 → 1582 逐进程实测），231 的 2G 卡尤其依赖这项 |
 | `HIF_LLM06B_NGL` | 0 | 见纪律第 3 条，上卡必 OOM |
 | `HIF_LLM06B_THREADS` | 4 | 2C/4T 满载 |
 | `CPUQuota` | 400% | 300% → 25.6 t/s，400% → 34.2 t/s |
@@ -151,7 +153,7 @@ sudo systemctl daemon-reload && sudo systemctl restart hif-llm-17b
 | 传输 | 222 → 231 直连 rsync（`-a`，排除 `*.log` 与 `__pycache__`），**17m16s @ 11.7 MB/s** |
 | 为什么这么慢 | **222 的 `enp3s0` 协商在 100 Mb/s**（`ethtool` 实测，不是千兆），12G 就被链路本身锁在 ~15 分钟。再迁大件先查这个，别怀疑磁盘 |
 | 校验 | 12 个关键件 sha256 **逐一对上 222**：`llama-server`、两个 `.gguf`、四份 conf、`run_server.sh`、`server.py`、`fsembed_server.py`、`fsembed.env`、CLIP 双塔 onnx |
-| unit | 4 个 sha256 与 222 **完全相同**（`hif-llm-17b` = `ee851c72…`，与 2026-12-13 部署同值）；`systemd-analyze verify` 零告警；unit 引用的 9 条路径全部存在 |
+| unit | 4 个 sha256 与 222 **完全相同**；`hif-llm-17b` 在 12-14 改 q8_0 后为 `02bc2167…`（旧值 `ee851c72…`，备份留两台的 `.bak-20261214-093420/093357`），另三个不变；`systemd-analyze verify` 零告警；unit 引用的 9 条路径全部存在 |
 | venv | 两套 venv 直接 rsync **可用**（两机同为 Ubuntu 24.04.5 / Python 3.12.3 / venv 路径一致，`pyvenv.cfg` 的 `home=/usr/bin` 无需改） |
 
 venv 可用性实测（不是只看文件在）：
@@ -166,23 +168,24 @@ fsembed/.venv/bin/python -c "import onnxruntime, faiss, tokenizers, PIL"  # → 
 
 ### 8.2 231 的显存账：跟 222 不一样，别照抄参数就起
 
+**当前状态（2026-12-14 09:35 后，q8_0 双边生效 + 231 旧服务已停）**：
+
 | | 222 | 231 |
 |---|---|---|
 | GPU | GTX 960 **3072 MiB**（sm_52） | GTX 965M **2048 MiB**（sm_52，同架构，二进制通用） |
-| 对照时已占 | **2537 MiB**（四服务常态全跑，`nvidia-smi` 实测） | **1250 MiB**：ollama 两个 llama-server 957+238、Xorg 33、gnome-shell 5 |
-| 剩余 | 3072 − 2537 = 535（四服务都在跑时） | 2048 − 1250 = **798**（新树一条都没起） |
+| 已占 | **2224 MiB**：17b 1582（q8_0 逐进程实测）+ OCR 558 + 06b 79（f16 基线时是 2537） | **52 MiB**：只剩 Xorg 33 + gnome-shell 5；ollama 1195 与旧 fsembed 已于 09:31 停掉 |
+| 剩余 | 3072 − 2224 = **848** | 2048 − 52 = **1996** |
 
-**结论（部署完实测，231 的 `nvidia-smi` 与部署前一字不差，仍是 1250 MiB）**：
-
-| unit | 需要 | 231 余 798 MiB 下能否起 |
+| unit | 需要 | 231 余 1996 MiB 下能否起 |
 |---|---|---|
-| `hif-llm-17b`（20001） | **1894 MiB** VRAM | ❌ **必 OOM**。要先 `sudo systemctl stop ollama`（释放 1195）才够：2048−38−1894 = 116 余量，仍然很紧，KV 涨一点就炸 |
-| `hif-ocr`（20003） | 177 空转 / 210 跑图 / 峰值 570 | ⚠ 单独起可以（798 > 570）；**与 17b 不能共存**——17b 一起，两者相加 2464 MiB 超出 2048 |
+| `hif-llm-17b`（20001） | **1582 MiB**（q8_0 逐进程实测） | ✅ 现在可以起，余 **414**；若还是 f16（1900）则只剩 100 出头，KV 一涨就炸——这就是双边改 q8_0 的直接理由 |
+| `hif-ocr`（20003） | 177 空转 / 210 跑图 / 峰值 570 | ⚠ 单独起可以；**与 17b 不能共存**——1582 + 570 = 2152 > 2048 |
 | `hif-llm-06b`（20002） | 79 MiB（仅 CUDA ctx）+ 1.3G RAM | ✅ 可起（CPU 档，i7-4720HQ 4C8T 比 222 的 2C4T 更快） |
 | `hif-fsembed`（20004） | **0 VRAM** + 1.5G RAM（CPU 推理） | ✅ 可起 |
 
-一句话：**231 上「17b + OCR」这套 222 的常态组合在这张 2G 卡上摆不下**，只能择一，且 17b 还得先把 ollama 让开。
-CPU 侧倒是宽裕（31G RAM / 8 线程）。
+一句话：**q8_0 之前 231 连 17b 都装不下；现在 ollama 让位 + KV 减到 1582，17b 终于可起（余 414），但「17b + OCR」这套 222 的常态组合在 2G 卡上仍然摆不下**，只能择一。CPU 侧倒是宽裕（31G RAM / 8 线程）。
+
+> **重启会回退到旧账**：`fsembed-server` 与 `ollama` 只是 `stop`，`enabled` 没改（本轮刻意最小动作）。231 重启后两服务自动恢复，显存回到 1250、余量掉回 798，那时 17b + q8_0 只剩 214 MiB。要永久让位需 `sudo systemctl disable --now fsembed-server ollama`。
 
 ### 8.3 起停
 
@@ -190,7 +193,7 @@ CPU 侧倒是宽裕（31G RAM / 8 线程）。
 # 单起一条（不 enable 就不会开机自启）
 sudo systemctl start hif-llm-06b          # CPU 档，随便起
 sudo systemctl start hif-fsembed          # CPU 档，随便起
-sudo systemctl stop ollama && sudo systemctl start hif-llm-17b   # 17b 必须先让 ollama 让出显存
+sudo systemctl start hif-llm-17b        # ollama 已于 09:31 停掉；q8_0 后 1582 MiB，余 414；重启后需重新 stop ollama
 curl -s localhost:20002/health            # llama-server 只证明进程活着，真出字要发一条 chat completion（见 §2 验收口径）
 
 # 真要开机常驻才 enable（当前刻意不 enable）
@@ -200,13 +203,15 @@ sudo systemctl enable hif-llm-17b
 sudo systemctl disable --now hif-llm-17b hif-llm-06b hif-ocr hif-fsembed
 ```
 
-### 8.4 与 231 既有服务的关系（都不动）
+### 8.4 与 231 既有服务的关系
 
 | 既有 | 端口 | 与新树的关系 |
 |---|---|---|
-| `fsembed-server.service`（FrameStory，`runspace/framestory/fsembed_server`） | 10055 | **两套并存**：不同目录、不同索引、不同端口。Node 池切到 20004 之后再把这条停掉，别现在动 |
-| `ollama.service` | 127.0.0.1:11434 | 开发用，保留。它一占就是 **1195 MiB 显存**，是 17b 起不来的直接原因（见 8.2） |
+| `fsembed-server.service`（FrameStory，`runspace/framestory/fsembed_server`） | 10055 | **2026-12-14 09:31 已 `stop`**（enabled 没改，重启恢复）。不同目录、不同索引；若 FrameStory 节点池仍指向 10055，以图搜图会断，要切就 `start hif-fsembed`（20004，独立 12 条测试索引） |
+| `ollama.service` | 127.0.0.1:11434 | **2026-12-14 09:31 已 `stop`**（enabled 没改，重启恢复）。此前占 1195 MiB 显存，是 17b 起不来的直接原因；`airmonitor-voice-ctl` 只是 `After=ollama` 并非依赖，停后仍 active |
 | `paddleocr.service` | 10201 | 已于 2026-12-13 停用，与新树无关 |
+
+两次 `stop` 均已记入 231 的 `$HIF_ROOT/logs/deploy-audit.log`（`mode=ops-stop`，含时间 / 经手主机 / 动作 / 端口 / 结果）。
 
 ### 8.5 没做的事（刻意的）
 

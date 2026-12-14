@@ -14,7 +14,8 @@ EnvironmentFile=/home/kali/runspace/hif_models/llm-17b/conf/server.env
 # llama.cpp 的 CUDA 运行库是随 release 分发的 cudart 包，不在系统里；不写这条会报找不到 libcudart。
 Environment="LD_LIBRARY_PATH=/home/kali/runspace/hif_models/.bin/llama-b13171:/home/kali/runspace/hif_models/.bin/cudart-llama-b13171-bin-ubuntu-cuda-12.8-x64"
 Environment="CUDA_VISIBLE_DEVICES=0"
-ExecStart=/home/kali/runspace/hif_models/.bin/llama-b13171/llama-server -m /home/kali/runspace/hif_models/llm-17b/models/qwen3-1.7b-q4_k_m.gguf --host 0.0.0.0 --port ${HIF_LLM17B_PORT} -ngl ${HIF_LLM17B_NGL} -c ${HIF_LLM17B_CTX}
+# KV cache 类型走 conf 的 HIF_LLM17B_CACHE_TYPE（q8_0，见 conf 里的显存账）：默认 f16 在 231 的 2G 卡上只剩 102 MiB 余量。
+ExecStart=/home/kali/runspace/hif_models/.bin/llama-b13171/llama-server -m /home/kali/runspace/hif_models/llm-17b/models/qwen3-1.7b-q4_k_m.gguf --host 0.0.0.0 --port ${HIF_LLM17B_PORT} -ngl ${HIF_LLM17B_NGL} -c ${HIF_LLM17B_CTX} --cache-type-k ${HIF_LLM17B_CACHE_TYPE} --cache-type-v ${HIF_LLM17B_CACHE_TYPE}
 # llama-server 常驻是 D1 拍板的形态（无 keep_alive）：崩了要自己回来，所以 always。
 Restart=always
 RestartSec=3
