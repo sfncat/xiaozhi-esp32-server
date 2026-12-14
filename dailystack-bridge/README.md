@@ -80,6 +80,7 @@ python3 subscriber.py --config /path/to/config.json --status
 | systemd unit | `his-dailystack-subscriber.service`（`/etc/systemd/system/`），`active` + `enabled` |
 | 凭据 | `/etc/his-dailystack.env`，`600 root:root`，只含 `HIS_DAILYSTACK_TOKEN` |
 | 模式 | `mode=sse`（SSE 主通道 + pull 兜底，兜底周期 60s） |
+| 生命周期实测 | 连接建立 → 推送落盘 0.13s（隔离实例）→ 60s 兜底 poll → DS 10 分钟 `bye` 轮换 → 1s 内重连且位点不变 |
 | 落盘 | `run/events.jsonl`（96 条历史事件）、`run/cursor.json`（schedule 204 / shopping 205）、`run/audit.log` |
 | 上游 | DS VIP `http://192.168.5.100:10052`（1.9.2） |
 
