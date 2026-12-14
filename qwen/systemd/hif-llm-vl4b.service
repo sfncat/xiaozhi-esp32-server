@@ -1,0 +1,35 @@
+[Unit]
+Description=HIF model layer - VLM Qwen3-VL-4B (llama-server, :20005)
+# 与 17b/06b 一样只依赖 network-online：三者无顺序依赖，
+# 17b 独占 GPU、06b 与本服务都是 CPU，靠各自的 -ngl 隔离比靠启动顺序可靠。
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/hif_models/vlm-4b
+# 端口/ctx/ngl/threads/mmproj 全在 conf 里，这里不写死任何数字。
+EnvironmentFile=/home/kali/runspace/hif_models/vlm-4b/conf/server.env
+# llama.cpp 的 CUDA 运行库是随 release 分发的 cudart 包，不在系统里；不写这条会报找不到 libcudart。
+Environment="LD_LIBRARY_PATH=/home/kali/runspace/hif_models/.bin/llama-b13171:/home/kali/runspace/hif_models/.bin/cudart-llama-b13171-bin-ubuntu-cuda-12.8-x64"
+# 【CPU-only】显式清空可见设备：llama.cpp 就不初始化 CUDA backend，
+# 显存占用归零（否则即使 -ngl 0 也会建 CUDA context 占几百 MiB）。
+Environment="CUDA_VISIBLE_DEVICES="
+# --mmproj-device none + --no-mmproj-offload：视觉投影器也留在 CPU，与 -ngl 0 保持一致。
+# --parallel 1：默认 4 会把 -c 16384 放大成 64K 总上下文，白吃 3~4 G 内存。
+ExecStart=/home/kali/runspace/hif_models/.bin/llama-b13171/llama-server -m /home/kali/runspace/hif_models/vlm-4b/models/qwen3-vl-4b-q4km.gguf --mmproj ${HIF_LLMVL4B_MMPROJ} --host 0.0.0.0 --port ${HIF_LLMVL4B_PORT} -ngl ${HIF_LLMVL4B_NGL} -t ${HIF_LLMVL4B_THREADS} -c ${HIF_LLMVL4B_CTX} --parallel ${HIF_LLMVL4B_PARALLEL} --cache-type-k ${HIF_LLMVL4B_CACHE_TYPE} --cache-type-v ${HIF_LLMVL4B_CACHE_TYPE} --image-min-tokens ${HIF_LLMVL4B_IMAGE_MIN_TOKENS} --mmproj-device none --no-mmproj-offload
+# llama-server 常驻是 D1 拍板的形态（无 keep_alive）：崩了要自己回来，所以 always。
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+# 与 06b 同口径的 CPU 配额（400% = 4 个物理核），不给这台机以外的核。
+CPUQuota=400%
+# 权重 2.4 G + mmproj 0.8 G + KV(q8_0@16K) + 计算缓冲，上限给 8 G。
+MemoryHigh=8G
+Nice=10
+StandardOutput=append:/home/kali/runspace/hif_models/vlm-4b/logs/server.log
+StandardError=append:/home/kali/runspace/hif_models/vlm-4b/logs/server.log
+
+[Install]
+WantedBy=multi-user.target
