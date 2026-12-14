@@ -1,0 +1,77 @@
+# dailystack-bridge · DailyStack 日程/待买增量订阅器
+
+> 角色：HIS 的「收集」旁路。把 DailyStack 的**日程（DB_PLAN）**与**待买（DB_SHOPPING）**变更沉淀成事件流。
+> 上游代码零改动；凭据只走环境变量；只用 Python 标准库。
+
+## 1. 为什么是「HIS 订阅游标」而不是「DS webhook 推过来」
+
+DailyStack 自己已经有订阅原语：`GET|POST /api/sync/pull?since=<seq>&databaseId=<id>`。
+`changes` 表是全局自增 `seq`，写入/更新/删除都留行，删除行带 `deleted:true`；服务端无状态，位点只在消费方。
+
+| 方案 | 上游改动 | HIS 停机/重启 | 顺序与去重 | 结论 |
+|---|---|---|---|---|
+| DS 加订阅注册表 + webhook 推 | 要动单文件 server、注册/注销/HA 状态、失败重试队列 | 没做持久化 outbox 就丢事件 | 要自己保证顺序与幂等 | 不做 |
+| DS 直推 HIS 接收服务 | 要动 DS，端点写死或配置化 | 同上 | 同上 | 不做 |
+| **HIS 按 DS 已有 `since` 游标拉** | **零改动** | 位点持久化，重启续拉，不漏 | `seq` 单调 + `recordId` 幂等 | **采用** |
+
+日程/待买是分钟级信息，30s 轮询足够；将来真要秒级，再让 DS 发一个**只带 seq 的唤醒 ping**，
+HIS 收到后仍按游标回拉（ping 只当闹钟，不当真相），那时才需要接收端点。
+
+## 2. 跑法
+
+部署目录（不入库）：`config.json` 从 `config.example.json` 复制，改路径/地址即可；**不要把 token 写进去**。
+
+```bash
+# 1) 换 token：需要 DailyStack 入口密码，明文只下发一次（库存 SHA256，丢了只能重换）
+curl -s -X POST http://192.168.5.100:10052/api/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"password":"<入口密码>","deviceName":"homeinfoserver-ds-bridge"}'
+# 把返回的 token 放进 unit Environment=HIS_DAILYSTACK_TOKEN=... 或 /etc/his-dailystack.env（600）
+
+# 2) 先只读试跑：拉一轮、打印事件、不写任何文件
+HIS_DAILYSTACK_TOKEN=... python3 subscriber.py --config /path/to/config.json --dry-run --once
+
+# 3) 单轮（cron 可用）
+python3 subscriber.py --config /path/to/config.json --once
+
+# 4) 常驻
+python3 subscriber.py --config /path/to/config.json --daemon
+
+# 5) 只读体检
+python3 subscriber.py --config /path/to/config.json --status
+```
+
+`systemd/his-dailystack-subscriber.service` 是 unit 样例：`EnvironmentFile=/etc/his-dailystack.env`，
+实际配置路径按部署机改；**未部署**，要上线先按项目纪律说明并确认。`--status` 是只读，不写审计。
+
+## 3. 产出
+
+- `run/cursor.json`：`{"<databaseId>": <seq>}`，事件落盘成功后才原子提交（`tmp` + `replace` + `fsync`）。
+- `run/events.jsonl`：每行一个事件，字段见下；追加写 + `fsync`，不会覆盖。
+- `run/audit.log`：时间 / 来源 / 动作与参数 / 结果；失败也记。**禁止指向 `/tmp`**。
+
+事件形状：
+
+```jsonc
+{"seq":123,"kind":"schedule","op":"upsert","record_id":"...","database_id":"...",
+ "rev":2,"device_id":"...","updated_at":"...","received_at":"...","deleted":false,
+ "payload":{"date":"2026-12-14","title":"交材料","list":"生活","status":"待完成",
+            "item_kind":"todo","done":false}}
+{"seq":124,"kind":"shopping","op":"upsert","payload":
+   {"name":"燕麦","quantity":"2","price":18.0,"bought":false,"note":""}}
+```
+
+口径对齐网页端 `mergePlan()` / `mergeShopping()`：日程 `种类=="记录"` 或 `状态=="已记录"` → `item_kind="note"`，
+其余为 `todo` 且 `done=(状态=="已完成")`；待买 `是否已买=="已买"` → `bought=true`。
+删除事件 `deleted=true` 且无 `payload`，消费方按 `record_id`  tombstone 处理。
+
+## 4. 开发纪律
+
+- **不改 DailyStack**：它是唯一数据源，订阅语义完全靠它的 `seq` 游标；要加字段先在契约页改。
+- **零依赖**：标准库 + `python3`；不建 venv、不 `pip install`。
+- **配置分离**：地址/库 ID/路径在 `config.json`（部署目录，不入库）；`*.json` 默认被忽略，样例靠 `.gitignore` 白名单入库。
+- **凭据受管**：只在 `HIS_DAILYSTACK_TOKEN` 环境变量；不进配置、不进事件、不进审计、不入库。
+- **先落盘再推游标**：任何异常都不提交位点；重跑同一轮只会跳过已处理的 `seq`，重复推同 id 不产生新事件。
+- **写审计**：`poll` 成功/失败都记到持久路径；`--dry-run` / `--status` 不写。
+- **新增归一化逻辑必须配离线用例**：`tests/` 用假 client，不联网、不碰真实 token。
+  跑法：`cd main/xiaozhi-server && .venv/bin/python -m pytest ../../dailystack-bridge/tests -q`。

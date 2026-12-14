@@ -210,3 +210,12 @@ sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01.tar.bz2
 # feishu 样例配置入库（上游 *.json 全忽略，只放行 example）
 !feishu/config.example.json
 !feishu/feishu_gateway/config.example.json
+!dailystack-bridge/config.example.json
+
+# DailyStack 订阅器的本地运行态（游标 / 事件 / 审计），不入库
+dailystack-bridge/run/
+
+# his-console 的运行配置与本地产物不入库，样例放行
+!his-console/config.example.json
+his-console/config.json
+his-console/run/

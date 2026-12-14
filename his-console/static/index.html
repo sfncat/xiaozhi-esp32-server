@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HIS 管理控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="login" class="login-wrap hidden">
+    <form class="login-card" id="login-form">
+      <h1>HIS 管理控制台</h1>
+      <p class="muted">只读看板 + dry-run 试跑；不会真实推送、不会启停服务。</p>
+      <label for="password">管理口令</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit">登录</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </div>
+
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <div>
+        <h1>HIS 管理控制台</h1>
+        <p class="muted">订阅 / 推送 / 接入 · <span id="scope-note">只读 + dry-run</span></p>
+      </div>
+      <button id="logout" class="ghost">退出</button>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="overview">总览</button>
+      <button class="tab" data-tab="subscriptions">订阅</button>
+      <button class="tab" data-tab="pushes">推送</button>
+      <button class="tab" data-tab="access">接入</button>
+      <button class="tab" data-tab="audit">审计</button>
+    </nav>
+
+    <main>
+      <section class="panel tab-panel active" id="tab-overview"></section>
+      <section class="panel tab-panel" id="tab-subscriptions"></section>
+      <section class="panel tab-panel" id="tab-pushes"></section>
+      <section class="panel tab-panel" id="tab-access"></section>
+      <section class="panel tab-panel" id="tab-audit"></section>
+    </main>
+    <footer class="muted footer">管理面旁路，不在语音数据链路上 · 所有输出已做凭据脱敏</footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

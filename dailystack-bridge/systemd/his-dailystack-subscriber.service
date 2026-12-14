@@ -1,0 +1,16 @@
+[Unit]
+Description=DailyStack schedule/shopping subscriber (HomeInfoServer)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/workspace/homeinfoserver/dailystack-bridge
+EnvironmentFile=/etc/his-dailystack.env
+ExecStart=/usr/bin/python3 /home/kali/workspace/homeinfoserver/dailystack-bridge/subscriber.py --config /home/kali/t2/testspace/his-dailystack/config.json --daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,74 @@
+{
+  "bind": "127.0.0.1",
+  "port": 10067,
+  "session_hours": 8,
+  "subscriptions": [
+    {
+      "id": "dailystack",
+      "name": "DailyStack 日程/待买",
+      "kind": "dailystack",
+      "enabled": true,
+      "python": "/usr/bin/python3",
+      "subscriber_py": "/home/kali/workspace/homeinfoserver/dailystack-bridge/subscriber.py",
+      "config": "/path/to/his-dailystack/config.json",
+      "run_dir": "/path/to/his-dailystack/run"
+    }
+  ],
+  "pushers": [
+    {
+      "id": "expo",
+      "name": "展览雷达",
+      "kind": "gateway",
+      "enabled": true,
+      "base_url": "http://127.0.0.1:8787",
+      "path": "/expo/notify",
+      "url_param": "url",
+      "url_value": "https://<feishu-host>/base/<app_token>?table=<table_id>",
+      "params": {"open_days": "7", "new_days": "7", "max": "20"},
+      "log": "/path/to/feishu/logs/expo-gateway.log"
+    },
+    {
+      "id": "games",
+      "name": "游戏雷达",
+      "kind": "gateway",
+      "enabled": true,
+      "base_url": "http://127.0.0.1:8787",
+      "path": "/docx/game-updates",
+      "url_param": "url",
+      "url_value": "https://<feishu-host>/docx/<doc_token>",
+      "params": {},
+      "log": "/path/to/feishu/logs/game.log"
+    },
+    {
+      "id": "culture",
+      "name": "活动速报",
+      "kind": "script",
+      "enabled": true,
+      "argv": ["/usr/bin/python3", "/home/kali/workspace/homeinfoserver/feishu/culture_push.py"],
+      "log": "/path/to/feishu/logs/culture.log"
+    }
+  ],
+  "access": {
+    "plugin_dir": "/home/kali/workspace/homeinfoserver/main/xiaozhi-server/plugins_func/functions",
+    "mcp_settings": "/path/to/xiaozhi-server/data/.mcp_server_settings.json",
+    "disabled_tools_file": "/path/to/his-console/run/disabled-tools.json",
+    "catalog_url": "http://192.168.5.231:23101/internal/shared-mcp/catalog",
+    "catalog_secret_env": "XIAOZHI_MANAGER_SECRET",
+    "ports": [
+      {"name": "小智 HTTP", "host": "192.168.5.231", "port": 23101},
+      {"name": "小智 WS", "host": "192.168.5.231", "port": 23102},
+      {"name": "Piper TTS", "host": "192.168.5.231", "port": 23103},
+      {"name": "飞书网关", "host": "127.0.0.1", "port": 8787},
+      {"name": "HomeBrief MQTT", "host": "192.168.5.100", "port": 10066}
+    ],
+    "credential_envs": [
+      "HIS_DAILYSTACK_TOKEN",
+      "FEISHU_APP_ID",
+      "FEISHU_APP_SECRET",
+      "HB_NOTICE_TOKEN"
+    ]
+  },
+  "audit_files": {
+    "DailyStack 订阅": "/path/to/his-dailystack/run/audit.log"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "base_url": "http://192.168.5.100:10052",
+  "token_env": "HIS_DAILYSTACK_TOKEN",
+  "timeout_s": 3.0,
+  "poll_interval_s": 30,
+  "max_events_per_poll": 200,
+  "max_batches_per_poll": 10,
+  "databases": {
+    "schedule": "kfcOwpte1qIqLkJaUI4Tnf",
+    "shopping": "qc474m7rUNsB79z4mtmK3l"
+  },
+  "state_file": "run/cursor.json",
+  "event_log": "run/events.jsonl",
+  "audit_log": "run/audit.log"
+}

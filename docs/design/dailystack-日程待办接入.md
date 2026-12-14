@@ -1,6 +1,6 @@
 # 日程 / 待办：数据源 = DailyStack（契约页）
 
-> 状态：**来源已定，接口已实测，插件未写**
+> 状态：**来源已定，接口已实测；增量订阅器已实现（待 token），语音插件未写**
 > 实测时间：2026-12-12 15:35（VIP 与备机各打了一轮）
 > 上游项目：`/home/kali/workspace/DailyStack`（服务端 `server/server.py`，1.8.1）
 
@@ -109,3 +109,48 @@ get_schedule(scope: today|week|overdue, list?: 生活|工作|家庭|个人)
 - 服务矩阵里的 `DailyStack` 一行：`docs/architecture.md` §3
 - 汇总层形态（还没定）：`docs/architecture.md` §5 第 1 条
 - 插件 vs MCP 的判据：`docs/design/小智二次开发规范.md` §3.0
+
+## 8. 增量订阅（2026-12-14 拍板：HIS 拉游标，DS 零改动）
+
+### 8.1 结论
+
+日程 / 待买的增量获取**不做 DS 订阅注册表 + webhook，也不做 DS 直推 + HIS 接收端点**：
+直接复用 DailyStack **已有的** `GET|POST /api/sync/pull?since=<seq>&databaseId=<id>`。
+HIS 侧保存 `seq` 位点，两类库各拉一条游标，把变更沉淀为事件。理由是上游已经把「订阅原语」做完了：
+
+- `changes` 表全局自增 `seq`，`upsert` / `delete` 都留行；删除行带 `deleted:true`，不会漏事实。
+- 服务端**无状态**，位点只在消费方；HIS 停机期间的事件不会丢，重启从磁盘位点续拉。
+- `seq` 单调 + `recordId` 稳定，天然顺序、幂等；同 id 重推不产生新事件。
+- 认证沿用设备令牌 `Authorization: Bearer`，不需要新凭证体系。
+
+webhook 方案要另外做注册/注销、HA 主备状态、失败 outbox 与重试、顺序与幂等，全部是 DS 侧新代码；
+对分钟级的日程/待买收益不足。**若将来要秒级**：让 DS 发一个只带 `seq` 的唤醒 ping，HIS 收到后仍按游标回拉；
+ping 只当闹钟，不当数据源，那时才需要接收端点。
+
+### 8.2 落地
+
+代码：`dailystack-bridge/subscriber.py`（标准库，零依赖）；配置样例 `dailystack-bridge/config.example.json`；
+纪律入口 `dailystack-bridge/README.md`「开发纪律」。两类库固定映射到：
+
+| 类型 | kind | databaseId | 关键字段映射 |
+|---|---|---|---|
+| 日程 | `schedule` | `kfcOwpte1qIqLkJaUI4Tnf` | `日期/内容/类型/状态/种类` → `date/title/list/status/item_kind/done`；`item_kind` 与 `done` 严格照 `mergePlan()`（§4 坑 3） |
+| 待买 | `shopping` | `qc474m7rUNsB79z4mtmK3l` | `物品名称/数量/预估价格/是否已买/备注` → `name/quantity/price/bought/note`；`是否已买=="已买"` → `bought=true`（照 `mergeShopping()`） |
+
+运行态三件（相对路径以**部署目录 config.json** 为基准，禁止指 `/tmp`）：
+
+- `run/cursor.json`：每库一个 `seq`，**事件落盘成功后才原子提交**（`tmp` + `replace` + `fsync`）。
+- `run/events.jsonl`：归一化事件追加写 + `fsync`；删除事件 `deleted=true` 且无 `payload`。
+- `run/audit.log`：`poll` 成功/失败都记时间、来源、参数与结果；`--dry-run` / `--status` 不写。
+
+命令（`HIS_DAILYSTACK_TOKEN` 仍待换发，见 §6 第 1 条）：
+
+```bash
+python3 subscriber.py --config /path/to/config.json --dry-run --once   # 只读试跑
+python3 subscriber.py --config /path/to/config.json --once             # cron 单轮
+python3 subscriber.py --config /path/to/config.json --daemon            # 常驻，30s
+python3 subscriber.py --config /path/to/config.json --status            # 只读体检
+```
+
+离线用例 8 例：`cd main/xiaozhi-server && .venv/bin/python -m pytest ../../dailystack-bridge/tests -q`
+（假 client，不联网、不碰真实 token；2026-12-14 实测 8 passed）。

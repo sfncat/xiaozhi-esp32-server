@@ -1,0 +1,250 @@
+# DailyStack scope 令牌 + SSE 订阅对接需求单（D-4 ~ D-10）
+
+> 提出方：HomeInfoServer（`workspace/homeinfoserver`，分支 `my_version`）
+> 对接方：DailyStack（`server/server.py` 1.9，已在 VIP `192.168.5.100:10052` 部署）
+> 日期：2026-12-14　状态：**DS 1.9.2 已交付 D-4~D-14；17:42 三次复核完毕，全部收口，HIS 待接入**　优先级：D-4 / D-5 / D-6 = P0，其余 P1 / P2
+> 范围：只谈**订阅侧**（令牌换发 + SSE + pull 兜底）。不改 DS 写入语义，不新增 HIS 接收端点。
+> 前置阅读：DS `docs/HIS订阅接入指南.md` v1.0；HIS `docs/design/dailystack-日程待办接入.md` §8。
+
+## 一、我们怎么用它
+
+HIS 的「收集」旁路只做一件事：把 DailyStack 的**日程（DB_PLAN）**与**待买（DB_SHOPPING）**变更沉淀成
+`events.jsonl`，再供语音插件只读消费。全程**只读、不写回**。
+
+| 场景 | 用户侧表现 | 我们的请求链 | 今天坏在哪 |
+|---|---|---|---|
+| S1 分钟级追平（现状） | 问「今天有什么待办」答得出来 | `POST /api/sync/pull?since=<seq>&databaseId=<id>`，30s 一轮 | 可用；但换令牌的旧入口已被 1.9 改掉，HIS 文档照抄会 401 |
+| S2 秒级唤醒（将来） | 手机上打完勾，语音侧立刻可见 | SSE 收到 seq → **回拉 pull** 取 data → 归一化落盘 | SSE 帧**没有 data**，指南示例直接 `handle_change(evt)` 会写出 payload 全空的 upsert |
+| S3 无人值守最小权限 | HIS 只订两库，拿不到记账/健康/备份数据 | 密码换**带 scope** 的受限令牌，存 600 权限 env 文件 | `/api/auth/token` 只认会话 Cookie；`/api/auth/token/legacy` 强制 `scope=None`。脚本拿不到受限令牌 |
+| S4 断连 / 停机重连 | 停机一小时再起，事件不漏 | 先 pull 追平，再按库连 SSE；收帧只当闹钟 | replay 上限 256 且**截断无信号**；scope 有限时一库一条连接；到期静默 EOF；吊销不踢长连接 |
+
+**关键口径（先对齐再谈改）**：`pull` 是唯一真相源，SSE 目前只是「seq 闹钟」。
+D-4 若被接受（SSE 带完整 data），SSE 才能升级为真相源；在此之前 HIS 永远回拉，不会把 SSE 帧直接落事件。
+
+## 二、现状与证据
+
+实测环境：`http://192.168.5.100:10052`，`GET /api/health` → `{"ok":true,"version":"1.9",...}`。
+8787 裸奔实例已于 2026-12-14 停用（DS `PROJECT_STATUS.md`），下面所有请求都打 10052。
+
+| 探针 | 结果 |
+|---|---|
+| `POST /api/auth/token` + `{"password":"dummy-dummy","deviceName":"probe"}` | **401**（旧密码换令牌入口已失效） |
+| `POST /api/auth/token/legacy` + 错密码 | 401（入口存在，符合预期） |
+| `GET /api/sync/events?databaseId=<DB_PLAN>&since=0` 无凭证 | 401（鉴权正常） |
+| `POST /api/sync/pull` + Bearer + `databaseId` | 契约未变，HIS 现有 `subscriber.py` 可继续用 |
+
+源码证据（DS `server/server.py`，行号对应今天的工作副本）：
+
+| 位置 | 事实 | 对 HIS 的影响 |
+|---|---|---|
+| `:2553-2556` | `/api/auth/token` 先过 `_check_scope(..., path)`，`issue-token` 只允许 `kind=="session"` | 密码换受限令牌脚本化不了（S3） |
+| `:2603` | `/api/auth/token/legacy` 硬编码 `create_device_token(..., scope=None)` | 只能拿全权限令牌，违反最小权限 |
+| `:964-968` | `log_change()` 广播的字段只有 `seq/databaseId/recordId/op/rev/deviceId` | 实时帧无 `data`（S2） |
+| `:2156-2180` | SSE replay 从 `changes` 表裸查，也不 join `records` | 重连帧同样无 `data`，且无 `updatedAt` |
+| `:1629-1643` | 只有 `api_sync_pull()` 会 join `records` 补 `data` / `naturalKey` | 内容只能从 pull 拿 |
+| `:2106` / `:2169-2170` | `SSE_MAX_EVENTS=256`，超了静默截断 | 重连可能静默漏历史，客户端**无法靠 seq 断号识别**（按库过滤后 seq 本来就有洞） |
+| `:2446-2460` | SSE 入口只取单个 `databaseId`；scope 有限且没传 → 403 | HIS 两库要开两条长连接 |
+| `:2206-2208` | 10 分钟 deadline 到直接 `self.wfile.close()` | 客户端分不清正常轮换 / 断网 / 令牌失效 |
+| `:988` / `:1017-1021` | `BUS_QUEUE_MAX=256`，`queue.Full` 直接 `pass` | 消费慢时静默丢帧，无 gap 通知 |
+| DS 指南 `:55` | 「HIS 进程挂了 = 令牌丢了，需要重新换」 | 措辞不准：令牌在 DS 库里持久化，只要 HIS 存进 600 env 文件即可重启复用 |
+
+## 三、需求
+
+### D-4（P0）SSE 帧与 `pull.changes[]` 同形
+
+实时广播与 replay 都要带完整 change 字段，**至少补齐 `data` 与 `updatedAt`**（`naturalKey` 有则带）。
+形状与 `pull` 的 `changes[]` 保持一致，HIS 才能用同一套归一化函数：
+
+```jsonc
+{"seq":462,"op":"upsert","recordId":"eea0edce...","databaseId":"kfcOwpte...",
+ "rev":2,"updatedAt":"2026-12-14T06:46:06+00:00","deviceId":"legacy-web",
+ "data":{"日期":"2026-12-14","内容":"交材料","状态":"待完成"}}
+```
+
+不接受「只发 seq」作为最终形态：HIS 收到帧仍需回拉，实时性收益被 30s 轮询抵消。
+**若 DS 选择不改**，请同步改指南 §2 示例为「收到帧 → pull → 处理」，并在 §2 表格明确标注「SSE 不含 data，不是数据源」。
+
+### D-5（P0）密码换令牌支持 scope（脚本化最小权限）
+
+保留 `/api/auth/token/legacy` 的密码鉴权，但让它接受可选 `scope`；`scope` 缺省时仍为 `None`（完全向后兼容）。
+
+```
+POST /api/auth/token/legacy
+{"password":"<入口密码>","deviceName":"homeinfoserver-ds-bridge",
+ "scope":{"read":["kfcOwpte1qIqLkJaUI4Tnf","qc474m7rUNsB79z4mtmK3l"],
+          "write":[],"backup":false,"devices":false}}
+→ 200 {"ok":true,"token":"wbk_...","deviceId":"...","scope":{...}}   # scope 必须回显，不能是 null
+```
+
+HIS 的 `write` 永远是 `[]`。这样无需浏览器会话即可无人值守换发受限令牌，泄露时也只影响两个只读库。
+
+### D-6（P0）replay 截断必须显式通知
+
+当 `since` 之后的变更超过 256 条时，不能只发前 256 条后悄悄转长连接。二选一：
+
+1. replay 前先发 `event: gap` 帧：`{"since":<请求值>,"lastSent":<实际最后 seq>,"truncated":true}`；
+2. 或返回 `4xx`（如 `409 replay window exceeded`），让客户端先 `pull` 追平再重连。
+
+HIS 的承诺：启动与每次重连都先 `pull` 追平，但**必须有显式信号**才能兜住「刚好多出 256 条」的边界。
+
+### D-7（P1）scope 有限时支持一次订多库
+
+接受重复参数或逗号分隔，并在 `scope.read` 内做交集校验：
+
+```
+GET /api/sync/events?databaseId=<DB_PLAN>&databaseId=<DB_SHOPPING>&since=<seq>
+GET /api/sync/events?databaseId=<DB_PLAN>,<DB_SHOPPING>&since=<seq>
+```
+
+两种写法任选其一实现即可（最好都支持）。另：`databaseId=*` 时请按 `scope.read` 过滤，而不是直接 403。
+HIS 不想为两库维护两条长连接 + 两个重连状态机。
+
+### D-8（P1）令牌吊销要能实时感知
+
+30s 心跳循环里重验一次 device token；发现已吊销时发 `event: revoked` 并关闭连接。
+今天的实现只在新请求/写事件时校验（指南 §4 坑 4 已自认），HIS 最长 10 分钟无感知，期间仍以为订阅正常。
+
+### D-9（P1）连接生命周期帧
+
+- 10 分钟到期前发 `event: bye`（或 `: close` 注释帧），客户端可立即平滑重连；
+- `BUS_QUEUE_MAX` 满时发 `event: gap`（而不是 `pass` 静默丢），或主动断连让客户端按 `since` 重拉；
+- 接受 SSE 标准的 `Last-Event-ID` 请求头作为 `since` 的回退值（客户端规范行为，现在被忽略）。
+
+### D-10（P2）文档口径修正
+
+DS `docs/HIS订阅接入指南.md`：
+
+- 示例端口 `8787` → `10052`（8787 已停）；Nginx 示例同步改；
+- 明确区分 **replay 帧**与 **live 帧**的字段集合，别给一个假的合并样例；
+- 删/改 §1「进程挂了令牌就丢」——令牌存在 DS 库，HIS 持久化到 600 env 文件即可重启复用；
+- 安全边界补一句：吊销不踢已建立连接（D-8 落地后改成「会踢」）。
+
+## 四、验收
+
+> 所有写操作请在**测试实例 / 一次性库**上做，不要往 VIP 生产库写验收记录。读操作可直接打 VIP。
+> 变量：`DS_BASE=http://192.168.5.100:10052`，`DS_TOKEN` / `DS_FULL_TOKEN` 从 600 env 文件读，不进命令行历史。
+
+**V-4（D-4）** 终端 A 订阅，终端 B 写一条测试记录：
+
+```bash
+curl -N -H "Authorization: Bearer $DS_TOKEN" \
+  "$DS_BASE/api/sync/events?databaseId=$DB_TEST&since=0"
+# 另一终端：
+curl -s -X POST "$DS_BASE/api/db/addRecord" -H "Authorization: Bearer $DS_FULL_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"databaseId":"<DB_TEST>","properties":{"内容":"SSE验收","日期":"2026-12-14"}}'
+```
+
+期望：终端 A 收到的 `event: change` 帧，`data` 里**能直接读到 `内容` 字段**，且带有时区偏移的 `updatedAt`。
+
+**V-5（D-5）**
+
+```bash
+curl -s -X POST "$DS_BASE/api/auth/token/legacy" -H 'Content-Type: application/json' \
+  -d '{"password":"<入口密码>","deviceName":"his-acceptance","scope":{"read":["<DB_TEST>"],"write":[],"backup":false,"devices":false}}'
+```
+
+期望：`scope` 回显为上述对象而非 `null`；用该 token 打 `GET /api/sync/pull?databaseId=<scope 外库>` → 403。
+
+**V-6（D-6）** 测试库造 >256 条变更，`since=0` 连 SSE。
+期望：收到 `event: gap` 帧，或连接被 4xx 拒绝；**不是**静默只发 256 条后转长连接。
+
+**V-7（D-7）** 用 scope.read 含两库的令牌，按 §三 D-7 的两种写法各连一次。
+期望：两库的变更都能收到；`databaseId=*` 时只收到 scope.read 内的库。
+
+**V-8（D-8）** 发一枚令牌 → 用它开 SSE → 用会话令牌 `POST /api/auth/devices/revoke` 吊销该 deviceId。
+期望：30s 内连接收到 `event: revoked` 并关闭，而不是等到 10 分钟 EOF。
+
+**V-9（D-9）** ① 空连接等到 10 分钟；② 连续写 >256 条制造队列积压；③ 只带 `Last-Event-ID` 不带 `since` 重连。
+期望：分别看到 `event: bye`、`event: gap`、服务端按 header 值 replay。
+
+**V-10（D-10）** 静态检查指南文档：`grep -n '8787\|进程挂了' docs/HIS订阅接入指南.md` 只剩历史说明，生产示例全是 10052。
+
+## 五、通用要求
+
+| # | 要求 | DailyStack 现状 | 本单诉求 |
+|---|---|---|---|
+| G-1 | `GET /health` 带 `{ok,name,version,serverTime}` | 已符合（`version: 1.9`） | 无 |
+| G-2 | 时间带时区偏移，区分本地日 / UTC 日 | pull 的 `updatedAt` 带 `+00:00`；SSE live 帧没有 | D-4 补齐，格式与 pull 一致 |
+| G-3 | 错误返回可机读 code | 403 是 `{"error":"forbidden","reason":"..."}` | 建议加 `code`（如 `SCOPE_FORBIDDEN`）；**不阻塞** |
+| G-4 | 端口登记 `/etc/ha-ports.registry` | `10052 dailystack-ha` 已登记 | 无 |
+
+## 六、不请求
+
+1. **不要 webhook / 订阅注册表 / 注销接口**：HIS 不需要 DS 感知消费者存在，停机靠游标续拉。
+2. **不要新增 HIS 接收端点**：安全边界不反向打开；所有内容由 HIS 主动读。
+3. **不改 `/api/sync/pull` 现有字段与分页语义**：HIS 已按它实现（`changes/nextSeq/hasMore`），改了等于上线变更。
+4. **不给 HIS `write` scope**：HIS 永远只读，写回另开设计。
+5. **不改 `seq` 全局自增语义**：HIS 的位点与幂等都建立在它上面。
+6. **不做 HA 自动切备**：VIP 主备分叉时宁可停下人工确认，也不要静默换真相源。
+
+## 七、HIS 侧承诺 / 回退路径
+
+- 在 D-4 / D-5 落地前，HIS 保持 **30s `pull` 轮询 + legacy 全权限令牌**（仅本地 README 修换令牌路径），不接 SSE、不部署。
+- D-4 落地且 V-4 通过后，HIS 才把 SSE 接成主通道；pull 保留为启动追平与断连补洞的兜底。
+- D-5 落地后，HIS 把令牌换成 scope 锁死两库只读的受限令牌，全权限令牌停用并吊销。
+- 若任一条被拒：按本单「二、现状」写的绕行方案继续，不二次催；DS 在自己的 `PROJECT_STATUS.md` 回执
+  **接受 / 拒绝（理由）/ 换方案（改成什么）** 即可。
+
+## 八、DS 回执与复核（2026-12-14 16:37）
+
+DS 在 `47714a1` 提交里**七条全接受并落地**；`GET /api/health` 实测 VIP `192.168.5.100:10052` 返回
+`"version":"1.9.1"`。指南同步升级 v1.1。复核按**源码 + 线上探针**，未做带令牌的 SSE 实连
+（入口密码不在 HIS 侧，凭据不跨项目借用）。
+
+| 条目 | 复核结果 | 代码证据（`DailyStack/server/server.py`） |
+|---|---|---|
+| D-4 | ✅ 已实现 | `log_change()` 广播补 `data/updatedAt/naturalKey`（:963-989）；replay join `records` 补同样字段（:2222-2249） |
+| D-5 | ✅ 已实现 | `/api/auth/token/legacy` 接受可选 `scope` 并回显规范化值（:2707-2738），`create_device_token()` 落库 |
+| D-6 | ✅ 已实现 | replay 先 `COUNT(*)`，`>256` 发 `event: gap{truncated:true,pending}` 后断开（:2212-2221） |
+| D-7 | ✅ 已实现 | 重复参数 / 逗号 / `*` 三种写法（:2559-2582），scope 有限时 `*` 展开为 `scope.read`；`subscribe(ids)` 一 queue 订多库（:1020-1038） |
+| D-8 | ✅ 已实现 | `_sse_auth_still_valid()` 查 devices.revoked（:2146-2157），心跳周期发 `event: revoked`（:2274-2280） |
+| D-9 | ✅ 已实现 | `retry: 3000`（:2196）、溢出 `gap`（:2263-2269）、到期 `bye`（:2291-2292）、`Last-Event-ID` 回退（:2565-2568） |
+| D-10 | ✅ 已实现 | 指南 v1.1：端口全改 10052、区分 live/replay 字段、令牌持久化措辞改正、吊销窗口写明 ≤30s |
+| 附带 | ✅ 加分 | DS 自查发现 `/api/sync/conflicts/resolve` 漏了 write scope 规则并修复（只读令牌原可强写） |
+
+### 复核中新发现（不阻断，但建议 DS 再修）
+
+| # | 级别 | 问题与证据 | 建议 |
+|---|---|---|---|
+| D-11 | **P1** | **SSE 提前返回路径没有退订 / 没关连接。** `q = sync_bus.subscribe(...)`（:2165）后，真正的清理只在长连接循环的 `finally`（:2295-2300）；但 `:2196-2197` 首帧写失败、`:2215-2221` gap 截断、`:2250-2252` replay 中客户端断连这三条 `return` 都**绕过了该 finally**。每断一次就在 `sync_bus.subs` 留一个死 queue，publish 持续往里塞到满；且未置 `close_connection=True`，客户端断开后旧 socket 可能挂着 | 把整个 `_serve_sse` 包进一个 `try/finally`，所有路径统一 `unsubscribe(q)`；响应头后设 `self.close_connection = True`。验收：连开/断 10 次后 `sync_bus.subs` 应为空 |
+| D-12 | P2 | **指南 §5 整合示例的位点模型有跳事件风险。** `catch_up()` 用一个全局 `SEQ_FILE`，在每个库拉完一批后就 `save_seq(since)`（指南 :215-227）；若 DB_A 落位成功后 DB_B 拉取失败，重启从 DB_A 高位续拉，DB_B 的低位未处理变更被永久跳过 | 示例改为**每库一个 seq**，或两个库都成功后才原子提交；至少加一行警示「不可照抄单文件位点」 |
+| D-13 | P2 | **仓库内没有 SSE 回归用例。** `server/tests/` 只有 sync / backup / update 三组；DS `PROJECT_STATUS.md` 写的「隔离环境 15/15」不在仓库里，后续改动无回归网 | 把 V-4~V-10 落成一个可重复跑的脚本入库（可用假 DB + 本地端口，不碰生产） |
+
+### HIS 侧结论与下一步
+
+- **可以开始接 SSE 主通道**，但先按本单 §七的门槛走一次带令牌实连（V-4 / V-5 / V-6）：用 `legacy + scope` 换受限令牌 → `pull` 追平 → `GET /api/sync/events?databaseId=<两库>&since=<seq>` 看首帧是否含 `data`。
+- **HIS 保持自己的 per-databaseId 游标文件**（`dailystack-bridge/run/cursor.json`），**不采用**指南 §5 的单全局 seq 示例（D-12）。
+- `pull` 继续做启动追平与 `gap` 补洞的兜底；SSE 总线是进程内的，HA 切备时别的进程写的变更不会实时推过来（指南 §2 边界行为已写明）。
+- 本轮 HIS 仍未改代码、未换令牌、未部署；上述三条新发现不改变「D-4~D-10 已交付」的回执。
+
+### 二次复核（2026-12-14 17:10）：D-11~D-13 已收口
+
+DS 提交 `a0ffb64`，线上 `/api/health` 实测 `version=1.9.2`，指南升 v1.2。
+
+| 条目 | 状态 | 证据 |
+|---|---|---|
+| D-11 | ✅ 已修复 | `_serve_sse` 从 :2190 起整体包进 `try`，`:2298-2304` 是唯一 `finally`（`unsubscribe(q)` + 关 socket）；`:2199` 设 `close_connection=True`；首帧失败 / gap / replay 断连三条 `return` 都在作用域内 |
+| D-12 | ✅ 已修复 | 指南 §5 改为 `ds_cursors.json` 每库一位点（:203-217），`catch_up()` 用 `pending` 副本、所有库拉完才 `save_cursors()`（:225-237），并写明为什么不能共用全局 seq |
+| D-13 | ✅ 已修复 | 新增 `server/tests/test_sse_api.py`（322 行，临时目录起隔离实例，不碰生产库）；**本侧实跑 `python3 tests/test_sse_api.py` → 15 passed / 0 failed**，覆盖 V-4~V-9 + 反复断连健康度 + 首帧失败退订 |
+
+**二次复核新发现 D-14（P1，文档示例）**：指南 §5 第 259-261 行用 `since = min(cursors.values())` 作为多库共用 SSE 的起点。
+若两库位点差距较大（如 A=500、B=100，B 长时间无变更），`since=100` 会把 A 已处理的 400 条一起计入 replay
+`COUNT(*)`；超过 256 → 服务端发 `gap`。客户端回 `catch_up()` 时两库都没有新变更、位点不变，再连仍用 `since=100`
+→ **再次 gap，形成死循环**。建议：多库共用一条连接时 `since` 取 `max(cursors.values())`（追平后所有 ≤max 的变更都已处理，
+不会漏；高于 max 的新变更 seq 必然更大），或干脆每库一条连接各用自己的位点。
+**HIS 实现按后者或 max 口径，不照抄示例的 `min`。**
+
+### 三次复核（2026-12-14 17:42）：D-14 已收口
+
+DS 提交 `ddfc718`（指南 v1.3），`server.py` 无改动，线上 `/api/health` 仍为 `version=1.9.2`。
+
+| 条目 | 状态 | 证据 |
+|---|---|---|
+| D-14 | ✅ 已修复 | 指南 §5 :267 由 `min(cursors.values())` 改为 `max(...)`（:262-266 附死循环成因与「取 max 不漏」说明）；`gap` 分支补连续 gap 降级提示（:287-291）；变更历史登记 v1.3（:316） |
+
+**修法正确性复核**：服务端 replay 的 `COUNT(*)` **按订阅库过滤**（`server.py:2209-2217`，`database_id IN (...)`），因此其他库的高频写入不会制造假 `gap`；`catch_up()` 已把两库拉到 `hasMore=false`，位点为每库最大已处理 seq，取 `max` 后所有 ≤max 的变更均已处理，漏处理的变更 seq 必 > max，**不漏事件**，死循环条件（回拉无新数据、位点不变）不成立。
+
+**残留 P2（不阻断）**：v1.3 的「连续 gap 降级为每库一条 SSE + 各自位点」只写在注释里，示例代码未实现 gap 计数器或分连接逻辑；照抄示例者不应误以为已有自动降级。实际按库过滤 + max 口径下，连续 gap 只在「追平期间新写入 >256」出现，而 `catch_up()` 会推进位点，故该兜底当前不必要。
+
+HIS 侧结论不变：可开始接，但先做带令牌实连 V-4/V-5/V-6；`pull` 继续做启动追平与 `gap` 补洞兜底；仍未改代码、未换令牌、未部署。
