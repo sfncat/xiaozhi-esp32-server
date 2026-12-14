@@ -1,74 +1,201 @@
 {
-  "bind": "127.0.0.1",
-  "port": 10067,
-  "session_hours": 8,
-  "subscriptions": [
-    {
-      "id": "dailystack",
-      "name": "DailyStack 日程/待买",
-      "kind": "dailystack",
-      "enabled": true,
-      "python": "/usr/bin/python3",
-      "subscriber_py": "/home/kali/workspace/homeinfoserver/dailystack-bridge/subscriber.py",
-      "config": "/path/to/his-dailystack/config.json",
-      "run_dir": "/path/to/his-dailystack/run"
-    }
+  "_readme": [
+    "配置驱动的管理台：groups 决定侧栏，resources 决定卡片，kind 决定数据怎么读。",
+    "接一个新业务 = 在 resources 里加一条（kind 复用已有适配器），不改 Python、不改前端。",
+    "出现「新的一类数据源」才需要在 kinds/ 加一个 Kind 子类；加文件而非改页面。",
+    "console.allow_actions 是全局动作白名单；allow_write=false 时任何非只读动作都会被拒。",
+    "凭据只写环境变量名（console.secret_envs），绝不写进本文件。",
+    "上线前用 python3 console_server.py --check-config --config config.json 校验。"
   ],
-  "pushers": [
-    {
-      "id": "expo",
-      "name": "展览雷达",
-      "kind": "gateway",
-      "enabled": true,
-      "base_url": "http://127.0.0.1:8787",
-      "path": "/expo/notify",
-      "url_param": "url",
-      "url_value": "https://<feishu-host>/base/<app_token>?table=<table_id>",
-      "params": {"open_days": "7", "new_days": "7", "max": "20"},
-      "log": "/path/to/feishu/logs/expo-gateway.log"
-    },
-    {
-      "id": "games",
-      "name": "游戏雷达",
-      "kind": "gateway",
-      "enabled": true,
-      "base_url": "http://127.0.0.1:8787",
-      "path": "/docx/game-updates",
-      "url_param": "url",
-      "url_value": "https://<feishu-host>/docx/<doc_token>",
-      "params": {},
-      "log": "/path/to/feishu/logs/game.log"
-    },
-    {
-      "id": "culture",
-      "name": "活动速报",
-      "kind": "script",
-      "enabled": true,
-      "argv": ["/usr/bin/python3", "/home/kali/workspace/homeinfoserver/feishu/culture_push.py"],
-      "log": "/path/to/feishu/logs/culture.log"
-    }
-  ],
-  "access": {
-    "plugin_dir": "/home/kali/workspace/homeinfoserver/main/xiaozhi-server/plugins_func/functions",
-    "mcp_settings": "/path/to/xiaozhi-server/data/.mcp_server_settings.json",
-    "disabled_tools_file": "/path/to/his-console/run/disabled-tools.json",
-    "catalog_url": "http://192.168.5.231:23101/internal/shared-mcp/catalog",
-    "catalog_secret_env": "XIAOZHI_MANAGER_SECRET",
-    "ports": [
-      {"name": "小智 HTTP", "host": "192.168.5.231", "port": 23101},
-      {"name": "小智 WS", "host": "192.168.5.231", "port": 23102},
-      {"name": "Piper TTS", "host": "192.168.5.231", "port": 23103},
-      {"name": "飞书网关", "host": "127.0.0.1", "port": 8787},
-      {"name": "HomeBrief MQTT", "host": "192.168.5.100", "port": 10066}
-    ],
-    "credential_envs": [
+  "console": {
+    "bind": "127.0.0.1",
+    "port": 10067,
+    "session_hours": 8,
+    "title": "HIS 管理控制台",
+    "subtitle": "订阅 / 推送 / 接入 · 只读 + dry-run",
+    "allow_actions": ["probe", "preview", "dry-run"],
+    "allow_write": false,
+    "cache_seconds": 8,
+    "secret_envs": [
       "HIS_DAILYSTACK_TOKEN",
+      "HB_NOTICE_TOKEN",
       "FEISHU_APP_ID",
       "FEISHU_APP_SECRET",
-      "HB_NOTICE_TOKEN"
+      "XIAOZHI_MANAGER_SECRET"
     ]
   },
-  "audit_files": {
-    "DailyStack 订阅": "/path/to/his-dailystack/run/audit.log"
-  }
+  "groups": [
+    { "id": "overview", "name": "总览", "kind": "summary", "note": "全部资源一屏巡检" },
+    { "id": "subscription", "name": "订阅", "kind": "list", "note": "上游增量订阅与游标" },
+    { "id": "push", "name": "推送", "kind": "list", "note": "HIS 统一通知出口与规则" },
+    { "id": "access", "name": "接入", "kind": "list", "note": "工具、MCP、端口、凭据" }
+  ],
+  "resources": [
+    {
+      "id": "ds-subscriber",
+      "name": "DailyStack 日程/待买",
+      "group": "subscription",
+      "kind": "dailystack_subscriber",
+      "enabled": true,
+      "tags": ["DailyStack", "SSE", "pull 兜底"],
+      "note": "SSE 只当闹钟，落盘走 pull；试跑不写盘（需 HIS_DAILYSTACK_TOKEN）",
+      "spec": {
+        "python": "/usr/bin/python3",
+        "subscriber_py": "/home/kali/workspace/homeinfoserver/dailystack-bridge/subscriber.py",
+        "config": "/home/kali/t2/testspace/his-dailystack/config.json",
+        "run_dir": "/home/kali/t2/testspace/his-dailystack/run"
+      },
+      "actions": ["preview"]
+    },
+    {
+      "id": "notice-http",
+      "name": "HomeBrief 通知入口",
+      "group": "push",
+      "kind": "http_endpoint",
+      "enabled": true,
+      "tags": ["HB", "10060"],
+      "note": "飞书/活动/展览/游戏/摩天轮都从 notifier 走这里",
+      "spec": {
+        "url": "http://192.168.5.100:10060/health",
+        "expect": 200,
+        "timeout": 4
+      },
+      "fields": [
+        { "label": "状态码", "path": "data.status", "tone": "ok" },
+        { "label": "耗时", "path": "data.latency_ms", "tone": "muted" }
+      ]
+    },
+    {
+      "id": "notice-exit",
+      "name": "HIS 统一通知出口",
+      "group": "push",
+      "kind": "notice_gateway",
+      "enabled": true,
+      "tags": ["notifier", "outbox"],
+      "note": "审计/outbox/价目表只读；重放与真推未开放",
+      "spec": {
+        "audit_path": "/home/kali/t2/testspace/feishu-gateway/run/notice-audit.log",
+        "outbox_path": "/home/kali/t2/testspace/feishu-gateway/run/notice-outbox.jsonl",
+        "prices_path": "/home/kali/t2/testspace/feishu-gateway/run/show-prices.json",
+        "probe_url": "http://192.168.5.100:10060/health",
+        "audit_lines": 30
+      },
+      "actions": ["probe"]
+    },
+    {
+      "id": "motianlun",
+      "name": "摩天轮推送",
+      "group": "push",
+      "kind": "script_dryrun",
+      "enabled": true,
+      "tags": ["cron", "8:10"],
+      "spec": {
+        "argv": [
+          "/usr/bin/python3",
+          "/home/kali/workspace/homeinfoserver/motianlun/notifier.py"
+        ],
+        "strip": ["--push"]
+      },
+      "actions": ["dry-run"]
+    },
+    {
+      "id": "feishu-cron",
+      "name": "飞书雷达 cron 日志",
+      "group": "push",
+      "kind": "log_tail",
+      "enabled": true,
+      "spec": {
+        "path": "/home/kali/t2/testspace/feishu/logs/expo-gateway.log",
+        "lines": 30
+      }
+    },
+    {
+      "id": "feishu-price-table",
+      "name": "跨源价目表",
+      "group": "push",
+      "kind": "json_file",
+      "enabled": true,
+      "tags": ["共享槽"],
+      "note": "飞书 8:00 写、摩天轮 8:10 读",
+      "spec": {
+        "path": "/home/kali/t2/testspace/feishu-gateway/run/show-prices.json"
+      }
+    },
+    {
+      "id": "xiaozhi-http",
+      "name": "小智 HTTP/OTA",
+      "group": "access",
+      "kind": "tcp_port",
+      "enabled": true,
+      "spec": { "host": "192.168.5.231", "port": 23101 }
+    },
+    {
+      "id": "xiaozhi-ws",
+      "name": "小智 WebSocket",
+      "group": "access",
+      "kind": "tcp_port",
+      "enabled": true,
+      "spec": { "host": "192.168.5.231", "port": 23102 }
+    },
+    {
+      "id": "piper-tts",
+      "name": "Piper TTS",
+      "group": "access",
+      "kind": "tcp_port",
+      "enabled": true,
+      "spec": { "host": "192.168.5.231", "port": 23103 }
+    },
+    {
+      "id": "plugin-tools",
+      "name": "插件工具目录",
+      "group": "access",
+      "kind": "plugin_dir",
+      "enabled": true,
+      "spec": {
+        "dir": "/home/kali/workspace/homeinfoserver/main/xiaozhi-server/plugins_func/functions",
+        "max_list": 80
+      }
+    },
+    {
+      "id": "mcp-settings",
+      "name": "MCP 服务端配置",
+      "group": "access",
+      "kind": "mcp_settings",
+      "enabled": true,
+      "spec": {
+        "path": "/home/kali/workspace/homeinfoserver/main/xiaozhi-server/data/.mcp_server_settings.json"
+      }
+    },
+    {
+      "id": "mcp-catalog",
+      "name": "共享 MCP 目录",
+      "group": "access",
+      "kind": "mcp_catalog",
+      "enabled": true,
+      "spec": {
+        "url": "http://192.168.5.231:23101/internal/shared-mcp/catalog",
+        "secret_env": "XIAOZHI_MANAGER_SECRET"
+      },
+      "actions": ["probe"]
+    },
+    {
+      "id": "his-secrets",
+      "name": "凭据存在性",
+      "group": "access",
+      "kind": "env_presence",
+      "enabled": true,
+      "note": "只显示有没有，永不回显值",
+      "spec": {
+        "names": [
+          "HIS_DAILYSTACK_TOKEN",
+          "HB_NOTICE_TOKEN",
+          "FEISHU_APP_ID",
+          "FEISHU_APP_SECRET",
+          "XIAOZHI_MANAGER_SECRET",
+          "HIS_CONSOLE_PASSWORD_HASH",
+          "HIS_CONSOLE_SESSION_SECRET"
+        ]
+      }
+    }
+  ]
 }

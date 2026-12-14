@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""HIS 管理控制台：只读看板 + dry-run 试跑，标准库实现。
+"""HIS 管理控制台：配置驱动的只读看板 + dry-run 试跑（标准库实现）。
 
-启动前必须设置（走 unit Environment= 或 600 权限的 env 文件）：
+页面结构、分组、卡片全部来自 config.json 的 groups / resources；
+新增业务只加配置。服务端只做三件事：校验配置、按 kind 产视图、跑白名单动作。
+
+启动前必须设置（走 unit Environment= 或 600 权限 env 文件）：
   HIS_CONSOLE_PASSWORD_HASH   python3 console_server.py --hash-password 生成
   HIS_CONSOLE_SESSION_SECRET  随机长字符串
-可选（接入管理页用）：
-  XIAOZHI_MANAGER_SECRET      小智 manager-api.secret，用于查 shared-mcp 目录
 """
 
 import argparse
@@ -13,22 +14,29 @@ import getpass
 import json
 import os
 import sys
+import time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import adapters
 import auth
+import kinds
+import schema
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
-ALLOWED_STATIC = {"index.html", "app.js", "style.css"}
+STATIC_TYPES = {
+    "index.html": "text/html; charset=utf-8",
+    "app.js": "text/javascript; charset=utf-8",
+    "style.css": "text/css; charset=utf-8",
+    "favicon.svg": "image/svg+xml",
+}
 
 
 def _env_ready():
-    missing = [name for name in (auth.PASSWORD_ENV, auth.SECRET_ENV) if not os.environ.get(name)]
-    return missing
+    return [name for name in (auth.PASSWORD_ENV, auth.SECRET_ENV) if not os.environ.get(name)]
 
 
 def _send_json(handler, status, payload):
@@ -43,12 +51,13 @@ def _send_json(handler, status, payload):
 
 
 class ConsoleHandler(BaseHTTPRequestHandler):
-    server_version = "his-console/1"
+    server_version = "his-console/2"
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[his-console] %s - %s\n" % (self.address_string(), fmt % args))
 
-    # ------------------------------------------------------------------ helpers
+    # ------------------------------------------------------------------ 基础
     def _session_user(self):
         jar = cookies.SimpleCookie()
         try:
@@ -61,14 +70,14 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         )
 
     def _require_auth(self):
-        if _env_ready():
-            _send_json(self, 503, {"error": "未配置登录环境变量", "missing": _env_ready()})
+        missing = _env_ready()
+        if missing:
+            _send_json(self, 503, {"error": "未配置登录环境变量", "missing": missing})
             return None
-        user = self._session_user()
-        if not user:
+        if not self._session_user():
             _send_json(self, 401, {"error": "未登录"})
             return None
-        return user
+        return True
 
     def _read_json(self):
         try:
@@ -84,31 +93,28 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return {}
 
     def _serve_static(self, name):
-        if name not in ALLOWED_STATIC:
+        if name not in STATIC_TYPES:
             _send_json(self, 404, {"error": "页面不存在"})
             return
         path = STATIC_DIR / name
         if not path.is_file():
             _send_json(self, 404, {"error": "页面不存在"})
             return
-        content_type = {
-            "index.html": "text/html; charset=utf-8",
-            "app.js": "text/javascript; charset=utf-8",
-            "style.css": "text/css; charset=utf-8",
-        }[name]
         body = path.read_bytes()
         self.send_response(200)
-        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Type", STATIC_TYPES[name])
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
-    # --------------------------------------------------------------------- GET
+    # ------------------------------------------------------------------- GET
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        cfg = self.server.cfg
+
         if path == "/":
             self._serve_static("index.html")
             return
@@ -117,9 +123,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/session":
             missing = _env_ready()
+            user = None if missing else self._session_user()
             _send_json(self, 200, {
-                "authenticated": bool(not missing and self._session_user()),
-                "user": self._session_user() if not missing else None,
+                "authenticated": bool(user),
+                "user": user,
                 "env_ready": not missing,
                 "missing": missing,
             })
@@ -129,48 +136,25 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
         if not self._require_auth():
             return
-        cfg = self.server.cfg
+
         try:
-            if path == "/api/overview":
-                subs = adapters.get_subscriptions(cfg)
-                pushes = adapters.get_pushers(cfg)
-                access = adapters.get_access(cfg)
-                _send_json(self, 200, {
-                    "subscriptions": subs,
-                    "pushers": pushes,
-                    "port_summary": {
-                        "total": len(access["ports"]),
-                        "open": sum(1 for p in access["ports"] if p["open"]),
-                    },
-                    "plugin_count": access["plugins"]["count"],
-                    "events_total": sum(s.get("event_count") or 0 for s in subs),
-                    "scope": "只读 + dry-run；不建统一事件库",
-                })
+            if path == "/api/schema":
+                _send_json(self, 200, schema.schema_payload(cfg))
                 return
-            if path == "/api/subscriptions":
-                _send_json(self, 200, {"items": adapters.get_subscriptions(cfg)})
+            if path == "/api/view":
+                params = parse_qs(parsed.query)
+                group = (params.get("group") or [None])[0]
+                refresh = (params.get("refresh") or ["0"])[0] in ("1", "true")
+                _send_json(self, 200, self.server.view_payload(group, refresh))
                 return
-            if path == "/api/pushes":
-                _send_json(self, 200, {"items": adapters.get_pushers(cfg)})
-                return
-            if path == "/api/access":
-                _send_json(self, 200, adapters.get_access(cfg))
-                return
-            if path == "/api/audit":
-                params = dict(
-                    part.split("=", 1) for part in parsed.query.split("&") if "=" in part
-                )
-                try:
-                    limit = int(params.get("limit", "40"))
-                except ValueError:
-                    limit = 40
-                _send_json(self, 200, {"items": adapters.get_audit(cfg, limit=min(limit, 200))})
+            if path == "/api/kinds":
+                _send_json(self, 200, {"kinds": kinds.describe()})
                 return
             _send_json(self, 404, {"error": "接口不存在"})
         except Exception as exc:  # noqa: BLE001
             _send_json(self, 500, {"error": adapters.redact(exc, cfg)})
 
-    # -------------------------------------------------------------------- POST
+    # ------------------------------------------------------------------ POST
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -181,26 +165,25 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if missing:
                 _send_json(self, 503, {"error": "未配置登录环境变量", "missing": missing})
                 return
-            body = self._read_json()
-            password = body.get("password")
+            password = self._read_json().get("password")
             if not isinstance(password, str) or not auth.verify_password(
                 password, os.environ[auth.PASSWORD_ENV]
             ):
                 _send_json(self, 401, {"error": "口令错误"})
                 return
-            hours = int(cfg.get("session_hours", 8))
+            hours = int((cfg.get("console") or {}).get("session_hours", 8))
             token = auth.sign_session(os.environ[auth.SECRET_ENV], "admin", hours)
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            morsel = auth.SESSION_COOKIE
+            self.send_header("Content-Length", "2")
             self.send_header(
                 "Set-Cookie",
                 "{}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}".format(
-                    morsel, token, hours * 3600
+                    auth.SESSION_COOKIE, token, hours * 3600
                 ),
             )
             self.end_headers()
-            self.wfile.write(json.dumps({"ok": True}).encode("utf-8"))
+            self.wfile.write(b"{}")
             return
 
         if not self._require_auth():
@@ -209,6 +192,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if path == "/api/logout":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", "11")
                 self.send_header(
                     "Set-Cookie",
                     "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0".format(auth.SESSION_COOKIE),
@@ -216,24 +200,83 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(b'{"ok":true}')
                 return
-            if path.startswith("/api/subscriptions/") and path.endswith("/preview"):
-                sid = path.split("/")[3]
-                _send_json(self, 200, adapters.preview_subscription(cfg, sid))
-                return
-            if path.startswith("/api/pushes/") and path.endswith("/preview"):
-                pid = path.split("/")[3]
-                _send_json(self, 200, adapters.preview_pusher(cfg, pid))
+            if path.startswith("/api/action/"):
+                parts = [p for p in path[len("/api/action/"):].split("/") if p]
+                if len(parts) != 2:
+                    _send_json(self, 404, {"error": "动作路径应为 /api/action/<resource>/<action>"})
+                    return
+                _send_json(self, 200, self.server.run_action(parts[0], parts[1]))
                 return
             _send_json(self, 404, {"error": "接口不存在"})
         except Exception as exc:  # noqa: BLE001
             _send_json(self, 500, {"error": adapters.redact(exc, cfg)})
 
 
+class ConsoleServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, handler, cfg):
+        super().__init__(address, handler)
+        self.cfg = cfg
+        self.cache = {}
+        self.cache_seconds = int((cfg.get("console") or {}).get("cache_seconds", 8))
+
+    def ctx(self):
+        return {"cfg": self.cfg, "console": self.cfg.get("console") or {},
+                "now": adapters.now_iso(), "clock": adapters.clock()}
+
+    def view_payload(self, group=None, refresh=False):
+        key = group or "*"
+        now = time.monotonic()
+        if not refresh and self.cache_seconds > 0:
+            cached = self.cache.get(key)
+            if cached and now - cached[0] < self.cache_seconds:
+                payload = dict(cached[1])
+                payload["cached"] = True
+                return payload
+        payload = schema.view_payload(self.cfg, self.ctx(), group=group)
+        payload["cached"] = False
+        if self.cache_seconds > 0:
+            self.cache[key] = (now, payload)
+        return payload
+
+    def run_action(self, resource_id, action_id):
+        resource = schema.find(self.cfg, resource_id)
+        if resource is None:
+            return {"ok": False, "error": "资源不存在"}
+        allowed = {item["id"] for item in schema.allowed_actions(self.cfg, resource)}
+        if action_id not in allowed:
+            return {"ok": False, "error": "动作未在白名单内（{}）".format(action_id)}
+        kind = kinds.get(resource.get("kind"))
+        if kind is None:
+            return {"ok": False, "error": "未知 kind"}
+        started = time.monotonic()
+        try:
+            result = kind.action(resource, action_id, self.ctx())
+        except Exception as exc:  # noqa: BLE001
+            result = {"ok": False, "error": adapters.redact(exc, self.cfg)}
+        result.setdefault("ok", False)
+        result["resource"] = resource_id
+        result["action"] = action_id
+        result["duration_ms"] = int((time.monotonic() - started) * 1000)
+        if result.get("output"):
+            result["output"] = adapters.redact(result["output"], self.cfg)
+        if result.get("error"):
+            result["error"] = adapters.redact(result["error"], self.cfg)
+        self.cache.clear()  # 动作之后下次拉取重新算
+        return result
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="HIS 管理控制台（只读 + dry-run）")
+    parser = argparse.ArgumentParser(description="HIS 管理控制台（配置驱动，只读 + dry-run）")
     parser.add_argument("--config", default=str(ROOT / "config.json"), help="运行配置路径（不入库）")
+    parser.add_argument("--bind", default=None, help="覆盖 console.bind（本地调试用，可不写配置）")
+    parser.add_argument("--port", type=int, default=None, help="覆盖 console.port（本地调试用，可不写配置）")
     parser.add_argument("--hash-password", action="store_true", help="交互生成口令 hash 后退出")
+    parser.add_argument("--check-config", action="store_true", help="只校验配置后退出")
     args = parser.parse_args(argv)
+
+    kinds.load_all()
 
     if args.hash_password:
         password = getpass.getpass("新口令: ")
@@ -244,16 +287,37 @@ def main(argv=None):
         print(auth.hash_password(password))
         return 0
 
+    if args.check_config:
+        try:
+            cfg = schema.load(args.config)
+        except (OSError, ValueError) as exc:
+            print("配置读取失败: {}".format(exc), file=sys.stderr)
+            return 2
+        errors = schema.validate(cfg)
+        for item in errors:
+            print("[{}] {}".format(item["scope"], item["message"]))
+        print("资源 {} 条 / 分组 {} 个 / 问题 {} 条".format(
+            len(cfg.get("resources") or []), len(cfg.get("groups") or []), len(errors)))
+        return 1 if errors else 0
+
     missing = _env_ready()
     if missing:
         print("缺少环境变量: " + ", ".join(missing), file=sys.stderr)
         return 2
 
-    cfg = adapters.load_config(args.config)
-    bind = cfg.get("bind", "127.0.0.1")
-    port = int(cfg.get("port", 10067))
-    server = ThreadingHTTPServer((bind, port), ConsoleHandler)
-    server.cfg = cfg
+    cfg = schema.load(args.config)
+    console_cfg = cfg.setdefault("console", {})
+    if args.bind:
+        console_cfg["bind"] = args.bind
+    if args.port:
+        console_cfg["port"] = args.port
+    server = ConsoleServer(
+        ((cfg.get("console") or {}).get("bind", "127.0.0.1"),
+         int((cfg.get("console") or {}).get("port", 10067))),
+        ConsoleHandler,
+        cfg,
+    )
+    bind, port = server.server_address[:2]
     print("his-console listening on {}:{}".format(bind, port), file=sys.stderr)
     try:
         server.serve_forever()

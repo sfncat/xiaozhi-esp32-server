@@ -1,27 +1,133 @@
 # his-console · HIS 管理控制台
 
 > 定位：**管理面旁路**。只读看板 + dry-run 试跑，不进入语音数据链路，不改小智本体，不部署上游智控台。
-> 一期范围：`只读 + 试跑`；不真实推送、不启停服务、不在线改配置、不建统一事件库。
+> 形态：**配置驱动**。页面结构、分组、卡片、动作全部来自 `config.json`；接一个新业务只加一条配置。
 
-## 1. 能看什么 / 不能做什么
+## 1. 配置驱动是怎么回事
 
-| 页面 | 数据来源 | 一期能力 | 明确不做 |
+```
+config.json ──► schema.py（校验/归一化）
+                    │
+                    ├─ groups     侧栏与分页（顺序、显示、聚合）
+                    └─ resources  卡片：id / name / group / kind / spec / fields / actions
+                              │
+                              └─ kinds/<kind>.py   一类数据源的适配器
+                                        │
+                                        └─ 统一视图模型 state/metrics/sections/data
+                                                  │
+                                            static/app.js（通用渲染，不认识业务）
+```
+
+- **加业务（已有数据源类型）**：只在 `resources` 加一条。不动 Python、不动前端。
+- **加一类新数据源**：在 `kinds/` 加一个 `Kind` 子类并 `@register`。加文件，不改页面。
+- **改展示**：`fields` 用路径表达式从 kind 的产出里挑值（如 `data.cursors.schedule.seq`），不用改代码。
+- **改能点的动作**：`actions` 声明 + `console.allow_actions` 全局白名单，两层同时满足才出现按钮。
+
+### 内置 kind（12 个）
+
+| kind | 接什么 | 动作 | 典型用途 |
 |---|---|---|---|
-| 总览 | 各订阅状态 + 推送健康 + 端口探测 | 事件数、工具数、端口可达数、状态表 | 不判断业务正确性 |
-| 订阅 | `dailystack-bridge --status`、`cursor.json`、`events.jsonl`、`audit.log` | 看游标/事件数/最近事件/审计；`--dry-run --once` 试跑 | 不重置游标、不启停 unit、不真实拉取落盘 |
-| 推送 | 飞书网关 `/health`、dry-run URL、`culture_push.py` 无 `--push`、日志尾部 | 看规则健康、预览载荷、看历史日志 | **不点真实推送**（无 `push=1`、无 `--push`） |
-| 接入 | 插件源码 AST、MCP 配置、共享目录、端口、凭据存在性 | 工具名单、MCP 服务、禁用工具文件、端口、凭据 **是否配置** | 不显示凭据值、不读 manager-api 数据库、不在线改配置 |
-| 审计 | 配置文件列出的审计文件尾部 | 看订阅器写操作审计 | 本页自身只读请求不写审计（项目硬约束：只读不写） |
+| `dailystack_subscriber` | `subscriber.py --status` | `preview`（`--dry-run --once`） | DailyStack 订阅游标/事件 |
+| `notice_gateway` | HIS 通知出口的审计 / outbox / 价目表 | `probe` | 统一出口积压与上游可达 |
+| `http_endpoint` | 任意 HTTP 健康端点 | `probe` | HB、网关、外部业务服务 |
+| `tcp_port` | 任意 host:port | `probe` | 端口台账巡检 |
+| `log_tail` | 任意文本文件尾部 | — | cron / 网关日志 |
+| `count_file` | jsonl / 日志行数 | — | 事件积压量 |
+| `json_file` | JSON 快照 | — | 价目表、状态文件 |
+| `script_dryrun` | 命令（强制剥 `--push`） | `dry-run` | cron 脚本预览与排障 |
+| `plugin_dir` | 插件源码目录（AST） | — | 工具名单 |
+| `mcp_settings` | `.mcp_server_settings.json` | — | MCP 服务清单 |
+| `mcp_catalog` | 共享 MCP 目录（签 Bearer） | `probe` | 共享服务是否可达 |
+| `env_presence` | 环境变量名列表 | — | 凭据**是否存在** |
 
-`docs/design/信息收敛与记忆层-讨论稿-2026-12-13.md` 的统一事件层（DuckDB + markdown）**尚未实现**；本页直接读各源现状，不伪装成统一事件库。
+### 接入新业务：三步
 
-## 2. 端口
+```jsonc
+// 1) config.json 的 groups 里加一个分组（可选，也可复用已有分组）
+{ "id": "energy", "name": "能源", "note": "电表/逆变器采集" }
 
-默认 `10067`，绑定 `127.0.0.1`。这是**候选端口**：本机台账未见占用，正式部署前必须登记到 230 上的 `/etc/ha-ports.registry`（真实路径先 `readlink -f`），并同步 `docs/architecture.md` 服务矩阵。
+// 2) resources 里加一条，能复用 kind 就不要写代码
+{
+  "id": "solar-inverter",
+  "name": "光伏逆变器",
+  "group": "energy",
+  "kind": "http_endpoint",
+  "tags": ["Modbus", "采集"],
+  "spec": { "url": "http://192.168.5.60/status", "expect": 200, "timeout": 4 },
+  "fields": [
+    { "label": "状态码", "path": "data.status", "tone": "ok" },
+    { "label": "耗时", "path": "data.latency_ms" }
+  ],
+  "actions": ["probe"]
+}
+
+// 3) 校验并刷新页面
+//    python3 console_server.py --check-config --config config.json
+```
+
+只有当这个业务的数据**不是**文件/HTTP/TCP/命令这些形状时，才在 `kinds/` 加适配器：
+继承 `Kind`，实现 `build()`（返回 `state/detail/metrics/sections/data`），声明 `actions` 与 `params`。
+
+## 2. 页面
+
+| 分组（样例） | 来源 | 一期能力 | 明确不做 |
+|---|---|---|---|
+| 总览 | 全部资源的聚合（`kind: summary`） | KPI + 状态表，配置体检 | 不判断业务正确性 |
+| 订阅 | `dailystack-bridge --status`、`events.jsonl`、`audit.log` | 游标/事件数/尾部；`--dry-run --once` 试跑 | 不重置游标、不启停 unit |
+| 推送 | 通知出口审计/outbox/价目表、网关 `/health`、脚本 dry-run | 看积压、预览载荷、日志 | **不真推**（无 `push=1`、无 `--push`） |
+| 接入 | 插件源码 AST、MCP 配置、共享目录、端口、凭据 | 名单 / 服务 / 可达 / 存在性 | 不显示凭据值、不在线改配置 |
+
+统一事件层（DuckDB + markdown）**仍未实现**；本页直接读各源现状，不伪装成统一事件库。
+
+**状态语义**：`正常 / 告警 / 异常` 是对数据源的判定；`未知`（muted）专指**没有资格判定**——未配置、缺凭据、文件不存在，卡片上直接给原因，不混进 `异常`；`停用` 对应 `enabled:false`。
+
+## 3. 视觉与前端
+
+- 设计令牌来自 `ui-ux-pro-max --design-system`：**Minimalism & Swiss + 技术暗色**，`density 8/10`（8px 间距网格）、`motion 3/10`。
+- 令牌集中在 `static/style.css` 的 `:root`（`--bg/--card/--fg-dim/--accent/--warn/--bad`、`--s1..--s6`），改主题只改这一处。
+- **不引外网字体**：声明 `Fira Sans / Fira Code` 但保留系统栈兜底，内网无外网也能正常渲染；数字统一 `tabular-nums`。
+- 无障碍：跳转链接、`aria-current` 导航、`:focus-visible` 2px 环、`aria-live="polite"` 动作输出、`prefers-reduced-motion` 关闭动效、表格 `scope="col"`。
+- 响应式：≥900px 侧栏 + 卡片网格；<700px 总览自动从表格切卡片，避免横向裁切。
+- **零依赖**：无 npm / 无 CDN / 无构建；`app.js` 只认 `/api/schema` 与 `/api/view` 两个契约。
+
+## 4. 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/schema` | 分组、资源、kind 清单、配置体检结果 |
+| GET | `/api/view?group=&refresh=1` | 视图模型（服务端 8s 缓存，`refresh=1` 绕过） |
+| POST | `/api/action/<resource>/<action>` | 只跑白名单内只读动作 |
+| GET | `/api/session` · POST `/api/login` · `/api/logout` | 会话（HttpOnly + SameSite=Lax） |
+
+## 5. 运行
+
+### 5.1 本地运行（一条命令）
+
+```bash
+bash his-console/scripts/local-up.sh
+# → http://127.0.0.1:10067/
+```
+
+首次运行做三件事：交互设置管理口令（不回显，只落 `pbkdf2` hash）→ 生成会话密钥 → 把 `config.example.json` 复制成实例 `run/config.json` 并体检；随后前台起服务，`Ctrl-C` 停。
+
+| 变量 | 作用 |
+|---|---|
+| `HIS_CONSOLE_PORT` / `HIS_CONSOLE_BIND` | 覆盖端口/绑定（默认取配置：`127.0.0.1:10067`） |
+| `HIS_CONSOLE_PYTHON` | 指定解释器（默认优先主仓 `.venv`，回退系统 `python3`） |
+| `HIS_CONSOLE_ENV_FILE` | 凭据文件（默认 `~/.config/his-console/env`，600） |
+| `HIS_CONSOLE_CONFIG` | 运行配置（默认 `his-console/run/config.json`，不入库） |
+| `HIS_CONSOLE_EXTRA_ENV` | 追加一个 env 文件（如网关 `secrets/hb-notice.env`），本机试跑真实凭据时用 |
+| `HIS_CONSOLE_PASSWORD` | 非交互引导口令，仅首次生成 hash 用 |
+
+- 重置口令：删掉环境文件后重启脚本。
+- **env 值必须带引号**：`pbkdf2_sha256$200000$…` 里的 `$` 会被 shell 当变量展开（本地首次踩过；脚本已按单引号写入，systemd `EnvironmentFile=` 同样会剥引号）。
+- 本地缺凭据不是页面故障：`HIS_DAILYSTACK_TOKEN` 在 `/etc/his-dailystack.env`（root 600），普通用户进程读不到 —— 订阅卡片仍正常，只有「试跑」会返回缺 token；`XIAOZHI_MANAGER_SECRET` 缺失时共享 MCP 目录显示「未知 · 未探测」，不判成故障。
+
+### 5.2 部署（systemd，待上线）
+
+默认 `10067`，绑定 `127.0.0.1`。这是**候选端口**：正式部署前必须登记到 230 的 `/etc/ha-ports.registry`（真实路径先 `readlink -f`），并同步 `docs/architecture.md` 服务矩阵。
 
 > 已知网络问题：经 VIP `192.168.5.100` 访问 `23101/23102` 有 502；配置里的小智地址先用 `.231` 直连。
-
-## 3. 启动
 
 凭据只走受管位置（unit `Environment=` 或 `/etc/his-console.env` 600），**不要写进 `config.json` 或入库**。
 
@@ -30,46 +136,42 @@
 cd his-console
 python3 console_server.py --hash-password
 
-# 2) 准备 env 文件（示例，实际按部署路径）
+# 2) env 文件（600）—— 值统一加单引号，hash 里有 $
 sudo install -m 600 /dev/null /etc/his-console.env
-sudo tee /etc/his-console.env >/dev/null <<'EOF'
-HIS_CONSOLE_PASSWORD_HASH=pbkdf2_sha256$200000$...$...
-HIS_CONSOLE_SESSION_SECRET=<随机长字符串>
-XIAOZHI_MANAGER_SECRET=<manager-api.secret，仅查共享 MCP 目录用>
-HIS_DAILYSTACK_TOKEN=<订阅器运行所需，预览 dry-run 时继承>
-FEISHU_APP_ID=<飞书 dry-run 所需>
-FEISHU_APP_SECRET=<飞书 dry-run 所需>
-EOF
+# HIS_CONSOLE_PASSWORD_HASH='pbkdf2_sha256$…'
+# HIS_CONSOLE_SESSION_SECRET='…'
+# XIAOZHI_MANAGER_SECRET='…'   HIS_DAILYSTACK_TOKEN='…'   HB_NOTICE_TOKEN='…'
 
-# 3) 复制样例配置并填真实部署路径（config.json 不入库）
+# 3) 配置：样例 → 实例（config.json 不入库）
 cp config.example.json config.json
-# 编辑 config.json：subscriber_py / config / run_dir / log / mcp_settings / ports
+python3 console_server.py --check-config --config config.json   # 有问题逐条列出并返回 1
 
-# 4) 起服务（开发）
+# 4) 起服务
 set -a; . /etc/his-console.env; set +a
 python3 console_server.py --config /path/to/config.json
-
-# 5) 浏览器打开 http://127.0.0.1:10067/
+# http://127.0.0.1:10067/
 ```
 
-若要 LAN 访问，把 `bind` 改成 `0.0.0.0` 并前置 HTTPS；直接裸 HTTP 传管理口令只适合可信内网。会话 cookie 为 HttpOnly + SameSite=Lax，8 小时过期（可在配置改 `session_hours`）。
+`--bind` / `--port` 可临时覆盖配置里的监听地址（本地调试用；正式部署仍以配置文件为准）。
 
-## 4. 测试
+若要 LAN 访问，把 `console.bind` 改成 `0.0.0.0` 并前置 HTTPS；裸 HTTP 传管理口令只适合可信内网。
+
+## 6. 测试
 
 ```bash
 cd his-console
-../main/xiaozhi-server/.venv/bin/python -m pytest tests -q
+../main/xiaozhi-server/.venv/bin/python -m pytest tests -q     # 22 passed
 ```
 
-用例覆盖：口令/会话签名、插件工具 AST 提取、dry-run URL 永不带 `push`、凭据脱敏、订阅禁用时不做探测、订阅试跑只走 `--dry-run`。
+覆盖：口令/会话签名；脱敏与 `--push` 剥离与路径表达式；配置校验（未知 kind / 分组 / 重复 id / 缺 spec / 未知字段）；示例配置 0 问题；`fields` 覆盖指标；单资源异常不影响整页；动作白名单；`script_dryrun` 剥 push；`dailystack` 只走 `--dry-run --once`；`notice_gateway` outbox 积压；kind 重名检查；服务端动作越权拒绝；**缺凭据不算故障**（MCP 配置不存在 / 共享目录缺 secret → `muted`，不报 `bad`）。
 
-## 5. 开发纪律
+## 7. 开发纪律
 
-- **零依赖**：只用 Python 标准库 + 静态 HTML/JS/CSS。不建 venv、不 `pip install`；跑测试借用主仓 `.venv` 里的 pytest。
-- **只读优先**：新增接口默认只读；任何会改变生产状态的动作必须先过范围确认，并落持久审计（时间 + 来源 + 动作参数 + 结果，失败也记）。`status` / `probe` / dry-run 不写审计。
-- **真实推送与启停不做**：网关 URL 在代码里强制剔除 `push` 参数；脚本命令在代码里强制剔除 `--push`。不要加"顺便真推一下"的按钮。
-- **凭据不回显**：凭据只从环境变量读；页面只显示是否存在。所有外部输出经 `redact()` 脱敏。配置样例不得含真实 token / 资源 ID。
-- **端点配置化**：所有 IP / 端口 / 域名 / 路径走 `config.json`（规范 C10）；不要把地址写死进代码。
-- **不改上游**：不碰 `main/xiaozhi-server` 与 `main/manager-*`。需要新接口时先走规范三段式，不在这个子项目里偷改。
-- **工具名不手抄**：插件名单从源码 AST 读；页面按名称排序，因为注册表顺序跨进程会变（规范 §1.1）。
-- **部署变更要登记**：端口、unit、反代上线属部署变更，先在 `PROJECT_STATUS.md` 说明并记台账，再动真机。
+- **零依赖**：只用标准库 + 静态资源。不建 venv、不 `pip install`；测试借主仓 `.venv` 的 pytest。
+- **业务进配置，不进代码**：新业务默认只加 `config.json`；前端不得出现业务名/分组名硬编码。发现要改 `app.js` 才能接业务，说明 `kind` 抽象漏了一层，先补 kind。
+- **只读优先**：新增 kind 的动作默认只读；会改生产状态的动作要过范围确认 + 持久审计（时间/来源/参数/结果，失败也记），并在 `console.allow_write` 显式打开前一律拒绝。
+- **真实推送与启停不做**：URL 强制剔 `push` 参数、argv 强制剔 `--push`。不要加"顺便真推一下"的按钮。
+- **凭据不回显**：只从环境变量读、只显示是否存在；所有外部输出过 `adapters.redact()`；配置样例不得含真实 token。
+- **端点配置化**（规范 C10）：IP / 端口 / 路径全走 `spec`，代码里不写死地址。
+- **不改上游**：不碰 `main/xiaozhi-server` 与 `main/manager-*`。
+- **部署变更要登记**：端口、unit、反代上线先写 `PROJECT_STATUS.md` 并记台账，再动真机。

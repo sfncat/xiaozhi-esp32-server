@@ -62,7 +62,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 | rapidocr | 本地 OCR 服务（REST + MCP 单端口） | `rapidocr/` | 无 | `rapidocr/README.md`「开发纪律」 |
 | qwen | 222 模型层 Qwen3 LLM 部署（llama-server ×2） | `qwen/` | 无（跟 llama.cpp b13171） | `qwen/README.md`「开发纪律」 |
 | dailystack-bridge | DailyStack 日程/待买增量订阅 | `dailystack-bridge/` | 无 | `dailystack-bridge/README.md`「开发纪律」 |
-| his-console | HIS 管理控制台（只读 + dry-run） | `his-console/` | 无 | `his-console/README.md`「开发纪律」 |
+| his-console | HIS 管理控制台（**配置驱动**，只读 + dry-run） | `his-console/` | 无 | `his-console/README.md`「开发纪律」 |
 | voice | Android 语音入口 demo | `client/android/` | 自建 `0.x`（demo 用，不进 dl） | `client/android/README.md`「开发纪律」 |
 
 非代码目录：`docs/`（设计文档 + 上游文档）、`.tmp/`（过程产物）。

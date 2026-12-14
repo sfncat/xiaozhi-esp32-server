@@ -1,50 +1,88 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HIS 管理控制台</title>
-  <link rel="stylesheet" href="/static/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>HIS 管理控制台</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <div id="login" class="login-wrap hidden">
-    <form class="login-card" id="login-form">
-      <h1>HIS 管理控制台</h1>
-      <p class="muted">只读看板 + dry-run 试跑；不会真实推送、不会启停服务。</p>
-      <label for="password">管理口令</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required>
-      <button type="submit">登录</button>
-      <p id="login-error" class="error"></p>
-    </form>
-  </div>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.7M20 5v6h-6"/></symbol>
+  <symbol id="i-exit" viewBox="0 0 24 24"><path d="M15 18H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h9M14 12h8m-3-3 3 3-3 3"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm9 9-9 5-9-5m18 4-9 5-9-5"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4-3 7.5-7 9-4-1.5-7-5-7-9V6l7-3Z"/></symbol>
+</svg>
 
-  <div id="app" class="hidden">
+<a class="skip" href="#main">跳到主内容</a>
+
+<div id="login" class="login hidden">
+  <form class="login__card" id="login-form" novalidate>
+    <p class="login__eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>HIS 管理控制台</p>
+    <h1 class="login__title">管理口令</h1>
+    <p class="login__hint">只读看板 + dry-run 试跑：不真实推送、不启停服务。</p>
+    <label class="field">
+      <span>口令</span>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+    </label>
+    <button class="btn btn--primary" type="submit">登录</button>
+    <p id="login-error" class="login__error" role="alert"></p>
+  </form>
+</div>
+
+<div id="app" class="shell hidden">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand__mark"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></span>
+      <span class="brand__text">
+        <strong id="brand-title">HIS 管理控制台</strong>
+        <small id="brand-sub">配置驱动</small>
+      </span>
+    </div>
+    <nav class="nav" id="nav" aria-label="资源分组"></nav>
+    <div class="sidebar__foot">
+      <p id="scope-note" class="tiny">只读 + dry-run</p>
+      <button id="logout" class="btn btn--ghost btn--sm" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#i-exit"/></svg>退出
+      </button>
+    </div>
+  </aside>
+
+  <div class="content">
     <header class="topbar">
-      <div>
-        <h1>HIS 管理控制台</h1>
-        <p class="muted">订阅 / 推送 / 接入 · <span id="scope-note">只读 + dry-run</span></p>
+      <div class="topbar__titles">
+        <h1 id="view-title">总览</h1>
+        <p id="view-note" class="tiny"></p>
       </div>
-      <button id="logout" class="ghost">退出</button>
+      <div class="topbar__actions">
+        <label class="search">
+          <span class="visually-hidden">筛选资源</span>
+          <input id="filter" type="search" placeholder="筛选资源 / 标签" autocomplete="off">
+        </label>
+        <span id="stamp" class="tiny"></span>
+        <button id="refresh" class="btn btn--sm" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新
+        </button>
+      </div>
     </header>
 
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="overview">总览</button>
-      <button class="tab" data-tab="subscriptions">订阅</button>
-      <button class="tab" data-tab="pushes">推送</button>
-      <button class="tab" data-tab="access">接入</button>
-      <button class="tab" data-tab="audit">审计</button>
-    </nav>
-
-    <main>
-      <section class="panel tab-panel active" id="tab-overview"></section>
-      <section class="panel tab-panel" id="tab-subscriptions"></section>
-      <section class="panel tab-panel" id="tab-pushes"></section>
-      <section class="panel tab-panel" id="tab-access"></section>
-      <section class="panel tab-panel" id="tab-audit"></section>
+    <main id="main" tabindex="-1">
+      <div id="config-health" class="banner hidden" role="status"></div>
+      <div id="kpis" class="kpis"></div>
+      <div id="cards" class="cards"></div>
+      <p id="empty" class="empty hidden">没有匹配的资源。</p>
     </main>
-    <footer class="muted footer">管理面旁路，不在语音数据链路上 · 所有输出已做凭据脱敏</footer>
-  </div>
 
-  <script src="/static/app.js"></script>
+    <footer class="foot tiny">
+      管理面旁路，不在语音数据链路上 · 凭据只显示存在性 · 动作全部为只读 / dry-run
+    </footer>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
 </body>
 </html>

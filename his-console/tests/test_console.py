@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -6,6 +7,22 @@ from unittest import mock
 
 import adapters
 import auth
+import kinds
+import schema
+
+
+def write_cfg(tmp, payload):
+    path = Path(tmp) / "config.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return str(path)
+
+
+def base_cfg(resources, groups=None):
+    return {
+        "console": {"title": "T", "allow_actions": ["probe", "preview", "dry-run"], "allow_write": False},
+        "groups": groups or [{"id": "g1", "name": "G1"}],
+        "resources": resources,
+    }
 
 
 class AuthTests(unittest.TestCase):
@@ -20,82 +37,225 @@ class AuthTests(unittest.TestCase):
         token = auth.sign_session(secret, "admin", 2)
         self.assertEqual(auth.verify_session(secret, token), "admin")
         self.assertIsNone(auth.verify_session("other-secret", token))
-        expired = auth.sign_session(secret, "admin", -1)
-        self.assertIsNone(auth.verify_session(secret, expired))
+        self.assertIsNone(auth.verify_session(secret, auth.sign_session(secret, "admin", -1)))
 
 
-class AdapterTests(unittest.TestCase):
+class PrimerTests(unittest.TestCase):
     def test_extract_plugin_functions_from_ast(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "demo.py"
-            path.write_text(
+            Path(tmp, "demo.py").write_text(
                 "from plugins_func.register import register_function\n"
-                "@register_function('get_a')\n"
-                "def a():\n    pass\n"
-                "@register_function(name='get_b')\n"
-                "def b():\n    pass\n"
-                "@other_decorator\n"
-                "def c():\n    pass\n",
+                "@register_function('get_a')\ndef a():\n    pass\n"
+                "@register_function(name='get_b')\ndef b():\n    pass\n"
+                "@other\ndef c():\n    pass\n",
                 encoding="utf-8",
             )
             self.assertEqual(adapters.extract_plugin_functions(tmp), ["get_a", "get_b"])
 
-    def test_preview_url_never_carries_push(self):
-        pusher = {
-            "base_url": "http://127.0.0.1:8787/",
-            "path": "/expo/notify",
-            "url_param": "url",
-            "url_value": "https://example.test/base?table=t1",
-            "params": {"open_days": "7", "push": "1", "push_mode": "1"},
-        }
-        url = adapters.build_preview_url(pusher)
-        self.assertIn("open_days=7", url)
-        self.assertNotIn("push=", url)
-        with self.assertRaises(ValueError):
-            adapters.build_preview_url({"base_url": "file:///tmp", "path": "/x"})
-
-    def test_redact_hides_known_credential(self):
+    def test_redact_hides_known_credential_and_bearer(self):
         with mock.patch.dict(os.environ, {"HIS_DAILYSTACK_TOKEN": "super-secret-value"}):
-            cfg = {"access": {"credential_envs": ["HIS_DAILYSTACK_TOKEN"]}}
+            cfg = {"console": {"secret_envs": ["HIS_DAILYSTACK_TOKEN"]}}
             text = adapters.redact("Authorization: Bearer abc.def token=super-secret-value", cfg)
-            self.assertNotIn("super-secret-value", text)
-            self.assertNotIn("abc.def", text)
+        self.assertNotIn("super-secret-value", text)
+        self.assertNotIn("abc.def", text)
 
-    def test_disabled_subscription_is_not_probed(self):
-        cfg = {"subscriptions": [{"id": "x", "kind": "dailystack", "enabled": False}]}
-        with mock.patch.object(adapters, "run_command") as call:
-            items = adapters.get_subscriptions(cfg)
-        self.assertEqual(items[0]["state"], "disabled")
-        call.assert_not_called()
+    def test_strip_forbidden_removes_push_variants(self):
+        argv = adapters.strip_forbidden(
+            ["python3", "x.py", "--push", "--push=1", "--dry", "push=1"]
+        )
+        self.assertEqual(argv, ["python3", "x.py", "--dry", "push=1"])
 
-    def test_preview_pusher_script_strips_push_variants(self):
-        item = {
-            "id": "culture", "kind": "script", "enabled": True,
-            "argv": ["python3", "culture_push.py", "--push", "--push=1", "--dry"],
-        }
-        with mock.patch.object(
-            adapters, "run_command",
-            return_value={"ok": True, "rc": 0, "stdout": "", "stderr": ""},
-        ) as call:
-            adapters.preview_pusher({"pushers": [item]}, "culture")
+    def test_path_get_nested_and_missing(self):
+        data = {"data": {"cursors": [{"seq": 5}], "mode": "sse"}}
+        self.assertEqual(adapters.path_get(data, "data.cursors.0.seq"), 5)
+        self.assertEqual(adapters.path_get(data, "data.mode"), "sse")
+        self.assertIsNone(adapters.path_get(data, "data.nope.deep"))
+
+
+class SchemaTests(unittest.TestCase):
+    def test_validate_flags_unknown_kind_and_group(self):
+        cfg = base_cfg([
+            {"id": "a", "name": "A", "group": "nope", "kind": "not_a_kind", "spec": {}},
+            {"id": "a", "name": "A2", "group": "g1", "kind": "tcp_port", "spec": {}},
+        ])
+        messages = " ".join(item["message"] for item in schema.validate(cfg))
+        self.assertIn("未知 kind", messages)
+        self.assertIn("group=nope", messages)
+        self.assertIn("id 重复", messages)
+        self.assertIn("spec.host", messages)
+
+    def test_validate_accepts_example_config(self):
+        cfg = schema.load(str(Path(__file__).resolve().parent.parent / "config.example.json"))
+        self.assertEqual(schema.validate(cfg), [])
+
+    def test_unknown_field_is_reported(self):
+        cfg = base_cfg([{"id": "a", "name": "A", "group": "g1", "kind": "tcp_port",
+                         "spec": {"host": "127.0.0.1", "port": 1}, "purple": 1}])
+        self.assertIn("未知字段", " ".join(x["message"] for x in schema.validate(cfg)))
+
+    def test_fields_override_metrics(self):
+        cfg = schema.load(write_cfg(tempfile.mkdtemp(), base_cfg([
+            {
+                "id": "a", "name": "A", "group": "g1", "kind": "tcp_port", "enabled": True,
+                "spec": {"host": "127.0.0.1", "port": 1},
+                "fields": [{"label": "自定义", "path": "data.open", "tone": "ok"}],
+            }
+        ])))
+        with mock.patch.object(adapters, "probe_tcp", return_value=(True, 3)):
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["metrics"], [{"label": "自定义", "value": "是", "tone": "ok", "hint": ""}])
+
+    def test_disabled_resource_skips_kind(self):
+        cfg = base_cfg([{"id": "a", "name": "A", "group": "g1", "kind": "tcp_port",
+                         "enabled": False, "spec": {"host": "h", "port": 1}}])
+        with mock.patch.object(adapters, "probe_tcp") as probe:
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "disabled")
+        probe.assert_not_called()
+
+    def test_action_whitelist_requires_global_allow_and_readonly(self):
+        cfg = base_cfg([
+            {"id": "a", "name": "A", "group": "g1", "kind": "script_dryrun",
+             "spec": {"argv": ["true"]}},
+        ])
+        ids = [a["id"] for a in schema.allowed_actions(cfg, cfg["resources"][0])]
+        self.assertEqual(ids, ["dry-run"])
+
+        cfg["console"]["allow_actions"] = []
+        self.assertEqual(schema.allowed_actions(cfg, cfg["resources"][0]), [])
+
+    def test_error_is_isolated_per_resource(self):
+        cfg = base_cfg([
+            {"id": "a", "name": "A", "group": "g1", "kind": "tcp_port",
+             "spec": {"host": "127.0.0.1", "port": 1}},
+            {"id": "b", "name": "B", "group": "g1", "kind": "tcp_port",
+             "spec": {"host": "127.0.0.1", "port": 2}},
+        ])
+        with mock.patch.object(adapters, "probe_tcp", side_effect=[(True, 1), RuntimeError("boom")]):
+            payload = schema.view_payload(cfg, {"cfg": cfg})
+        by_id = {item["id"]: item for item in payload["resources"]}
+        self.assertEqual(by_id["a"]["state"], "ok")
+        self.assertEqual(by_id["b"]["state"], "error")
+        self.assertIn("boom", by_id["b"]["detail"])
+
+
+class KindTests(unittest.TestCase):
+    def test_script_dryrun_strips_push_from_argv(self):
+        cfg = base_cfg([{
+            "id": "m", "name": "M", "group": "g1", "kind": "script_dryrun",
+            "spec": {"argv": ["python3", "notifier.py", "--push"]},
+        }])
+        resource = cfg["resources"][0]
+        with mock.patch.object(adapters, "run_command",
+                               return_value={"ok": True, "rc": 0, "stdout": "", "stderr": ""}) as call:
+            result = kinds.get("script_dryrun").action(resource, "dry-run", {"cfg": cfg})
         argv = call.call_args.args[0]
         self.assertNotIn("--push", argv)
-        self.assertNotIn("--push=1", argv)
-        self.assertIn("--dry", argv)
+        self.assertTrue(result["ok"])
 
-    def test_preview_subscription_uses_dry_run(self):
-        item = {
-            "id": "ds", "kind": "dailystack", "enabled": True,
-            "python": "python3", "subscriber_py": "/tmp/subscriber.py",
-            "config": "/tmp/config.json",
-        }
-        with mock.patch.object(adapters.os.path, "isfile", return_value=True), \
-             mock.patch.object(adapters, "run_command", return_value={"ok": True, "rc": 0, "stdout": "{}", "stderr": ""}) as call:
-            result = adapters.preview_subscription({"subscriptions": [item]}, "ds")
+    def test_dailystack_preview_uses_dry_run_once(self):
+        cfg = base_cfg([{
+            "id": "ds", "name": "DS", "group": "g1", "kind": "dailystack_subscriber",
+            "spec": {"python": "python3", "subscriber_py": "/tmp/sub.py", "config": "/tmp/c.json"},
+        }])
+        with mock.patch.object(adapters, "run_command",
+                               return_value={"ok": True, "rc": 0, "stdout": "{}", "stderr": ""}) as call:
+            kinds.get("dailystack_subscriber").action(cfg["resources"][0], "preview", {"cfg": cfg})
         argv = call.call_args.args[0]
         self.assertIn("--dry-run", argv)
+        self.assertIn("--once", argv)
         self.assertNotIn("--daemon", argv)
-        self.assertTrue(result["ok"])
+
+    def test_dailystack_status_metrics_from_json(self):
+        cfg = base_cfg([{
+            "id": "ds", "name": "DS", "group": "g1", "kind": "dailystack_subscriber",
+            "spec": {"python": "python3", "subscriber_py": "/tmp/sub.py",
+                     "config": "/tmp/c.json", "run_dir": "/tmp/none"},
+        }])
+        status = {"event_count": 96, "cursors": {"schedule": {"seq": 204}, "shopping": {"seq": 205}},
+                  "mode": "sse"}
+        with mock.patch.object(adapters.os.path, "isfile", return_value=True), \
+             mock.patch.object(adapters, "run_command",
+                               return_value={"ok": True, "rc": 0,
+                                             "stdout": json.dumps(status), "stderr": ""}):
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        labels = {m["label"]: m["value"] for m in view["metrics"]}
+        self.assertEqual(labels["事件总数"], 96)
+        self.assertIn("schedule=204", labels["游标"])
+        self.assertEqual(view["state"], "ok")
+
+    def test_notice_gateway_reports_outbox_backlog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audit = Path(tmp, "audit.log")
+            audit.write_text("a\nb\n", encoding="utf-8")
+            outbox = Path(tmp, "outbox.jsonl")
+            outbox.write_text('{"id":1}\n{"id":2}\n', encoding="utf-8")
+            cfg = base_cfg([{
+                "id": "n", "name": "N", "group": "g1", "kind": "notice_gateway",
+                "spec": {"audit_path": str(audit), "outbox_path": str(outbox)},
+            }])
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        metrics = {m["label"]: m for m in view["metrics"]}
+        self.assertEqual(metrics["待补发(outbox)"]["value"], 2)
+        self.assertEqual(metrics["待补发(outbox)"]["tone"], "warn")
+
+    def test_http_endpoint_expect_mismatch_is_bad(self):
+        cfg = base_cfg([{
+            "id": "h", "name": "H", "group": "g1", "kind": "http_endpoint",
+            "spec": {"url": "http://127.0.0.1:1/health", "expect": 200},
+        }])
+        with mock.patch.object(adapters, "http_get",
+                               return_value={"ok": False, "status": 502, "body": "bad gateway",
+                                             "latency_ms": 9}):
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "bad")
+        self.assertIn("502", view["detail"])
+
+    def test_mcp_settings_missing_file_is_muted(self):
+        cfg = base_cfg([{
+            "id": "m", "name": "M", "group": "g1", "kind": "mcp_settings",
+            "spec": {"path": "/tmp/definitely-missing-mcp-settings.json"},
+        }])
+        view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "muted")
+        self.assertIn("未配置", view["detail"])
+
+    def test_mcp_catalog_without_secret_is_muted(self):
+        cfg = base_cfg([{
+            "id": "c", "name": "C", "group": "g1", "kind": "mcp_catalog",
+            "spec": {"url": "http://127.0.0.1:1/catalog", "secret_env": "HIS_TEST_MISSING_SECRET"},
+            "actions": ["probe"],
+        }])
+        os.environ.pop("HIS_TEST_MISSING_SECRET", None)
+        view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        result = kinds.get("mcp_catalog").action(cfg["resources"][0], "probe", {"cfg": cfg})
+        self.assertEqual(view["state"], "muted")
+        self.assertIn("未探测", view["detail"])
+        self.assertFalse(result["ok"])
+        self.assertIn("HIS_TEST_MISSING_SECRET", result["error"])
+
+    def test_kind_registry_has_no_duplicate_names(self):
+        self.assertGreaterEqual(len(kinds.KINDS), 10)
+        names = [item["name"] for item in kinds.describe()]
+        self.assertEqual(len(names), len(set(names)))
+
+
+class ServerTests(unittest.TestCase):
+    def test_run_action_rejects_action_outside_whitelist(self):
+        import console_server
+
+        cfg = base_cfg([{
+            "id": "s", "name": "S", "group": "g1", "kind": "script_dryrun",
+            "spec": {"argv": ["true"]},
+        }])
+        server = console_server.ConsoleServer(("127.0.0.1", 0), console_server.ConsoleHandler, cfg)
+        try:
+            result = server.run_action("s", "push")
+            self.assertFalse(result["ok"])
+            self.assertIn("白名单", result["error"])
+            self.assertFalse(server.run_action("missing", "dry-run")["ok"])
+        finally:
+            server.server_close()
 
 
 if __name__ == "__main__":
