@@ -143,7 +143,7 @@ ping 只当闹钟，不当数据源，那时才需要接收端点。
 - `run/events.jsonl`：归一化事件追加写 + `fsync`；删除事件 `deleted=true` 且无 `payload`。
 - `run/audit.log`：`poll` 成功/失败都记时间、来源、参数与结果；`--dry-run` / `--status` 不写。
 
-命令（`HIS_DAILYSTACK_TOKEN` 仍待换发，见 §6 第 1 条）：
+命令（`HIS_DAILYSTACK_TOKEN` 已于 2026-12-14 22:35 换发并上线，见 §8.3）：
 
 ```bash
 python3 subscriber.py --config /path/to/config.json --dry-run --once   # 只读试跑
@@ -154,3 +154,39 @@ python3 subscriber.py --config /path/to/config.json --status            # 只读
 
 离线用例 8 例：`cd main/xiaozhi-server && .venv/bin/python -m pytest ../../dailystack-bridge/tests -q`
 （假 client，不联网、不碰真实 token；2026-12-14 实测 8 passed）。
+
+### 8.3 上线实况（2026-12-14 22:35）
+
+令牌由用户直接下发，订阅器随即部署上线（**未走** `/api/auth/token/legacy` 换发，故令牌是**全权限**，
+详见 `dailystack-bridge/README.md` §2.2）。
+
+| 项 | 实值 |
+|---|---|
+| 部署机 / 目录 | 231；`/home/kali/t2/testspace/his-dailystack/`（`config.json` + `run/`） |
+| unit | `his-dailystack-subscriber.service`，`active` + `enabled`，`NRestarts=0` |
+| 凭据 | `/etc/his-dailystack.env`（600 root:root），只含 `HIS_DAILYSTACK_TOKEN` |
+| 上游 | DS VIP `http://192.168.5.100:10052`，`version=1.9.2` |
+
+实拉结果（`--dry-run` 与正式 `--once` 两轮一致）：**96 条事件**，归一化后
+schedule 62 upsert + 33 delete、shopping 1 upsert；游标 schedule `→204`、shopping `→205`。
+`recordId` / `日期` / `内容` / `状态` 等字段形状与 §4 一致，`mergePlan()` 口径生效
+（`种类=="记录"` 或 `状态=="已记录"` → `item_kind="note"`，其余 `done=(状态=="已完成")`）。
+
+已验证的四个口径：
+
+| 验证项 | 结果 |
+|---|---|
+| 幂等 | 连续 3 轮空轮询（30s 间隔）事件数恒 96，游标不动，审计每轮一条 `ok` |
+| 位点持久化 | `systemctl restart` 后 PID 变、事件数仍 96、游标仍 204/205 → 重启续拉不重放 |
+| 失败不推进 | `poll_once` 异常分支只写审计不提交游标（离线用例覆盖） |
+| 审计 | `run/audit.log` 记录时间 / 来源 / 游标 / 事件数；失败也记；`--dry-run` `--status` 不写 |
+
+**未实测**：DS 端写入一条日程后本订阅器的**增量落盘**路径（避免污染真实日程库，用户可自行验）。
+**未做**：SSE 主通道（需求单 09 §八 的 V-4/V-6）—— 当前 30s 轮询已满足分钟级需求，
+按 §8.1「将来要秒级再做 ping + 回拉」的约定，本轮不接。
+
+```bash
+# 用户侧自验增量（在 DS 网页加一条日程后，30s 内应看到新事件）
+wc -l /home/kali/t2/testspace/his-dailystack/run/events.jsonl
+tail -3 /home/kali/t2/testspace/his-dailystack/run/events.jsonl
+```

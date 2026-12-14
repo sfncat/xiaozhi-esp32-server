@@ -23,10 +23,12 @@ HIS 收到后仍按游标回拉（ping 只当闹钟，不当真相），那时�
 
 ```bash
 # 1) 换 token：需要 DailyStack 入口密码，明文只下发一次（库存 SHA256，丢了只能重换）
-curl -s -X POST http://192.168.5.100:10052/api/auth/token \
+#    注意：DS 1.9 起 /api/auth/token 只认会话 Cookie，脚本换发走向后兼容入口
+curl -s -X POST http://192.168.5.100:10052/api/auth/token/legacy \
   -H 'Content-Type: application/json' \
   -d '{"password":"<入口密码>","deviceName":"homeinfoserver-ds-bridge"}'
 # 把返回的 token 放进 unit Environment=HIS_DAILYSTACK_TOKEN=... 或 /etc/his-dailystack.env（600）
+#    可选 scope：{"read":["<库ID>"],"write":[]} 换出最小权限令牌（见 §5 权限现状）
 
 # 2) 先只读试跑：拉一轮、打印事件、不写任何文件
 HIS_DAILYSTACK_TOKEN=... python3 subscriber.py --config /path/to/config.json --dry-run --once
@@ -41,8 +43,42 @@ python3 subscriber.py --config /path/to/config.json --daemon
 python3 subscriber.py --config /path/to/config.json --status
 ```
 
-`systemd/his-dailystack-subscriber.service` 是 unit 样例：`EnvironmentFile=/etc/his-dailystack.env`，
-实际配置路径按部署机改；**未部署**，要上线先按项目纪律说明并确认。`--status` 是只读，不写审计。
+`systemd/his-dailystack-subscriber.service` 是 unit 样例：`EnvironmentFile=/etc/his-dailystack.env`。
+`--status` 是只读，不写审计。
+
+### 2.1 上线实况（2026-12-14 22:35 已部署）
+
+| 项 | 实值 |
+|---|---|
+| 部署机 | 231（`kali-G751JL`），HIS 本体同机 |
+| 部署目录 | `/home/kali/t2/testspace/his-dailystack/`（`config.json` + `run/`，不入库） |
+| 代码来源 | 仓库 `workspace/homeinfoserver/dailystack-bridge/subscriber.py`（unit 直接跑仓库代码） |
+| systemd unit | `his-dailystack-subscriber.service`（`/etc/systemd/system/`），`active` + `enabled` |
+| 凭据 | `/etc/his-dailystack.env`，`600 root:root`，只含 `HIS_DAILYSTACK_TOKEN` |
+| 落盘 | `run/events.jsonl`（96 条历史事件）、`run/cursor.json`（schedule 204 / shopping 205）、`run/audit.log` |
+| 上游 | DS VIP `http://192.168.5.100:10052`（1.9.2） |
+
+```bash
+# 运维三件（沙箱内 systemctl 不可用，走 222 跳板）
+ssh linux222 'ssh linux231 "sudo -n systemctl status his-dailystack-subscriber.service"'
+ssh linux222 'ssh linux231 "sudo -n systemctl restart his-dailystack-subscriber.service"'
+ssh linux222 'ssh linux231 "journalctl -u his-dailystack-subscriber.service -n 20 --no-pager"'
+```
+
+### 2.2 权限现状（2026-12-14 实测，与设计意图有偏差）
+
+现役令牌 `wbk_IfA…`（设备令牌，`GET /api/scope` 实测）：
+
+| scope | 实际覆盖 |
+|---|---|
+| `read` | 4 个库：`17ASVTsXiY0hEmtmNlRCLE`、`kfcOwpte1qIqLkJaUI4Tnf`、`qc474m7rUNsB79z4mtmK3l`、`GorXQWlmsUatFm8uNnwt3h` |
+| `write` | **同上 4 个库（含 write）** |
+
+需求单 09 的 S3 期望是「只读两库、`write=[]`」的最小权限令牌，**现役令牌是全权限**，比设计意图宽。
+实际影响有限：HIS 侧 `config.json` 只配了 schedule / shopping 两库，订阅器不会碰另外两个库；
+但令牌一旦泄露，攻击面覆盖记账 / 健康两库。
+**改进路径**：用 `POST /api/auth/token/legacy` 传 `scope={"read":["kfcOwpte1qIqLkJaUI4Tnf","qc474m7rUNsB79z4mtmK3l"],"write":[]}`
+重换一枚只读令牌，替换 `/etc/his-dailystack.env` 后重启 unit 即可（换发需要入口密码，不在 HIS 侧）。
 
 ## 3. 产出
 

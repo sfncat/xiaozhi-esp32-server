@@ -248,3 +248,31 @@ DS 提交 `ddfc718`（指南 v1.3），`server.py` 无改动，线上 `/api/heal
 **残留 P2（不阻断）**：v1.3 的「连续 gap 降级为每库一条 SSE + 各自位点」只写在注释里，示例代码未实现 gap 计数器或分连接逻辑；照抄示例者不应误以为已有自动降级。实际按库过滤 + max 口径下，连续 gap 只在「追平期间新写入 >256」出现，而 `catch_up()` 会推进位点，故该兜底当前不必要。
 
 HIS 侧结论不变：可开始接，但先做带令牌实连 V-4/V-5/V-6；`pull` 继续做启动追平与 `gap` 补洞兜底；仍未改代码、未换令牌、未部署。
+
+### 四次回执（2026-12-14 22:35）：HIS 侧令牌已到位，订阅器已上线
+
+令牌由用户直接下发（设备令牌，前缀 `wbk_` 与 `server.py:454` 的 `TOKEN_PREFIX` 一致）。HIS 侧随即上线 `dailystack-bridge` 订阅器，走 **pull 游标方案**（30s 轮询）。
+
+**带令牌实连结果**：
+
+| 探针 | 结果 |
+|---|---|
+| `GET /api/health`（VIP `:10052`） | `{"ok":true,"version":"1.9.2"}` |
+| `GET /api/scope` + Bearer | `{"kind":"device","scope":{"read":[4 库],"write":[4 库]}}` |
+| `POST /api/sync/pull` + Bearer（schedule 库） | 200，`changes` / `nextSeq` / `hasMore` 形状与契约一致 |
+| 首轮全量拉取（`since=0`） | **96 条**：schedule 62 upsert + 33 delete、shopping 1 upsert |
+| 游标落点 | schedule `→204`、shopping `→205`（每库独立位点，符合 D-12 口径） |
+| 幂等 | 连续 3 轮空轮询，事件数恒 96、游标不动 |
+| 重启续拉 | `systemctl restart` 后事件数 / 游标均不变，不重放 |
+
+**HIS 侧现状**：231 上 `his-dailystack-subscriber.service` active + enabled，事件流落 `run/events.jsonl`，
+位点 `run/cursor.json`，审计 `run/audit.log`。每库一个 `seq` 位点，**不采用**指南 §5 的单全局 seq（D-12）。
+
+**SSE 主通道本轮未接**：30s 轮询已满足日程 / 待买的分钟级需求；按 §8.1 的约定，将来要秒级再加
+「ping + 回拉」，届时再按 D-14 的 `max` 口径实现。因此需求单 §八 的 V-4 / V-6（SSE 实连）**尚未执行**，
+`pull` 已按预期兼作启动追平与 gap 兜底。
+
+**一条事实反馈（不构成需求）**：现役令牌是**全权限**设备令牌（read + write 均覆盖 4 库），
+不是 §一 S3 期望的「只读两库、`write=[]`」最小权限令牌 —— 因为本次令牌是直接下发，未经
+`/api/auth/token/legacy` 换发。HIS 侧通过 `config.json` 只订阅两库，实际访问面不扩；
+但若要拿到最小权限令牌，仍需用 legacy 入口传 `scope` 换发（D-5 已交付该能力），前提是拿到入口密码。
