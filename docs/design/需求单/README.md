@@ -34,7 +34,7 @@
 | `06-PaddleOCR-批量与并发.md` | ~~PaddleOCR / `58:10201`~~ **已作废**（2026-12-13 起 OCR 统一 222:20003） | P2 | O-1~O-3 | 拿不到置信度；排队会把语音链路拖死（留档参考） |
 | `07-netinv与ha-toolkit-资产只读.md` | netinv `10059` / ha-toolkit `10050` | P2 | N-1/N-2 | 只能爬 HTML，对方改版即静默坏掉 |
 | `08-homebrief-notice-level与优先级淘汰.md` | homebrief panel / `10060` | **P0** | H-4 / H-5 / H-6 | 通知区 20 条上限按最早到期淘汰，时效最强的 red 卡必被挤掉 |
-| `09-DailyStack-订阅scope与SSE对接.md` | DailyStack / `10052`（1.9.2 scope + SSE） | **P0**（DS 已交付 D-4~D-14，全部收口） | D-4~D-10、D-11~D-13、D-14（均已收口） | 原阻塞已解除；HIS 待实连接入，三次复核见该文 §八 |
+| `09-DailyStack-订阅scope与SSE对接.md` | DailyStack / `10052`（1.9.2 scope + SSE） | **P0**（DS 已交付 D-4~D-14，全部收口） | D-4~D-10、D-11~D-13、D-14（均已收口） | 原阻塞已解除；**HIS 已实连接入并上线**（SSE 主通道 + pull 兜底），五次回执见该文 |
 | `10-homebrief-通知配额与档位分配.md` | homebrief panel / `10060` | **P0** | H-8 / H-9 / H-10 | 等级配额写死（`NOTICE_LEVEL_QUOTA` 常量）→ 每日重推的卡把 72h 长命卡顶掉；`HB_NOTICE_TOKEN` 未分发（旧单曾要求不发）；活动过期兜底整条丢弃通知 |
 
 ## 2. 优先级定义

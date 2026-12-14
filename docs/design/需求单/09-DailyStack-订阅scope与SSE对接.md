@@ -180,6 +180,11 @@ curl -s -X POST "$DS_BASE/api/auth/token/legacy" -H 'Content-Type: application/j
 
 ## 七、HIS 侧承诺 / 回退路径
 
+> **2026-12-14 23:03 现状标注**：第 2 条**已兑现**（V-4 通过，SSE 已接成主通道）；
+> 第 3 条**未兑现** —— 令牌由用户直接下发（设备令牌），**未走 `/api/auth/token/legacy` 换发**，
+> 故仍是全权限令牌，也未吊销。收紧需 DailyStack 入口密码（入口密码不在 HIS 侧），HIS 侧无法自行完成。
+> 其余各条按原承诺执行。
+
 - 在 D-4 / D-5 落地前，HIS 保持 **30s `pull` 轮询 + legacy 全权限令牌**（仅本地 README 修换令牌路径），不接 SSE、不部署。
 - D-4 落地且 V-4 通过后，HIS 才把 SSE 接成主通道；pull 保留为启动追平与断连补洞的兜底。
 - D-5 落地后，HIS 把令牌换成 scope 锁死两库只读的受限令牌，全权限令牌停用并吊销。

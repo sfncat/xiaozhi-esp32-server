@@ -95,7 +95,11 @@ get_schedule(scope: today|week|overdue, list?: 生活|工作|家庭|个人)
 
 ## 6. 要拍板的四件
 
-1. **token 怎么发**：谁去跑一次 `/api/auth/token`（要输入 DailyStack 入口密码）。
+> **2026-12-14 更新**：第 1 条（token 怎么发）**已拍板并落地** —— 令牌由用户直接下发
+> （设备令牌 `wbk_…`），HIS 侧走 `HIS_DAILYSTACK_TOKEN` 环境变量 + `/etc/his-dailystack.env`（600），
+> 已上线（见 §8.3）。第 2 条按「先拉全量」执行。第 3、4 条仍未拍板。
+
+1. ~~**token 怎么发**：谁去跑一次 `/api/auth/token`（要输入 DailyStack 入口密码）。~~
    放哪**已有先例可循**：`homebrief/panel` 的 `DailyStackClient` 用环境变量
    `HB_DAILYSTACK_URL` / `HB_DAILYSTACK_TOKEN` / `HB_DAILYSTACK_DB`（`timeout=3s`、`TTL=15s`、
    失败沿用最后一次成功快照）。本项目建议同款口径（`HIS_DAILYSTACK_TOKEN`），
@@ -110,12 +114,13 @@ get_schedule(scope: today|week|overdue, list?: 生活|工作|家庭|个人)
 - 汇总层形态（还没定）：`docs/architecture.md` §5 第 1 条
 - 插件 vs MCP 的判据：`docs/design/小智二次开发规范.md` §3.0
 
-## 8. 增量订阅（2026-12-14 拍板：HIS 拉游标，DS 零改动）
+## 8. 增量订阅（2026-12-14 拍板：HIS 当订阅方，DS 零改动；23:03 切 SSE 主通道）
 
 ### 8.1 结论
 
 日程 / 待买的增量获取**不做 DS 订阅注册表 + webhook，也不做 DS 直推 + HIS 接收端点**：
-直接复用 DailyStack **已有的** `GET|POST /api/sync/pull?since=<seq>&databaseId=<id>`。
+直接复用 DailyStack **已有的**两条订阅原语 —— `GET|POST /api/sync/pull?since=<seq>&databaseId=<id>`
+（游标拉取）与 `GET /api/sync/events?databaseId=<id>&since=<seq>`（**SSE 订阅**，1.9.2 起可用）。
 HIS 侧保存 `seq` 位点，两类库各拉一条游标，把变更沉淀为事件。理由是上游已经把「订阅原语」做完了：
 
 - `changes` 表全局自增 `seq`，`upsert` / `delete` 都留行；删除行带 `deleted:true`，不会漏事实。
@@ -124,12 +129,17 @@ HIS 侧保存 `seq` 位点，两类库各拉一条游标，把变更沉淀为事
 - 认证沿用设备令牌 `Authorization: Bearer`，不需要新凭证体系。
 
 webhook 方案要另外做注册/注销、HA 主备状态、失败 outbox 与重试、顺序与幂等，全部是 DS 侧新代码；
-对分钟级的日程/待买收益不足。**若将来要秒级**：让 DS 发一个只带 `seq` 的唤醒 ping，HIS 收到后仍按游标回拉；
-ping 只当闹钟，不当数据源，那时才需要接收端点。
+对分钟级的日程/待买收益不足。
+
+> **2026-12-14 23:03 修正**：本节原结论是「若将来要秒级，让 DS 发一个只带 `seq` 的唤醒 ping」。
+> 那是**没分清「SSE 原生通道」与「要改上游的 webhook」** —— SSE 本来就是订阅语义（首次按 `since` 全量返回，
+> 后续有变化就推），DS 1.9.2 修完四个 bug 后**根本不需要新协议**。现已改为
+> **SSE 主通道 + pull 兜底**，秒级已达成（见 §8.4）。
 
 ### 8.2 落地
 
-代码：`dailystack-bridge/subscriber.py`（标准库，零依赖）；配置样例 `dailystack-bridge/config.example.json`；
+代码：`dailystack-bridge/subscriber.py`（编排 + 归一化 + 落盘）与 `dailystack-bridge/sse.py`（SSE 帧解析 + 连接器）；
+标准库，零依赖；配置样例 `dailystack-bridge/config.example.json`；
 纪律入口 `dailystack-bridge/README.md`「开发纪律」。两类库固定映射到：
 
 | 类型 | kind | databaseId | 关键字段映射 |
@@ -141,19 +151,21 @@ ping 只当闹钟，不当数据源，那时才需要接收端点。
 
 - `run/cursor.json`：每库一个 `seq`，**事件落盘成功后才原子提交**（`tmp` + `replace` + `fsync`）。
 - `run/events.jsonl`：归一化事件追加写 + `fsync`；删除事件 `deleted=true` 且无 `payload`。
-- `run/audit.log`：`poll` 成功/失败都记时间、来源、参数与结果；`--dry-run` / `--status` 不写。
+- `run/audit.log`：`poll` 成功/失败都记时间、来源、参数与结果；SSE 生命周期（连接/断开/`gap`/`bye`/`revoked`）也记；`--dry-run` / `--status` 不写。
 
 命令（`HIS_DAILYSTACK_TOKEN` 已于 2026-12-14 22:35 换发并上线，见 §8.3）：
 
 ```bash
 python3 subscriber.py --config /path/to/config.json --dry-run --once   # 只读试跑
 python3 subscriber.py --config /path/to/config.json --once             # cron 单轮
-python3 subscriber.py --config /path/to/config.json --daemon            # 常驻，30s
+python3 subscriber.py --config /path/to/config.json --daemon            # 常驻（默认 SSE 主通道，兜底 poll 60s）
 python3 subscriber.py --config /path/to/config.json --status            # 只读体检
 ```
 
-离线用例 8 例：`cd main/xiaozhi-server && .venv/bin/python -m pytest ../../dailystack-bridge/tests -q`
-（假 client，不联网、不碰真实 token；2026-12-14 实测 8 passed）。
+离线用例 22 例（`test_subscriber.py` 8 + `test_sse.py` 13 + `test_e2e_sse.py` 1）：
+`cd main/xiaozhi-server && .venv/bin/python -m pytest ../../dailystack-bridge/tests -q`
+（假 client，不联网、不碰真实 token；端到端用例起 DS **隔离实例**跑真实推送，
+找不到 DailyStack 源码时自动 skip；2026-12-14 实测 22 passed）。
 
 ### 8.3 上线实况（2026-12-14 22:35）
 
@@ -181,10 +193,11 @@ schedule 62 upsert + 33 delete、shopping 1 upsert；游标 schedule `→204`、
 | 失败不推进 | `poll_once` 异常分支只写审计不提交游标（离线用例覆盖） |
 | 审计 | `run/audit.log` 记录时间 / 来源 / 游标 / 事件数；失败也记；`--dry-run` `--status` 不写 |
 
-**未实测**：DS 端写入一条日程后本订阅器的**增量落盘**路径（避免污染真实日程库，用户可自行验）。
+**增量落盘路径**：本轮已在 **DS 隔离实例**上端到端实测（写入一条变更 → 0.13s 落盘），
+详见 §8.4。**生产库上的真实增量未实测** —— 避免污染真实日程库，由用户自行验：
 
 ```bash
-# 用户侧自验增量（在 DS 网页加一条日程后，30s 内应看到新事件）
+# 用户侧自验增量（在 DS 网页加一条日程后，SSE 推送应为秒级；最迟 60s 兜底 poll 兜住）
 wc -l /home/kali/t2/testspace/his-dailystack/run/events.jsonl
 tail -3 /home/kali/t2/testspace/his-dailystack/run/events.jsonl
 ```
@@ -223,7 +236,7 @@ DS 1.9.2 把这些全修了之后，需求单 09 §八 的结论已经是「**�
 | 幂等 | 事件数恒 96、游标恒 204/205 |
 
 **代码**：`dailystack-bridge/sse.py`（帧解析 + 连接器）+ `subscriber.py` 的 `SseCoordinator`（线程编排）。
-离线用例三层共 21 例（`test_subscriber.py` 8 + `test_sse.py` 12 + `test_e2e_sse.py` 1）。
+离线用例三层共 22 例（`test_subscriber.py` 8 + `test_sse.py` 13 + `test_e2e_sse.py` 1）。
 
 **踩到的坑**：`urlopen` 返回的行是 **bytes**，按 str 解析会报
 `TypeError: a bytes-like object is required, not 'str'`（离线用例没暴露，因为假流喂的是 str；

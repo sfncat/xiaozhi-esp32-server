@@ -3,19 +3,32 @@
 > 角色：HIS 的「收集」旁路。把 DailyStack 的**日程（DB_PLAN）**与**待买（DB_SHOPPING）**变更沉淀成事件流。
 > 上游代码零改动；凭据只走环境变量；只用 Python 标准库。
 
-## 1. 为什么是「HIS 订阅游标」而不是「DS webhook 推过来」
+## 1. 为什么是「HIS 当订阅方」而不是「DS 推过来」
 
-DailyStack 自己已经有订阅原语：`GET|POST /api/sync/pull?since=<seq>&databaseId=<id>`。
-`changes` 表是全局自增 `seq`，写入/更新/删除都留行，删除行带 `deleted:true`；服务端无状态，位点只在消费方。
+DailyStack 自己已经有订阅原语，两个：
+
+- `GET|POST /api/sync/pull?since=<seq>&databaseId=<id>` —— 游标拉取。`changes` 表是全局自增 `seq`，
+  写入/更新/删除都留行，删除行带 `deleted:true`；服务端无状态，位点只在消费方。
+- `GET /api/sync/events?databaseId=<id>&since=<seq>` —— **SSE 订阅**（DS 1.9.2 起可用），
+  帧与 `pull.changes[]` 同形，外加 `gap` / `bye` / `revoked` 三种控制帧。
 
 | 方案 | 上游改动 | HIS 停机/重启 | 顺序与去重 | 结论 |
 |---|---|---|---|---|
 | DS 加订阅注册表 + webhook 推 | 要动单文件 server、注册/注销/HA 状态、失败重试队列 | 没做持久化 outbox 就丢事件 | 要自己保证顺序与幂等 | 不做 |
 | DS 直推 HIS 接收服务 | 要动 DS，端点写死或配置化 | 同上 | 同上 | 不做 |
-| **HIS 按 DS 已有 `since` 游标拉** | **零改动** | 位点持久化，重启续拉，不漏 | `seq` 单调 + `recordId` 幂等 | **采用** |
+| **HIS 连 DS 已有的 SSE + pull** | **零改动**（DS 原生就有这两条通道，HIS 当客户端连即可） | 位点持久化，重启续拉，不漏 | `seq` 单调 + `recordId` 幂等 | **采用** |
 
-日程/待买是分钟级信息，30s 轮询足够；将来真要秒级，再让 DS 发一个**只带 seq 的唤醒 ping**，
-HIS 收到后仍按游标回拉（ping 只当闹钟，不当真相），那时才需要接收端点。
+**SSE 是主通道，pull 是兜底**（不是二选一）：
+
+- 主通道每库一条 SSE 连接，各带各的位点；`change` 帧**只当闹钟**（标「这个库脏了」），
+  落盘内容一律走 pull —— DS 的 `log_change` 异常路径会发**不带 `data` 的骨架帧**，
+  直接落盘会写出 payload 全空的 upsert。
+- 兜底三条：启动/重连前追平、`gap` 帧后补洞、周期 60s。**最后一条不能省** ——
+  DS 的 SSE 总线是**进程内**的，HA 切备时另一台机器写的变更推不过来。
+
+> 历史口径（已作废）：2026-12-14 14:37 曾拍「秒级留给将来，将来让 DS 发只带 seq 的唤醒 ping」。
+> DS 1.9.2 把 SSE 的四个 bug 全修完后，**根本不需要新协议** —— SSE 本来就是订阅语义，
+> 「只带 seq 的 ping」是自己没分清「SSE 原生通道」和「要改上游的 webhook」。同日 23:03 已改正。
 
 ## 2. 跑法
 

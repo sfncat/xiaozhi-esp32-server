@@ -166,25 +166,25 @@ def test_sse_push_delivers_event_without_poll_fallback(isolated_ds, tmp_path):
         })
         assert status == 200, body
 
-            # 等事件落盘 + poll 审计。
-            # 注意 poll_once 的顺序是「先写事件 → 提交游标 → 再写审计」，
-            # 只等事件文件会有竞态（审计还没落盘就读）。
-            event_path = Path(paths["event_log"])
-            audit_path = Path(paths["audit_log"])
-            deadline = time.time() + 15
-            lines = []
-            audits = []
-            while time.time() < deadline:
-                if event_path.exists():
-                    lines = [x for x in event_path.read_text(encoding="utf-8").splitlines() if x]
-                if audit_path.exists():
-                    audits = [json.loads(x) for x in
-                              audit_path.read_text(encoding="utf-8").splitlines() if x]
-                    if any(a["action"] == "poll" for a in audits):
-                        break
-                time.sleep(0.05)
-            assert lines, "SSE 推送后 15s 内没有事件落盘"
-            assert any(a["action"] == "poll" for a in audits), "没有 poll 审计"
+        # 等事件落盘 + poll 审计。
+        # 注意 poll_once 的顺序是「先写事件 → 提交游标 → 再写审计」，
+        # 只等事件文件会有竞态（审计还没落盘就读）。
+        event_path = Path(paths["event_log"])
+        audit_path = Path(paths["audit_log"])
+        deadline = time.time() + 15
+        lines = []
+        audits = []
+        while time.time() < deadline:
+            if event_path.exists():
+                lines = [x for x in event_path.read_text(encoding="utf-8").splitlines() if x]
+            if audit_path.exists():
+                audits = [json.loads(x) for x in
+                          audit_path.read_text(encoding="utf-8").splitlines() if x]
+                if any(a["action"] == "poll" for a in audits):
+                    break
+            time.sleep(0.05)
+        assert lines, "SSE 推送后 15s 内没有事件落盘"
+        assert any(a["action"] == "poll" for a in audits), "没有 poll 审计"
 
         latency = time.time() - pushed_at
         print("\n[E2E] push → 落盘延迟 %.3fs（兜底轮询 3600s，故只可能来自 SSE 推送）" % latency)
