@@ -1,0 +1,97 @@
+# schedule-view · HIS 日程/待买只读视图
+
+> 定位：**HIS 侧只读适配器**（模式 B，`docs/design/角色定位与消息统一规范-2026-12-14.md` §4 / §8）。
+> 展示层（HomeBrief）只认这一个端点，**不再直连 DailyStack**。
+> **本服务不连 DailyStack、不持任何 DS 凭据** —— 只读 `dailystack-bridge` 已落盘的事件流。
+
+## 1. 为什么需要它
+
+`dailystack-bridge` 解决的是「HIS 怎么拿到 DS 的变更」（模式 A：SSE 订阅 + pull 兜底）。
+但它落的是**事件流**（append-only 的 JSONL），不是**当前状态**。展示层要的是「现在有哪些待办」。
+
+中间这一步以前没人做，于是 HomeBrief 自己直连 DS（`DailyStackClient`）。实测那条路**从没通过** ——
+`HB_DAILYSTACK_TOKEN` 从未配置，线上 `/health` 的 `dailystack.configured` 是 `false`，
+`/dashboard.todo` 长期是 `null`。屏上「待办」区一直显示「暂无数据」。
+
+本服务把这条链补上：
+
+```
+DailyStack ──SSE/pull──→ dailystack-bridge ──事件流 events.jsonl──→ schedule-view ──HTTP──→ HB
+              （模式 A）        （HIS 内部）                        （本服务）        （只读视图）
+```
+
+## 2. 端点
+
+| 端点 | 鉴权 | 用途 |
+|---|---|---|
+| `GET /health` | 公开 | `{ok, name, version, serverTime, tz}`（G-1） |
+| `GET /api/view` | Bearer | 统一视图：日程 + 待买 + 游标 + 统计 |
+| `GET /api/schedule` | Bearer | 只要日程（`?scope=` / `?limit=` / `?include_done=` / `?include_notes=`） |
+| `GET /api/shopping` | Bearer | 只要待买 |
+
+**查询参数**
+
+| 参数 | 默认 | 取值 |
+|---|---|---|
+| `scope` | `all` | `all` / `today` / `week` / `pending` |
+| `limit` | `50` | 1..200 |
+| `include_done` | `1` | `0` = 只要未完成 |
+| `include_notes` | `0` | `1` = 连「记录」类一起返回 |
+
+**错误体**（G-3）：`{"error":{"code","message"}}`，code 大写蛇形 ——
+`UNAUTHORIZED` / `TOKEN_NOT_CONFIGURED` / `BAD_SCOPE` / `BAD_LIMIT` / `NOT_FOUND` / `INTERNAL`。
+
+## 3. 折叠口径（唯一真值在服务端）
+
+事件流是 append-only 的，同一个 `record_id` 会出现多条。折叠规则：
+
+1. **同 `record_id` 取 `seq` 最大的一条**；
+2. `op=delete` / `deleted=true` → 该记录**不出现**；
+3. `item_kind="note"`（记录类）→ **默认不进待办视图**（`include_notes=1` 才返回）。
+
+第 3 条的口径来自 DailyStack 网页端 `mergePlan()`：
+`种类=="记录" || 状态=="已记录"` → 记录（不是待办，不可打勾），其余是待办，`done = (状态=="已完成")`。
+
+**为什么在服务端做**：HomeBrief 原来的 `map_todo()` 也判了一遍同样的规则（其注释里还记着一次 v1.17 的口径订正）。
+两处各判一次，迟早分叉 —— 同一件事在网页上是「未完成」、在屏上是「已完成」，用户会怀疑数据错了。
+这与 HomeBrief 对 AirMonitor 的既有纪律同源：「等级/阈值口径全在 `levels.py`，本面板不复制任何阈值」。
+
+## 4. 部署
+
+| 项 | 值 |
+|---|---|
+| 部署机 | 231（`home-b`），与 `dailystack-bridge` 同机 |
+| 部署目录 | `/home/kali/t2/testspace/his-schedule-view/`（`config.json` + `run/`，不入库） |
+| 代码来源 | 仓库 `schedule-view/view_server.py`（unit 直接跑仓库代码） |
+| systemd unit | `his-schedule-view.service`（`/etc/systemd/system/`），`active` + `enabled` |
+| 凭据 | `/etc/his-view.env`，`600 root:root`，只含 `HIS_VIEW_TOKEN` |
+| 监听 | `0.0.0.0:10069`（**必须 0.0.0.0** —— HB 在 230，跨机要访问） |
+| 端口台账 | `10069|tcp|his-schedule-view|0.0.0.0|home-b`（已登记，230 的 registry 真值） |
+| 数据源 | `/home/kali/t2/testspace/his-dailystack/run/{events.jsonl,cursor.json}` |
+
+**VIP 不通**：实测 `192.168.5.100:10069` 无响应 → 消费方用 `192.168.5.231:10069` 直连。
+
+**fail-closed**：进程没拿到 `HIS_VIEW_TOKEN` 就**拒绝启动**（退出码 2），不做无鉴权兜底。
+与 HomeBrief 的 `POST /panel/notice` 同一纪律。
+
+## 5. 开发纪律
+
+1. **只读**：本服务永远不写 DS、不写事件流、不推进游标。要改数据走 `dailystack-bridge`。
+2. **不持 DS 凭据**：凭据只在 `dailystack-bridge` 那一侧。本服务的令牌是**独立的只读令牌**。
+3. **口径不外移**：任何「什么算待办 / 什么算完成」的判定只在这里做，展示层不复制。改动前先看 `mergePlan()`。
+4. **先落盘再推进**：`dailystack-bridge` 的顺序是「先写事件 → 再提交游标」，所以游标已提交就意味着事件流里必有最新态。本服务不依赖这个顺序的细节，只依赖「按 seq 取最大」。
+5. **时间带时区**：一律 `+08:00`（G-2）。**别用 `time.localtime(offset)` 格式化 epoch** —— 那会得到 1970（已踩过一次，有回归用例）。
+6. **新增归一化逻辑必须配离线用例**：`tests/` 不联网、不碰真实令牌。
+
+```bash
+# 跑用例
+cd main/xiaozhi-server && .venv/bin/python -m pytest ../../schedule-view/tests -q
+
+# 只读体检（打印一次视图，不启服务）
+HIS_VIEW_TOKEN=x python3 view_server.py --config <config.json> --print-view
+```
+
+## 6. 对接单
+
+- `docs/design/需求单/11-homebrief-日程改从HIS取.md` —— HB 改从本服务取数（端点契约 + 改造要求）
+- `docs/design/需求单/12-homebrief-撤除DailyStack直连.md` —— 撤除 HB 的 DS 直连与凭据残留

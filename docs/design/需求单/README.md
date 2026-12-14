@@ -36,6 +36,8 @@
 | `08-homebrief-notice-level与优先级淘汰.md` | homebrief panel / `10060` | **P0** | H-4 / H-5 / H-6 | 通知区 20 条上限按最早到期淘汰，时效最强的 red 卡必被挤掉 |
 | `09-DailyStack-订阅scope与SSE对接.md` | DailyStack / `10052`（1.9.2 scope + SSE） | **P0**（DS 已交付 D-4~D-14，全部收口） | D-4~D-10、D-11~D-13、D-14（均已收口） | 原阻塞已解除；**HIS 已实连接入并上线**（SSE 主通道 + pull 兜底），五次回执见该文 |
 | `10-homebrief-通知配额与档位分配.md` | homebrief panel / `10060` | **P0** | H-8 / H-9 / H-10 | 等级配额写死（`NOTICE_LEVEL_QUOTA` 常量）→ 每日重推的卡把 72h 长命卡顶掉；`HB_NOTICE_TOKEN` 未分发（旧单曾要求不发）；活动过期兜底整条丢弃通知 |
+| `11-homebrief-日程改从HIS取.md` | homebrief panel / `10060`（对端 HIS `10069`） | **P1** | S-1 / S-2 / S-3 / S-4 / S-5 | HB 的 `DailyStackClient` 直连 DS 且**令牌从未配置**（线上 `configured:false`）→ 屏端待办一直是空的；待办口径在网页端 `mergePlan()` 与 HB `map_todo()` 两处分叉 |
+| `12-homebrief-撤除DailyStack直连.md` | homebrief panel / `10060` | **P1** | H-11 / H-12 / H-13 | 撤除 DailyStack 直连代码与 `HB_DAILYSTACK_*` 凭据残留；**前置 = 11 号单**（先切后撤）；AirMonitor 那条因 HIS 侧适配器未交付而暂不撤 |
 
 ## 2. 优先级定义
 
@@ -50,8 +52,10 @@
 | P0 | G-0 | 双机系统 | VIP 上 10055 / 10201 / 23101 / 23102 回 502，但服务在 231 上正常监听 |
 | P0 | H-1 / H-2 | homebrief | 屏端只能显示它自己算出来的 alerts，外部一句话推不上去 |
 | **P0** | **H-8 / H-9** | **homebrief** | **等级配额写死 → 每日重推的卡顶掉 72h 长命卡；`HB_NOTICE_TOKEN` 未分发 → HIS 统一出口的 HTTP 主路推不出去** |
+| **P1** | **S-1 ~ S-5** | **homebrief** | **HB 直连 DS 取日程且令牌未配 → 屏端待办永远空；待办口径在网页端 `mergePlan()` 与 HB `map_todo()` 两处分叉** |
 | **P0** | **D-4 / D-5 / D-6** | DailyStack | SSE 帧无 `data`（接了写空事件）、受限令牌脚本化拿不到、replay 256 截断无信号 |
 | P1 | **H-10** | **homebrief** | 活动过期兜底整条丢弃通知 → 一张卡里混一场过期演出，整张卡在屏上消失 |
+| **P1** | **H-11 / H-12 / H-13** | **homebrief** | **撤除后残留死代码与 DS 凭据；无 grep 检查则跨业务直连会再长回来（须先做 11 号单）** |
 | P1 | D-1 / D-2 | DailyStack | 查"今天"要整库翻页；`total` 缺失导致"几件"答不了 |
 | P1 | D-7 / D-8 / D-9 | DailyStack | 多库订阅要两条长连接；吊销 / 到期 / 队列满都没有显式信号 |
 | P1 | C-1 | control | 同一次语音重试 → 场景跑两遍 / 灯开关两次 |

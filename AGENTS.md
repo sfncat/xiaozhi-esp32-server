@@ -43,6 +43,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 - `rapidocr/`：本地 OCR（`/ocr` REST + `/mcp` 同端口）。**全家族唯一入口 = `192.168.5.222:20003`**；58/231 的原 PaddleOCR `:10201` 已于 2026-12-13 停止（unit 仍留着，可回退）。**仓库副本在此，部署副本（venv/模型/日志）在 222 `runspace/hif_models/rapidocr`**，改代码先改仓库再同步。
 - `qwen/`：222 模型层的 Qwen3-1.7B（`:20001` GPU）/ 0.6B（`:20002` CPU）两个 llama-server 的部署件（conf + systemd unit + 落地脚本）。**权重与 llama.cpp 二进制不入库**，只在 222 `runspace/hif_models/`；装/改/回滚一律走 `qwen/scripts/deploy.sh`。
 - `dailystack-bridge/`：DailyStack 日程（DB_PLAN）/ 待买（DB_SHOPPING）增量订阅器。**不改 DailyStack**：**SSE 订阅为主通道**（`/api/sync/events?since=<seq>`，每库一条连接，DS 原生就有、HIS 当客户端连即可）+ **pull 兜底**（`/api/sync/pull`，60s 一轮，HA 切备时推送推不过来靠它补洞）。HIS 侧持久化位点 + JSONL 事件 + 审计；凭据走 `HIS_DAILYSTACK_TOKEN`。零依赖、标准库。**2026-12-14 已上线**（231，unit `his-dailystack-subscriber.service`）。**帧只当闹钟**：落盘内容一律来自 pull，别改成直接落帧。
+- `schedule-view/`：HIS 日程/待买**只读视图服务**（`http://192.168.5.231:10069`），给展示层（HB）消费。读 `dailystack-bridge` 的事件流，**按 seq 折叠成当前状态**再出 HTTP。**不连 DS、不持 DS 凭据**（只读本地已落盘的文件）。**2026-12-15 已上线**（231，unit `his-schedule-view.service`，凭据 `/etc/his-view.env` 600，端口已登记台账）。**口径在服务端做完**：什么算待办/什么算完成只在这里判（照 DS 网页端 `mergePlan()`），展示层不复制 —— 否则同一件事两处分叉。
 - `tools/probe/`：链路探针。`ws_probe.py` 用协议直接驱动服务端（裸 PCM，等价非 ESP32 客户端），改完 30 秒验一次；用法见该目录 `README.md`。
 - `client/android/`：Android 语音入口 demo（`com.stackof.voiceentry`，Kotlin + OkHttp，单 Activity + XML）。按住说话 → 出文字 → 听回答 → 能打断；验收与状态机照 `docs/design/client-demo-规划.md`，协议照 `docs/design/android-语音入口-实测.md`。**demo 独立建，验收通过后再合入 `HomeMedia/control` 的客户端**（规划 §十），本目录不登 dl、不进 control 签名族。
 - `docs/design/`：调研 / 规范 / 评审 / route50 两份 / 需求单 / Android 实测 / client demo 规划，**唯一真值**；`docs/uv-迁移说明.md` 记依赖管理；`docs/PATCHES.md` 记上游补丁；`docs/` 其余是上游文档。
@@ -62,6 +63,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 | rapidocr | 本地 OCR 服务（REST + MCP 单端口） | `rapidocr/` | 无 | `rapidocr/README.md`「开发纪律」 |
 | qwen | 222 模型层 Qwen3 LLM 部署（llama-server ×2） | `qwen/` | 无（跟 llama.cpp b13171） | `qwen/README.md`「开发纪律」 |
 | dailystack-bridge | DailyStack 日程/待买增量订阅 | `dailystack-bridge/` | 无 | `dailystack-bridge/README.md`「开发纪律」 |
+| schedule-view | 日程/待买只读视图（给展示层消费） | `schedule-view/` | 无 | `schedule-view/README.md`「开发纪律」 |
 | his-console | HIS 管理控制台（**配置驱动**，只读 + dry-run） | `his-console/` | 无 | `his-console/README.md`「开发纪律」 |
 | voice | Android 语音入口 demo | `client/android/` | 自建 `0.x`（demo 用，不进 dl） | `client/android/README.md`「开发纪律」 |
 
