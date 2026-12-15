@@ -1,7 +1,7 @@
 # HIS 生产部署 · vip100（home-a）
 
 > 2026-12-15 把 HIS 的「订阅 → 视图 → 管理台 → 通知网关」整条链从 231（home-b）迁到 vip100（`192.168.5.100`，当前落在 230 `kali-XM`，`home-a`）。
-> 同一天也把小智语音（顺延为 **10094-10097**）迁到 vip100；LLM 不再用本机 ollama，改走 **222:20001**（Qwen3-1.7B，OpenAI 兼容）。
+> 同一天也把小智语音迁到 vip100（**10095-10097**；OTA 10094 当前关闭，无 P4/C5）；LLM 不再用本机 ollama，改走 **222:20001**（Qwen3-1.7B，OpenAI 兼容）。
 > 本目录只放**不含凭据**的部署件（unit + 实例配置模板）；凭据在目标机受管位置。
 
 ## 1. 端口与进程
@@ -100,11 +100,11 @@ Environment=HB_HIS_SCHEDULE_URL=http://127.0.0.1:10091
 `systemctl daemon-reload && systemctl restart homebrief-panel`；`curl 127.0.0.1:10060/health` 应看到
 `upstreams.his_view.state=ok`、`feeds` 四项 ok、`schedule_sub.connected=true`。
 
-## 7. 语音（小智 10094-10097，同批迁入）
+## 7. 语音（小智 10095-10097，同批迁入；OTA 10094 已关）
 
 | 端口 | 服务 | unit | 本机依赖 |
 |---|---|---|---|
-| 10094 | xiaozhi HTTP/OTA | `voiceserver.service` | 设备 `ota_url` 指向这里（当前无真实设备在用） |
+| ~~10094~~ | xiaozhi HTTP/OTA | `voiceserver.service` | **已关**：`http_port=0`（无 P4/C5；回用改 10094） |
 | 10095 | xiaozhi WebSocket 通话流 | `voiceserver.service` | LLM = `192.168.5.222:20001/v1`（OpenAI 兼容） |
 | 10096 | piper TTS | `voiceserver-piper.service` | 模型在 `piper-tts/voices/` |
 | 10097 | S3 语音开关（`X-Voice-Token`） | `airmonitor-voice-ctl.service` | 只起停本机两个 unit |
@@ -116,13 +116,15 @@ Environment=HB_HIS_SCHEDULE_URL=http://127.0.0.1:10091
   旧的 `OllamaLLM` 段保留作回退，本机不再跑 ollama。模板见 `deploy/vip100/voice/config.example.yaml`。
 - 语音开关：`/etc/airmonitor-voice-ctl.env`（600 root，复制自 231；追加 `VOICE_OLLAMA_MODELS=` 置空）；
   `/var/lib/airmonitor-voice-ctl/last=1`；AirMonitor web 的 `VOICE_CTL_URL` 改为 `http://192.168.5.230:10097` 并重启 `airmonitor-web`。
-- **设备 NVS 的 `ota_url` 要改成 `http://192.168.5.230:10094/xiaozhi/ota/`**（原来的 23101 已停）；
-  OTA 下发的 WS 是 `ws://192.168.5.230:10095/`。VIP `192.168.5.100:10094` 当前也可用（VIP 在 230），但语音是单机静态部署，不跟 VIP 漂移。
+- **OTA 当前关闭**：无 P4/C5，Pi 不走语音端口。回用时把 `http_port` 改回 10094，并让设备 NVS `ota_url` 指向
+  `http://192.168.5.230:10094/xiaozhi/ota/`；OTA 下发 WS 是 `ws://192.168.5.230:10095/`。语音是单机静态部署，不跟 VIP 漂移。
 - **OTA 使用情况（2026-12-15 核实）**：真实设备最近一次 OTA 是 **12-08 07:00**（`dc:b4:d9:36:56:dc`），之后只有
-  12-12 的两个「Web测试设备」和我们的探针；迁移后没有真实设备请求。若确认不再需要 OTA，可把 `http_port` 置 0 停掉 10094
-  （设备开机将无法再自动获取 WS 地址，需另行固定）。
-- 端到端验收：`tools/probe/ws_probe.py --ota http://192.168.5.230:10094/xiaozhi/ota/ --piper http://192.168.5.230:10096/v1/audio/speech --text "今天天气怎么样"`，
-  实测 `stt=1.70s / llm=7.43s / first_audio=7.73s`（含 get_weather 一轮工具调用），下行 233 KB 音频。
+  12-12 的两个「Web测试设备」和我们的探针；迁移后没有真实设备请求。**用户确认不再使用 P4/C5，当前只有 Pi（Pi 不走语音端口），
+  所以 OTA 已关闭（`http_port: 0`）**，10094 不再占用。回用：改回 `http_port: 10094`，并把设备 NVS `ota_url` 指到
+  `http://192.168.5.230:10094/xiaozhi/ota/`。
+- 端到端验收（OTA 关闭后 `ws_probe` 的 OTA 流程不可用）：直接用 WebSocket 握手验证 10095（发 `hello` 应收到 `hello`），
+  或用带 OTA 的旧版本临时开启 10094 再跑 `ws_probe`。OTA 关闭前实测
+  `stt=1.70s / llm=7.43s / first_audio=7.73s`（含 get_weather 一轮工具调用），下行 233 KB 音频。
 - ASR 模型冷加载约 60s（2C/4T），首次 WS 连接要留够时间；231 上的旧 unit 已 `disable --now`（模型与配置保留可回退）。
 
 ## 8. 回滚
@@ -140,8 +142,8 @@ Environment=HB_HIS_SCHEDULE_URL=http://127.0.0.1:10091
 
 - **不跟 VIP 漂移**：五个 unit 是 home-a 静态部署，没进 `/home/kali/runspace/haServer/etc/ha-business.registry`；VIP 若切到 231，这些服务仍在 230。
 - 控制台是**裸 HTTP + 口令**，只适合可信内网；上公网必须前置 TLS 反代。
-- 控制台的 MCP 配置卡显示「未知 · 文件不存在」（配置在小智本体 231，不复制）；`mcp_catalog` 因 230 无 `XIAOZHI_MANAGER_SECRET` 显示「未知 · 未探测」。
+- 控制台的 MCP 配置卡显示「未知 · 文件不存在」（小智部署副本没有 `data/.mcp_server_settings.json`）；`mcp_catalog` 卡已随 OTA 口一起停用。
 - 通知网关只绑 `127.0.0.1`，外部不可达；这是有意的（只有本机 cron 调它）。
 - **语音不跟 VIP 漂移**：`voiceserver` / piper / voice-ctl 也是 home-a 静态部署；VIP 切到 231 时它们仍在 230。
 - 230 是 2C/4T、无 CUDA：ASR 冷加载约 60s，LLM 走 222 GPU（不占本机）；整机内存余量约 3.6G。
-- **设备侧要动手**：NVS `ota_url` 必须改成 `.230:10094`，否则设备拿不到 OTA / WS 地址。
+- **设备侧**：当前只有 Pi（显示端，连 HB 10060，不走语音端口）；P4/C5 回用时再开 OTA 10094 并改设备 NVS。

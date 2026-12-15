@@ -126,7 +126,8 @@
       "name": "小智 HTTP/OTA",
       "group": "access",
       "kind": "tcp_port",
-      "enabled": true,
+      "enabled": false,
+      "note": "OTA 已关（当前无 P4/C5；回用再启，10094）",
       "spec": { "host": "192.168.5.230", "port": 10094 }
     },
     {
@@ -171,7 +172,8 @@
       "name": "共享 MCP 目录",
       "group": "access",
       "kind": "mcp_catalog",
-      "enabled": true,
+      "enabled": false,
+      "note": "随小智 HTTP/OTA 口一起关闭（当前无 P4/C5）；回用再启",
       "spec": {
         "url": "http://192.168.5.230:10094/internal/shared-mcp/catalog",
         "secret_env": "XIAOZHI_MANAGER_SECRET"

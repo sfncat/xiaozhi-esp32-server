@@ -126,8 +126,8 @@
       "name": "小智 HTTP/OTA",
       "group": "access",
       "kind": "tcp_port",
-      "enabled": true,
-      "note": "小智语音已迁 vip100（10094/10095/10096），控制台从本机探端口",
+      "enabled": false,
+      "note": "OTA 已关（当前无 P4/C5；回用再启，10094）",
       "spec": { "host": "192.168.5.230", "port": 10094 }
     },
     {
@@ -136,7 +136,7 @@
       "group": "access",
       "kind": "tcp_port",
       "enabled": true,
-      "note": "小智语音已迁 vip100（10094/10095/10096）",
+      "note": "小智 WebSocket（10095）；OTA 已关，设备需直接配置 WS 地址",
       "spec": { "host": "192.168.5.230", "port": 10095 }
     },
     {
@@ -145,7 +145,7 @@
       "group": "access",
       "kind": "tcp_port",
       "enabled": true,
-      "note": "小智语音已迁 vip100（10094/10095/10096）",
+      "note": "本地 piper TTS（10096），voiceserver 内部调用",
       "spec": { "host": "192.168.5.230", "port": 10096 }
     },
     {
@@ -176,8 +176,8 @@
       "name": "共享 MCP 目录",
       "group": "access",
       "kind": "mcp_catalog",
-      "enabled": true,
-      "note": "查询本机（vip100）小智共享目录；缺 XIAOZHI_MANAGER_SECRET 时显示未知",
+      "enabled": false,
+      "note": "随小智 HTTP/OTA 口一起关闭（当前无 P4/C5）；回用再启",
       "spec": {
         "url": "http://192.168.5.230:10094/internal/shared-mcp/catalog",
         "secret_env": "XIAOZHI_MANAGER_SECRET"

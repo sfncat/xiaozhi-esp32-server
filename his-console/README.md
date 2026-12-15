@@ -152,7 +152,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://192.168.5.100:10090/api/schema
 - **env 值必须加引号**：`pbkdf2_sha256$…` 里的 `$` 会被 shell 当变量展开（systemd `EnvironmentFile=` 同样剥引号）。
 - 口令轮换：改 `/etc/his-console.env` 的 `HIS_CONSOLE_PASSWORD_HASH` 后重启 unit；旧的本地实例凭据在 `~/.config/his-console/env`（231 保留作回退）。
 - **裸 HTTP 只适合可信内网**：本页绑定 `0.0.0.0` 没有前置 HTTPS；上公网前必须加反代 TLS。
-- 小智语音已迁到 vip100（10094/10095/10096；控制台的 TCP 探测指向 `.230`）：插件目录用发布副本；`data/.mcp_server_settings.json` 未复制 → 卡片「未知（文件不存在）」；共享 MCP 目录缺 `XIAOZHI_MANAGER_SECRET` → 「未知」，均按 `muted` 处理，不算故障。
+- 小智语音在 vip100：**WS 10095 / piper 10096**（**OTA 10094 已关**，无 P4/C5；回用再启）。控制台的 `xiaozhi-http` 与 `mcp-catalog` 卡片已停用；插件目录用发布副本；`data/.mcp_server_settings.json` 未复制 → 卡片「未知（文件不存在）」，按 `muted` 处理，不算故障。
 
 ## 6. 测试
 

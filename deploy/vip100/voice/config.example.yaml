@@ -5,8 +5,9 @@ server:
   ip: 0.0.0.0
   # WebSocket 通话流端口
   port: 10095
-  # HTTP/OTA 端口（设备 NVS ota_url 指向 http://192.168.5.230:10094/xiaozhi/ota/）
-  http_port: 10094
+  # HTTP/OTA 端口：当前没有 P4/C5 设备，置 0 = 不启动 HTTP 服务（10094 不占用）
+  # 回用：改回 10094，并把设备 NVS ota_url 指到 http://192.168.5.230:10094/xiaozhi/ota/
+  http_port: 0
   # OTA 下发给设备的 WS 地址，必须写局域网可达 IP（语音固定 home-a，不跟 VIP 漂移）
   websocket: ws://192.168.5.230:10095/xiaozhi/v1/
 
