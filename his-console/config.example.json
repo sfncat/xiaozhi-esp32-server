@@ -127,7 +127,7 @@
       "group": "access",
       "kind": "tcp_port",
       "enabled": true,
-      "spec": { "host": "192.168.5.231", "port": 23101 }
+      "spec": { "host": "192.168.5.230", "port": 23101 }
     },
     {
       "id": "xiaozhi-ws",
@@ -135,7 +135,7 @@
       "group": "access",
       "kind": "tcp_port",
       "enabled": true,
-      "spec": { "host": "192.168.5.231", "port": 23102 }
+      "spec": { "host": "192.168.5.230", "port": 23102 }
     },
     {
       "id": "piper-tts",
@@ -143,7 +143,7 @@
       "group": "access",
       "kind": "tcp_port",
       "enabled": true,
-      "spec": { "host": "192.168.5.231", "port": 23103 }
+      "spec": { "host": "192.168.5.230", "port": 23103 }
     },
     {
       "id": "plugin-tools",
@@ -173,7 +173,7 @@
       "kind": "mcp_catalog",
       "enabled": true,
       "spec": {
-        "url": "http://192.168.5.231:23101/internal/shared-mcp/catalog",
+        "url": "http://192.168.5.230:23101/internal/shared-mcp/catalog",
         "secret_env": "XIAOZHI_MANAGER_SECRET"
       },
       "actions": ["probe"]
