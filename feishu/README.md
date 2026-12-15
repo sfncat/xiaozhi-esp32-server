@@ -16,11 +16,12 @@
   - `config.example.json`  配置样例
   - `feishu_gateway/`  HTTP 网关（通用飞书云文档读服务 + HomeBrief 推送，接口见该目录 `README.md`）
   - `tests/`           离线用例（纯标准库 + 假 client，不联网、不推 MQTT）
-- **部署**：`/home/kali/t2/testspace/feishu/`
-  - `config.json`  实际配置（表 id / 窗口 / 通道 / 阈值）
-  - `.env`         密钥：`FEISHU_APP_ID` `FEISHU_APP_SECRET`（秘书马应用）+ 可选 `HB_NOTICE_TOKEN`
-  - `run.sh`       包装脚本（固定用 /usr/bin/python3 跑代码目录的主程序）
-  - `logs/`        运行日志
+- **部署**（2026-12-15 起生产在 vip100/home-a）：`/home/kali/runspace/homeinfoserver/`
+  - 代码：`feishu/`（`git archive` 发布副本；231 的开发副本仍在仓库）
+  - `instances/feishu-gateway/config.json`  实际配置（表 id / 窗口 / 通道 / 阈值）
+  - `secrets/feishu.env`（600，`FEISHU_APP_ID` `FEISHU_APP_SECRET` 等）与 `secrets/hb-notice.env`（600，HB 令牌）
+  - `logs/`  运行日志（cron 输出）
+  - 231 旧部署目录 `/home/kali/t2/testspace/feishu/` 保留作回退，cron 已停
 
 ## 判据
 - **最近新开**：`活动开始时间 <= now`、`活动结束时间 >= now`、`now - 开始 <= new_window_days`（默认 14 天）
@@ -50,11 +51,11 @@ HTTP POST /panel/notice  →  失败重试 1 次  →  同 id 全量 MQTT 兜底
 | 网关进程（展览雷达 / 游戏雷达） | systemd unit 的 `EnvironmentFile` 注入 `HB_NOTICE_TOKEN` |
 | cron 独立脚本（活动速报 / 摩天轮） | `notice.http.token_file` 指向的 600 文件（`secrets/hb-notice.env`） |
 
-现网文件（不入库）：
+现网文件（不入库；2026-12-15 起在 vip100/home-a）：
 
 ```
-/home/kali/t2/testspace/feishu-gateway/.env                     # 飞书 app 凭据，600
-/home/kali/t2/testspace/feishu-gateway/secrets/hb-notice.env    # HB 推送令牌，600
+/home/kali/runspace/homeinfoserver/secrets/feishu.env           # 飞书 app 凭据，600
+/home/kali/runspace/homeinfoserver/secrets/hb-notice.env        # HB 推送令牌，600
 ```
 
 > 08 号需求单曾写「不要分发 `HB_NOTICE_TOKEN`（我们继续走 MQTT）」——**已作废**，
@@ -64,9 +65,9 @@ HTTP POST /panel/notice  →  失败重试 1 次  →  同 id 全量 MQTT 兜底
 
 | 项 | 路径 |
 |---|---|
-| 审计（每次推送都记，含 ok / reason） | `/home/kali/t2/testspace/feishu-gateway/run/notice-audit.log` |
-| outbox（HTTP + MQTT 双失败才写） | `/home/kali/t2/testspace/feishu-gateway/run/notice-outbox.jsonl` |
-| 价目表（跨源比价，飞书 / 摩天轮共用） | `/home/kali/t2/testspace/feishu-gateway/run/show-prices.json` |
+| 审计（每次推送都记，含 ok / reason） | `/home/kali/runspace/homeinfoserver/instances/feishu-gateway/run/notice-audit.log` |
+| outbox（HTTP + MQTT 双失败才写） | `/home/kali/runspace/homeinfoserver/instances/feishu-gateway/run/notice-outbox.jsonl` |
+| 价目表（跨源比价，飞书 / 摩天轮共用） | `/home/kali/runspace/homeinfoserver/instances/feishu-gateway/run/show-prices.json` |
 
 **禁 `/tmp`**（AGENTS.md 硬约束）。outbox 里的记录可用 `feishu_gateway.notifier.replay_outbox(cfg)` 重放。
 
@@ -91,7 +92,7 @@ GET /expo/notify?url=<多维表链接>&open_days=7&new_days=7&max=20[&push=1]
 /usr/bin/python3 expo_notify.py --config /home/kali/t2/testspace/feishu/config.json --dry-run
 
 # 展览·逐展模式（现在的正式路径，经网关）
-curl -s -G 'http://127.0.0.1:8787/expo/notify' \
+curl -s -G 'http://127.0.0.1:10093/expo/notify' \
   --data-urlencode 'url=https://ccnku63d6gcn.feishu.cn/base/<app_token>?table=<table_id>' \
   --data-urlencode 'open_days=7' --data-urlencode 'new_days=7' --data-urlencode 'max=20'   # 去掉 push=1 即只看不推
 
@@ -101,37 +102,40 @@ curl -s -G 'http://127.0.0.1:8787/expo/notify' \
 /usr/bin/python3 culture_push.py --mode aggregate    # 回退旧版 3 张分类卡
 
 # 游戏雷达（经网关；无新增且无工具发布时返回 skipped，不是错误）
-curl -s 'http://127.0.0.1:8787/docx/game-updates?url=https://ccnku63d6gcn.feishu.cn/docx/<doc_token>&push=1'
+curl -s 'http://127.0.0.1:10093/docx/game-updates?url=https://ccnku63d6gcn.feishu.cn/docx/<doc_token>&push=1'
 
 # 游戏列表增量比对（只更新本地快照，不推送）
 /usr/bin/python3 nx2android_games.py --doc <doc_token>
 ```
 
-## 定时（2026-12-14 现行 crontab）
+## 定时（2026-12-15 迁到 vip100 / home-a）
+
+> 四条 cron 已从 231 迁到 230（`crontab -l`）；网关端口 `8787 → 10093`（仍只绑 `127.0.0.1`）。
+> 231 上只保留 7:00 的 `daily_game_check.sh`（游戏项目，非 HIS）。
 
 ```cron
 # 展览雷达：每 6 小时经 feishu_gateway 逐展推卡（每展一张，端侧可逐卡划掉）
-0 */6 * * * curl -s -m 120 -G 'http://127.0.0.1:8787/expo/notify' --data-urlencode 'url=<base链接>' --data-urlencode 'open_days=7' --data-urlencode 'new_days=7' --data-urlencode 'max=20' --data-urlencode 'push=1' >> /home/kali/t2/testspace/feishu/logs/expo-gateway.log 2>&1
+0 */6 * * * curl -s -m 120 -G "http://127.0.0.1:10093/expo/notify" --data-urlencode "url=<base链接>" --data-urlencode "open_days=7" --data-urlencode "new_days=7" --data-urlencode "max=20" --data-urlencode "push=1" >> /home/kali/runspace/homeinfoserver/logs/expo-gateway.log 2>&1
 # 活动速报：每天 8:00
-0 8 * * * /usr/bin/python3 /home/kali/workspace/homeinfoserver/feishu/culture_push.py --push >> /home/kali/t2/testspace/feishu/logs/culture.log 2>&1
+0 8 * * * /usr/bin/python3 /home/kali/runspace/homeinfoserver/feishu/culture_push.py --push --env-file /home/kali/runspace/homeinfoserver/secrets/feishu.env --notice-config /home/kali/runspace/homeinfoserver/instances/feishu-gateway/config.json >> /home/kali/runspace/homeinfoserver/logs/culture.log 2>&1
 # 游戏雷达：每天 7:50（依赖 7:00 daily_game_check 已更新文档）
-50 7 * * * curl -s -m 60 'http://127.0.0.1:8787/docx/game-updates?url=<game docx链接>&push=1' >> /home/kali/t2/testspace/feishu/logs/game.log 2>&1
+50 7 * * * curl -s -m 60 "http://127.0.0.1:10093/docx/game-updates?url=<game docx链接>&push=1" >> /home/kali/runspace/homeinfoserver/logs/game.log 2>&1
 # 摩天轮折扣演出：每天 8:10（排在活动速报之后 → 飞书侧先写价目表，跨源比价才有对手价）
-10 8 * * * /usr/bin/python3 /home/kali/workspace/homeinfoserver/motianlun/notifier.py --push >> /home/kali/t2/testspace/feishu/logs/motianlun.log 2>&1
+10 8 * * * /usr/bin/python3 /home/kali/runspace/homeinfoserver/motianlun/notifier.py --push --notice-config /home/kali/runspace/homeinfoserver/instances/feishu-gateway/config.json >> /home/kali/runspace/homeinfoserver/logs/motianlun.log 2>&1
 ```
 
 **顺序不能反**：活动速报 8:00 写价目表 → 摩天轮 8:10 读价目表裁决。价目表带 14 天 TTL，
 即便 8:00 那次失败，8:10 仍能用上一轮的价裁决（执行顺序无关，但先写后读更准）。
 
-### 网关托管（2026-12-14 起）
+### 网关托管（2026-12-14 起；2026-12-15 迁 vip100）
 
 网关**从裸进程改为 systemd 托管**（此前是手工起的裸进程，重启即失）：
 
 | 项 | 值 |
 |---|---|
-| unit | `/etc/systemd/system/his-feishu-gateway.service`（源件在 `feishu/systemd/`） |
-| 监听 | `127.0.0.1:8787` |
-| 凭据 | 两个 `EnvironmentFile`：`.env`（飞书）+ `secrets/hb-notice.env`（HB 令牌） |
+| unit | `/etc/systemd/system/his-feishu-gateway.service`（源件在 `deploy/vip100/systemd/`） |
+| 监听 | `127.0.0.1:10093`（原 8787；只给本机 cron 用） |
+| 凭据 | `EnvironmentFile=…/secrets/feishu.env`（飞书）；HB 令牌走配置里的 `token_file=…/secrets/hb-notice.env` |
 | 运维 | `systemctl status / restart / enable --now his-feishu-gateway` |
 
 ```bash
@@ -146,7 +150,7 @@ sudo journalctl -u his-feishu-gateway -f          # 看日志
 ## 开发纪律
 
 - **零依赖**：只用 Python 标准库 + 外部命令 `mosquitto_pub`。不引入 pip 包、不建 venv——目标机 `/usr/bin/python3` 直接跑。
-- **代码与配置分离**：代码在本仓，`config.json` 与 `.env` 只在部署目录（`/home/kali/t2/testspace/feishu/`），**不入库**。入库的只有 `config.example.json`。
+- **代码与配置分离**：代码在本仓，`config.json` 与 `.env` 只在部署目录（vip100 为 `instances/feishu-gateway/` + `secrets/`；231 旧目录保留作回退），**不入库**。入库的只有 `config.example.json`。
 - **样例配置不得含真实资源 ID**：`app_token` / `table_id` / 群 ID 一律用占位符（一次真实 ID 曾进过仓库，`5362a849` 已清）。
 - **幂等**：卡片 `id` 固定，重跑只更新不重复占位。改推送逻辑必须保住这条，否则每跑一次就多一张卡。
 - **先试算再推**：任何改动先 `--dry-run` 看筛出的条目与载荷，再真实推送；`--dry-run` 不得有任何网络写操作。

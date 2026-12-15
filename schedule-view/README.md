@@ -82,18 +82,22 @@ DailyStack ──SSE/pull──→ dailystack-bridge ──事件流 events.json
 
 ## 4. 部署
 
+> **2026-12-15 迁到 vip100（`home-a`）**：端口 `10069 → 10091`，与 `dailystack-bridge`、HomeBrief 同机；
+> 231 上的旧 unit 已 `disable --now`（文件保留可回退）。部署件见 `deploy/vip100/`。
+
 | 项 | 值 |
 |---|---|
-| 部署机 | 231（`home-b`），与 `dailystack-bridge` 同机 |
-| 部署目录 | `/home/kali/t2/testspace/his-schedule-view/`（`config.json` + `run/`，不入库） |
-| 代码来源 | 仓库 `schedule-view/view_server.py`（unit 直接跑仓库代码） |
+| 部署机 | vip100（`home-a`，192.168.5.100 当前落在 230 `kali-XM`） |
+| 部署目录 | `/home/kali/runspace/homeinfoserver/instances/his-schedule-view/`（`config.json`，不入库） |
+| 代码来源 | 部署副本 `/home/kali/runspace/homeinfoserver/schedule-view/view_server.py`（由仓库 `git archive` 发布） |
 | systemd unit | `his-schedule-view.service`（`/etc/systemd/system/`），`active` + `enabled` |
 | 凭据 | `/etc/his-view.env`，`600 root:root`，只含 `HIS_VIEW_TOKEN` |
-| 监听 | `0.0.0.0:10069`（**必须 0.0.0.0** —— HB 在 230，跨机要访问） |
-| 端口台账 | `10069|tcp|his-schedule-view|0.0.0.0|home-b`（已登记，230 的 registry 真值） |
-| 数据源 | `/home/kali/t2/testspace/his-dailystack/run/{events.jsonl,cursor.json}` |
+| 监听 | `0.0.0.0:10091`（**必须 0.0.0.0**；HB 同机，用 `127.0.0.1:10091`） |
+| 端口台账 | `10091|tcp|his-schedule-view|0.0.0.0|home-a`（已登记 230 的 registry 真值） |
+| 数据源 | `/home/kali/runspace/homeinfoserver/instances/his-dailystack/run/{events.jsonl,cursor.json}` |
+| 消费方 | HomeBrief（10060）已改 `HB_HIS_SCHEDULE_URL=http://127.0.0.1:10091`（SSE + 快照） |
 
-**VIP 不通**：实测 `192.168.5.100:10069` 无响应 → 消费方用 `192.168.5.231:10069` 直连。
+经 VIP 实测：`curl -H "Authorization: Bearer $HIS_VIEW_TOKEN" 'http://192.168.5.100:10091/api/schedule?scope=all'` → 200。
 
 **fail-closed**：进程没拿到 `HIS_VIEW_TOKEN` 就**拒绝启动**（退出码 2），不做无鉴权兜底。
 与 HomeBrief 的 `POST /panel/notice` 同一纪律。

@@ -1,0 +1,18 @@
+[Unit]
+Description=HIS management console (vip100/home-a, 10090)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/homeinfoserver/his-console
+EnvironmentFile=/etc/his-console.env
+ExecStart=/usr/bin/python3 /home/kali/runspace/homeinfoserver/his-console/console_server.py --config /home/kali/runspace/homeinfoserver/instances/his-console/config.json
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

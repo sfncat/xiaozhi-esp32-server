@@ -1,0 +1,18 @@
+[Unit]
+Description=HIS schedule/shopping read-only view (vip100/home-a, 10091)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/homeinfoserver/schedule-view
+EnvironmentFile=/etc/his-view.env
+ExecStart=/usr/bin/python3 /home/kali/runspace/homeinfoserver/schedule-view/view_server.py --config /home/kali/runspace/homeinfoserver/instances/his-schedule-view/config.json
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

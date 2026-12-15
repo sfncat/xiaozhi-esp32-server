@@ -212,6 +212,13 @@ sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01.tar.bz2
 !feishu/feishu_gateway/config.example.json
 !dailystack-bridge/config.example.json
 
+# 两个只读视图的样例配置（此前漏放行，一直只在磁盘上）
+!schedule-view/config.example.json
+!airmonitor-view/config.example.json
+
+# 生产部署件的实例配置模板（不含凭据）
+!deploy/vip100/instances/**/*.json
+
 # DailyStack 订阅器的本地运行态（游标 / 事件 / 审计），不入库
 dailystack-bridge/run/
 

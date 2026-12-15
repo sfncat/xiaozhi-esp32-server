@@ -85,26 +85,30 @@ python3 subscriber.py --config /path/to/config.json --status
 
 参数都在 `config.json`（部署目录，不入库），默认值见 `subscriber.py` 的 `SSE_DEFAULTS`。
 
-### 2.1 上线实况（2026-12-14 22:35 部署，23:03 切 SSE 主通道）
+### 2.1 上线实况（2026-12-14 22:35 上线；2026-12-15 迁至 vip100 / home-a）
+
+> **2026-12-15 迁移**：整条 HIS 采集→视图→控制台链从 231（home-b）迁到 vip100（home-a / 230，`192.168.5.100`）。
+> 231 旧 unit 已 `disable --now`（文件保留可回退），游标与事件流随迁（`cursor.json` = schedule 219 / shopping 205，
+> 旧「裸库 ID」key 207 保留）。部署件见 `deploy/vip100/`。
 
 | 项 | 实值 |
 |---|---|
-| 部署机 | 231（`kali-G751JL`），HIS 本体同机 |
-| 部署目录 | `/home/kali/t2/testspace/his-dailystack/`（`config.json` + `run/`，不入库） |
-| 代码来源 | 仓库 `workspace/homeinfoserver/dailystack-bridge/{subscriber,sse}.py`（unit 直接跑仓库代码） |
+| 部署机 | vip100（`home-a`，192.168.5.100 当前落在 230 `kali-XM`），与 HomeBrief / schedule-view 同机 |
+| 部署目录 | `/home/kali/runspace/homeinfoserver/instances/his-dailystack/`（`config.json` + `run/`，不入库） |
+| 代码来源 | 部署副本 `/home/kali/runspace/homeinfoserver/dailystack-bridge/{subscriber,sse}.py` |
 | systemd unit | `his-dailystack-subscriber.service`（`/etc/systemd/system/`），`active` + `enabled` |
 | 凭据 | `/etc/his-dailystack.env`，`600 root:root`，只含 `HIS_DAILYSTACK_TOKEN` |
 | 模式 | `mode=sse`（SSE 主通道 + pull 兜底，兜底周期 60s） |
 | 订阅 | `schedule` = `kfcOwpte1qIqLkJaUI4Tnf?kind=todo`（**只订待办**）、`shopping` = `qc474m7rUNsB79z4mtmK3l` |
 | 生命周期实测 | 连接建立 → 推送落盘 0.13s（隔离实例）→ 60s 兜底 poll → DS 10 分钟 `bye` 轮换 → 1s 内重连且位点不变 |
-| 落盘 | `run/events.jsonl`（98 条历史事件）、`run/cursor.json`（schedule 207 / shopping 205）、`run/audit.log` |
+| 落盘 | `run/events.jsonl`（迁移时 57 行）、`run/cursor.json`（schedule 219 / shopping 205，旧 key 207 保留）、`run/audit.log` |
 | 上游 | DS VIP `http://192.168.5.100:10052`（**1.9.7**，支持 `kind` 参数 + `nextSeq` 扫描边界语义） |
 
 ```bash
-# 运维三件（沙箱内 systemctl 不可用，走 222 跳板）
-ssh linux222 'ssh linux231 "sudo -n systemctl status his-dailystack-subscriber.service"'
-ssh linux222 'ssh linux231 "sudo -n systemctl restart his-dailystack-subscriber.service"'
-ssh linux222 'ssh linux231 "journalctl -u his-dailystack-subscriber.service -n 20 --no-pager"'
+# 运维三件（本机 231 → linux230）
+ssh linux230 'sudo -n systemctl status his-dailystack-subscriber.service'
+ssh linux230 'sudo -n systemctl restart his-dailystack-subscriber.service'
+ssh linux230 'journalctl -u his-dailystack-subscriber.service -n 20 --no-pager'
 ```
 
 ### 2.2 权限现状（2026-12-15 实测，与设计意图有偏差）

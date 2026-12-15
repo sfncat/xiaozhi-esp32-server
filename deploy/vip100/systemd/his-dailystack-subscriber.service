@@ -1,0 +1,18 @@
+[Unit]
+Description=HIS DailyStack subscriber (vip100/home-a)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/homeinfoserver/dailystack-bridge
+EnvironmentFile=/etc/his-dailystack.env
+ExecStart=/usr/bin/python3 /home/kali/runspace/homeinfoserver/dailystack-bridge/subscriber.py --config /home/kali/runspace/homeinfoserver/instances/his-dailystack/config.json --daemon
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

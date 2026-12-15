@@ -38,8 +38,8 @@ HomeInfoServer = 家庭信息中枢。四个环节对应四种动作，**入口�
 | 服务 | 端口 | 本项目用途 | 读 / 写 |
 |---|---|---|---|
 | AirMonitor | 10057 | 空气、预报（`/api/forecast/latest` 已接成 `get_weather` 分支） | 读多；写 = 空调新风档位 |
-| **HIS airmonitor-view** | **10071**（231） | **HIS 侧 AM 只读视图**：读 AM 三端点归一成 HB 同构 shape，供展示层消费；`AirMonitorClient` 的替代前置 | 只读 |
-| **HIS schedule-view** | **10069**（231） | **HIS 侧日程/待买只读视图**：折叠 `dailystack-bridge` 事件流，口径在服务端做完 | 只读 |
+| **HIS airmonitor-view** | **10092**（vip100 / home-a，原 10071@231） | **HIS 侧 AM 只读视图**：读 AM 三端点归一成 HB 同构 shape，供展示层消费；`AirMonitorClient` 的替代前置 | 只读 |
+| **HIS schedule-view** | **10091**（vip100 / home-a，原 10069@231） | **HIS 侧日程/待买只读视图**：折叠 `dailystack-bridge` 事件流，口径在服务端做完 | 只读 |
 | **DailyStack（日程/待办）** | 10052（VIP `192.168.5.100`，勿写 230） | 日程与待办的**唯一来源**，只读；契约见 `docs/design/dailystack-日程待办接入.md` | **只读**（写回会撞它的同步层，另议） |
 | homebrief panel | 10060 | 屏端展示、通知卡片 | 读多；写 = 屏端行为 |
 | framestory sync / fsembed | 10054 / 10055 | 照片元数据、文本/图像向量检索 | 检索只读 |
@@ -51,7 +51,8 @@ HomeInfoServer = 家庭信息中枢。四个环节对应四种动作，**入口�
 | ollama（231，现状 L2） | 11434 | 现网 function calling 的小模型就在这，**机器是开发笔记本、会关机** | 读 |
 | **route50 推理机（规划）** | 11434 | 重装后接走 L2 小模型，让 L2 不再依赖 231；OCR 已定 222:20003，不随迁；见 `docs/design/route50-部署形态规划.md` | 读 |
 | xiaozhi | 23101 HTTP / 23102 WS（现网值） | 本仓主体 | — |
-| his-console | 10070（候选，上线前登记台账） | 管理面旁路：订阅 / 推送 / 接入只读看板 + dry-run；不在语音链路上 | 只读 + 试跑；真实推送 / 启停未开 |
+| his-console | 10090（vip100 / home-a，已登记台账；原候选 10070） | 管理面旁路：订阅 / 推送 / 接入只读看板 + dry-run；不在语音链路上 | 只读 + 试跑；真实推送 / 启停未开 |
+| HIS feishu gateway | 10093（127.0.0.1，vip100 / home-a，原 8787@231） | HIS 唯一通知出口的网关进程（展览 / 游戏 / 活动 / 摩天轮 cron 调它） | 推送出口；cron 触发 |
 | MQTT broker | 192.168.5.100:10066 | 各服务的控制面（网关不直连，走 HTTP 镜像） | — |
 
 **已知不一致**：`config.yaml` 默认写 8000/8003，现网运行值是 23101/23102（调研 §7）。照文档连端口会连错。

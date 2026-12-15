@@ -1,0 +1,18 @@
+[Unit]
+Description=HIS AirMonitor read-only view (vip100/home-a, 10092)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/homeinfoserver/airmonitor-view
+EnvironmentFile=/etc/his-am-view.env
+ExecStart=/usr/bin/python3 /home/kali/runspace/homeinfoserver/airmonitor-view/view_server.py --config /home/kali/runspace/homeinfoserver/instances/his-airmonitor-view/config.json
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

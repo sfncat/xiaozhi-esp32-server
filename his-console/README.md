@@ -123,38 +123,36 @@ bash his-console/scripts/local-up.sh
 - **env 值必须带引号**：`pbkdf2_sha256$200000$…` 里的 `$` 会被 shell 当变量展开（本地首次踩过；脚本已按单引号写入，systemd `EnvironmentFile=` 同样会剥引号）。
 - 本地缺凭据不是页面故障：`HIS_DAILYSTACK_TOKEN` 在 `/etc/his-dailystack.env`（root 600），普通用户进程读不到 —— 订阅卡片仍正常，只有「试跑」会返回缺 token；`XIAOZHI_MANAGER_SECRET` 缺失时共享 MCP 目录显示「未知 · 未探测」，不判成故障。
 
-### 5.2 部署（systemd，待上线）
+### 5.2 部署（vip100 / home-a，2026-12-15 上线）
 
-默认 `10070`，绑定 `127.0.0.1`。这是**候选端口**：正式部署前必须登记到 230 的 `/etc/ha-ports.registry`（真实路径先 `readlink -f`），并同步 `docs/architecture.md` 服务矩阵。
+生产实例：**`http://192.168.5.100:10090/`**（vip100 当前落在 230 `kali-XM`，`home-a`）。
+端口 `10070 → 10090`：10070 在 home-a 被 `download.service` 占用；**10080 是 Chrome/Firefox 的禁用端口（`ERR_UNSAFE_PORT`）**，所以整块用 10090+。发布件与 unit 样例见 `deploy/vip100/`。
 
-> 已知网络问题：经 VIP `192.168.5.100` 访问 `23101/23102` 有 502；配置里的小智地址先用 `.231` 直连。
-
-凭据只走受管位置（unit `Environment=` 或 `/etc/his-console.env` 600），**不要写进 `config.json` 或入库**。
+| 项 | 值 |
+|---|---|
+| 部署根 | `/home/kali/runspace/homeinfoserver/` |
+| 代码 | `…/his-console/`（`git archive HEAD` 发布副本，含 `static/`） |
+| 实例配置 | `…/instances/his-console/config.json`（`bind 0.0.0.0`、`port 10090`） |
+| unit | `his-console.service`（`User=kali`、`EnvironmentFile=/etc/his-console.env`），`active` + `enabled` |
+| 凭据 | `/etc/his-console.env`（600 root:root）：口令 hash、会话密钥、`HIS_DAILYSTACK_TOKEN`、`HB_NOTICE_TOKEN`、`FEISHU_APP_*` |
+| 端口台账 | `10090|tcp|his-console|0.0.0.0|home-a`（已登记 230 的 registry） |
+| 数据源 | 同机的 `dailystack-bridge`（`instances/his-dailystack/run`）与 `feishu-gateway`（`instances/feishu-gateway/run`） |
+| 状态 | 13 资源 → 正常 10 / 告警 1（缺 `XIAOZHI_MANAGER_SECRET`）/ 未知 2 / 异常 0 |
 
 ```bash
-# 1) 生成口令 hash（交互输入，不落 shell history）
-cd his-console
-python3 console_server.py --hash-password
-
-# 2) env 文件（600）—— 值统一加单引号，hash 里有 $
-sudo install -m 600 /dev/null /etc/his-console.env
-# HIS_CONSOLE_PASSWORD_HASH='pbkdf2_sha256$…'
-# HIS_CONSOLE_SESSION_SECRET='…'
-# XIAOZHI_MANAGER_SECRET='…'   HIS_DAILYSTACK_TOKEN='…'   HB_NOTICE_TOKEN='…'
-
-# 3) 配置：样例 → 实例（config.json 不入库）
-cp config.example.json config.json
-python3 console_server.py --check-config --config config.json   # 有问题逐条列出并返回 1
-
-# 4) 起服务
-set -a; . /etc/his-console.env; set +a
-python3 console_server.py --config /path/to/config.json
-# http://127.0.0.1:10070/
+# 运维
+ssh linux230 'sudo -n systemctl status his-console'
+ssh linux230 'sudo -n systemctl restart his-console'
+ssh linux230 'journalctl -u his-console -n 50 --no-pager'
+# 未登录 401、登录后 /api/view 无 bad
+curl -s -o /dev/null -w "%{http_code}\n" http://192.168.5.100:10090/api/schema
 ```
 
-`--bind` / `--port` 可临时覆盖配置里的监听地址（本地调试用；正式部署仍以配置文件为准）。
-
-若要 LAN 访问，把 `console.bind` 改成 `0.0.0.0` 并前置 HTTPS；裸 HTTP 传管理口令只适合可信内网。
+- **凭据只走受管位置**（unit `Environment=` 或 `/etc/his-console.env` 600），不写进 `config.json`、不入库。
+- **env 值必须加引号**：`pbkdf2_sha256$…` 里的 `$` 会被 shell 当变量展开（systemd `EnvironmentFile=` 同样剥引号）。
+- 口令轮换：改 `/etc/his-console.env` 的 `HIS_CONSOLE_PASSWORD_HASH` 后重启 unit；旧的本地实例凭据在 `~/.config/his-console/env`（231 保留作回退）。
+- **裸 HTTP 只适合可信内网**：本页绑定 `0.0.0.0` 没有前置 HTTPS；上公网前必须加反代 TLS。
+- 小智本体仍在 231：插件目录用发布副本、MCP 配置卡显示「未知（文件不存在）」、共享 MCP 目录缺 secret 显示「未知」，都按 `muted` 处理，不算故障。
 
 ## 6. 测试
 

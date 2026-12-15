@@ -1,0 +1,33 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 10093,
+    "api_token_env": "GATEWAY_API_TOKEN"
+  },
+  "default_app": "secretary",
+  "apps": {
+    "secretary": {
+      "domain": "feishu",
+      "app_id": "${FEISHU_APP_ID}",
+      "app_secret": "${FEISHU_APP_SECRET}"
+    }
+  },
+  "notice": {
+    "channel": "http",
+    "ttl_s": 259200,
+    "mqtt": {
+      "host": "192.168.5.100",
+      "port": 10066,
+      "topic": "homebrief/notice"
+    },
+    "source_expo": "展览雷达",
+    "source_games": "游戏雷达",
+    "http": {
+      "url": "http://192.168.5.100:10060/panel/notice",
+      "token_env": "HB_NOTICE_TOKEN",
+      "token_file": "/home/kali/runspace/homeinfoserver/secrets/hb-notice.env"
+    },
+    "audit_log": "/home/kali/runspace/homeinfoserver/instances/feishu-gateway/run/notice-audit.log",
+    "outbox": "/home/kali/runspace/homeinfoserver/instances/feishu-gateway/run/notice-outbox.jsonl"
+  }
+}

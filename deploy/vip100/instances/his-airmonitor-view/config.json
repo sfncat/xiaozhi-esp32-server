@@ -1,0 +1,9 @@
+{
+  "listen_host": "0.0.0.0",
+  "port": 10092,
+  "token_env": "HIS_AM_TOKEN",
+  "upstream_base": "http://192.168.5.100:10057",
+  "node_id": "bedroom-air",
+  "ttl_s": 15.0,
+  "timeout_s": 3.0
+}

@@ -1,0 +1,7 @@
+{
+  "listen_host": "0.0.0.0",
+  "port": 10091,
+  "token_env": "HIS_VIEW_TOKEN",
+  "event_log": "../his-dailystack/run/events.jsonl",
+  "cursor_file": "../his-dailystack/run/cursor.json"
+}

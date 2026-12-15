@@ -1,0 +1,19 @@
+[Unit]
+Description=HIS Feishu gateway / notice outlet (vip100/home-a, 127.0.0.1:10093)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/homeinfoserver/feishu
+# 飞书应用凭据（600，kali 可读：cron 独立脚本也复用同一份）
+EnvironmentFile=/home/kali/runspace/homeinfoserver/secrets/feishu.env
+ExecStart=/usr/bin/python3 -m feishu_gateway --config /home/kali/runspace/homeinfoserver/instances/feishu-gateway/config.json
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

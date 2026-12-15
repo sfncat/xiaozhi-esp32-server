@@ -1,0 +1,12 @@
+# HIS 推送 cron（vip100 / home-a，2026-12-15 自 231 迁入）
+# 网关绑 127.0.0.1:10093；日志与配置都在 /home/kali/runspace/homeinfoserver/
+# 安装：crontab -l > 备份；再把这四条追加进 crontab。
+
+# 展览雷达: 每6小时经 feishu_gateway 逐展推卡(每展一张, 端侧可逐卡划掉)
+0 */6 * * * curl -s -m 120 -G "http://127.0.0.1:10093/expo/notify" --data-urlencode "url=<base链接>" --data-urlencode "open_days=7" --data-urlencode "new_days=7" --data-urlencode "max=20" --data-urlencode "push=1" >> /home/kali/runspace/homeinfoserver/logs/expo-gateway.log 2>&1
+# 活动速报: 每天 8:00 推 HomeBrief(活动/演出/展览)
+0 8 * * * /usr/bin/python3 /home/kali/runspace/homeinfoserver/feishu/culture_push.py --push --env-file /home/kali/runspace/homeinfoserver/secrets/feishu.env --notice-config /home/kali/runspace/homeinfoserver/instances/feishu-gateway/config.json >> /home/kali/runspace/homeinfoserver/logs/culture.log 2>&1
+# 游戏雷达: 每天 7:50 经 feishu_gateway 推(依赖 7:00 daily_game_check 已更新文档；该检查仍在 231)
+50 7 * * * curl -s -m 60 "http://127.0.0.1:10093/docx/game-updates?url=<game docx链接>&push=1" >> /home/kali/runspace/homeinfoserver/logs/game.log 2>&1
+# 摩天轮折扣演出: 每天 8:10 经 HIS 统一出口推 HomeBrief（排在活动速报 8:00 之后）
+10 8 * * * /usr/bin/python3 /home/kali/runspace/homeinfoserver/motianlun/notifier.py --push --notice-config /home/kali/runspace/homeinfoserver/instances/feishu-gateway/config.json >> /home/kali/runspace/homeinfoserver/logs/motianlun.log 2>&1

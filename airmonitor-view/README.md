@@ -63,7 +63,7 @@ HomeBrief 现在**直连 AirMonitor**（`10057`）拿天气/空气/联动建议�
 ```json
 {
   "listen_host": "0.0.0.0",
-  "port": 10071,
+  "port": 10092,
   "token_env": "HIS_AM_TOKEN",
   "upstream_base": "http://192.168.5.100:10057",
   "node_id": "bedroom-air",
@@ -76,18 +76,23 @@ HomeBrief 现在**直连 AirMonitor**（`10057`）拿天气/空气/联动建议�
 - `node_id`：取哪个节点的空气数据，默认 `bedroom-air`（与 HB 的 `HB_AIR_NODE` 默认值一致）
 - `ttl_s` / `timeout_s`：缓存与超时
 
-## 部署（231）
+## 部署（vip100 / home-a）
 
-- 目录：`/home/kali/t2/testspace/airmonitor-view/`
-- 端口：`10071`（已登记 230 的 `/etc/ha-ports.registry`）
-- unit：`his-airmonitor-view.service`
+> **2026-12-15 迁到 vip100**：端口 `10071 → 10092`，与 HomeBrief / AirMonitor 同机；
+> 231 上的旧 unit 已 `disable --now`（文件保留可回退）。部署件见 `deploy/vip100/`。
+
+- 代码：`/home/kali/runspace/homeinfoserver/airmonitor-view/`
+- 配置：`/home/kali/runspace/homeinfoserver/instances/his-airmonitor-view/config.json`
+- 端口：`10092`（已登记 230 的 `/etc/ha-ports.registry`，`home-a`）
+- unit：`his-airmonitor-view.service`（`active` + `enabled`）
 - 凭据：`/etc/his-am-view.env`（600 root:root），只放 `HIS_AM_TOKEN=...`
+- 消费方：HomeBrief 已改 `HB_HIS_VIEW_URL=http://127.0.0.1:10092`
 
 ```bash
 # 部署现场
 sudo -n systemctl restart his-airmonitor-view.service
-curl -s http://192.168.5.231:10071/health
-curl -s -H "Authorization: Bearer $HIS_AM_TOKEN" http://192.168.5.231:10071/api/view
+curl -s http://127.0.0.1:10092/health
+curl -s -H "Authorization: Bearer $HIS_AM_TOKEN" http://127.0.0.1:10092/api/air
 ```
 
 ## 测试

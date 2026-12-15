@@ -42,8 +42,10 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 - `piper-tts/`：本地 TTS，OpenAI 兼容薄包装，给 `core/providers/tts/openai.py` 用。
 - `rapidocr/`：本地 OCR（`/ocr` REST + `/mcp` 同端口）。**全家族唯一入口 = `192.168.5.222:20003`**；58/231 的原 PaddleOCR `:10201` 已于 2026-12-13 停止（unit 仍留着，可回退）。**仓库副本在此，部署副本（venv/模型/日志）在 222 `runspace/hif_models/rapidocr`**，改代码先改仓库再同步。
 - `qwen/`：222 模型层的 Qwen3-1.7B（`:20001` GPU）/ 0.6B（`:20002` CPU）两个 llama-server 的部署件（conf + systemd unit + 落地脚本）。**权重与 llama.cpp 二进制不入库**，只在 222 `runspace/hif_models/`；装/改/回滚一律走 `qwen/scripts/deploy.sh`。
-- `dailystack-bridge/`：DailyStack 日程（DB_PLAN）/ 待买（DB_SHOPPING）增量订阅器。**不改 DailyStack**：**SSE 订阅为主通道**（`/api/sync/events?since=<seq>`，每**订阅**一条连接，DS 原生就有、HIS 当客户端连即可）+ **pull 兜底**（`/api/sync/pull`，60s 一轮，HA 切备时推送推不过来靠它补洞）。HIS 侧持久化位点 + JSONL 事件 + 审计；凭据走 `HIS_DAILYSTACK_TOKEN`。零依赖、标准库。**2026-12-14 已上线**（231，unit `his-dailystack-subscriber.service`）。**帧只当闹钟**：落盘内容一律来自 pull，别改成直接落帧。**2026-12-15 按 DS 指南 v1.4 只订 `PLAN_TODO`**（`?kind=todo`，**不订记录类**）：请求带 `kind` + 客户端再过滤一次（DS 在 scope 没配 `kindLimits` 时会丢弃显式 `kind`）；游标改按**订阅标识**存（`库ID?kind=todo`），旧「裸库 ID」位点会被继承、旧 key 保留可回退。详见 `dailystack-bridge/README.md` §2.3。
-- `schedule-view/`：HIS 日程/待买**只读视图服务**（`http://192.168.5.231:10069`），给展示层（HB）消费。读 `dailystack-bridge` 的事件流，**按 seq 折叠成当前状态**再出 HTTP；另有与 DS 同款的 **SSE 订阅端点 `GET /api/schedule/events?since=<seq>`**（change 帧当闹钟、客户端收到后拉 `/api/schedule` 快照并按 `latest_seq` 对齐，replay 上限 256 发 gap、10 分钟 bye、30s ping）。**不连 DS、不持 DS 凭据**（只读本地已落盘的文件）。**2026-12-15 已上线**（231，unit `his-schedule-view.service`，凭据 `/etc/his-view.env` 600，端口已登记台账）。**口径在服务端做完**：什么算待办/什么算完成只在这里判（照 DS 网页端 `mergePlan()`），展示层不复制 —— 否则同一件事两处分叉。
+- `dailystack-bridge/`：DailyStack 日程（DB_PLAN）/ 待买（DB_SHOPPING）增量订阅器。**不改 DailyStack**：**SSE 订阅为主通道**（`/api/sync/events?since=<seq>`，每**订阅**一条连接，DS 原生就有、HIS 当客户端连即可）+ **pull 兜底**（`/api/sync/pull`，60s 一轮，HA 切备时推送推不过来靠它补洞）。HIS 侧持久化位点 + JSONL 事件 + 审计；凭据走 `HIS_DAILYSTACK_TOKEN`。零依赖、标准库。**2026-12-14 已上线**（unit `his-dailystack-subscriber.service`），**2026-12-15 迁到 vip100/home-a**（与视图、控制台、HB 同机；状态目录 `runspace/homeinfoserver/instances/his-dailystack/run`）。**帧只当闹钟**：落盘内容一律来自 pull，别改成直接落帧。**2026-12-15 按 DS 指南 v1.4 只订 `PLAN_TODO`**（`?kind=todo`，**不订记录类**）：请求带 `kind` + 客户端再过滤一次（DS 在 scope 没配 `kindLimits` 时会丢弃显式 `kind`）；游标改按**订阅标识**存（`库ID?kind=todo`），旧「裸库 ID」位点会被继承、旧 key 保留可回退。详见 `dailystack-bridge/README.md` §2.3。
+- `schedule-view/`：HIS 日程/待买**只读视图服务**（**`http://192.168.5.100:10091`**，2026-12-15 自 231:10069 迁到 vip100/home-a），给展示层（HB）消费。读 `dailystack-bridge` 的事件流，**按 seq 折叠成当前状态**再出 HTTP；另有与 DS 同款的 **SSE 订阅端点 `GET /api/schedule/events?since=<seq>`**（change 帧当闹钟、客户端收到后拉 `/api/schedule` 快照并按 `latest_seq` 对齐，replay 上限 256 发 gap、10 分钟 bye、30s ping）。**不连 DS、不持 DS 凭据**（只读本地已落盘的文件）。**2026-12-15 已上线**（vip100，unit `his-schedule-view.service`，凭据 `/etc/his-view.env` 600，端口已登记台账）。**口径在服务端做完**：什么算待办/什么算完成只在这里判（照 DS 网页端 `mergePlan()`），展示层不复制 —— 否则同一件事两处分叉。
+- `airmonitor-view/`：HIS 侧 AirMonitor 只读视图（**`http://192.168.5.100:10092`**，2026-12-15 自 231:10071 迁入），把 AM 三个免 token 端点归一成 HB 同构 shape；unit `his-airmonitor-view.service`，凭据 `/etc/his-am-view.env` 600。
+- `deploy/vip100/`：**生产部署件**（unit 模板 + 实例配置样例 + cron 样例 + 回滚步骤，不含凭据）。HIS 全链当前跑在 vip100：**10090 控制台 / 10091 日程视图 / 10092 AM 视图 / 10093 飞书网关**（只绑 127.0.0.1）。
 - `tools/probe/`：链路探针。`ws_probe.py` 用协议直接驱动服务端（裸 PCM，等价非 ESP32 客户端），改完 30 秒验一次；用法见该目录 `README.md`。
 - `client/android/`：Android 语音入口 demo（`com.stackof.voiceentry`，Kotlin + OkHttp，单 Activity + XML）。按住说话 → 出文字 → 听回答 → 能打断；验收与状态机照 `docs/design/client-demo-规划.md`，协议照 `docs/design/android-语音入口-实测.md`。**demo 独立建，验收通过后再合入 `HomeMedia/control` 的客户端**（规划 §十），本目录不登 dl、不进 control 签名族。
 - `docs/design/`：调研 / 规范 / 评审 / route50 两份 / 需求单 / Android 实测 / client demo 规划，**唯一真值**；`docs/uv-迁移说明.md` 记依赖管理；`docs/PATCHES.md` 记上游补丁；`docs/` 其余是上游文档。
@@ -64,10 +66,11 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 | qwen | 222 模型层 Qwen3 LLM 部署（llama-server ×2） | `qwen/` | 无（跟 llama.cpp b13171） | `qwen/README.md`「开发纪律」 |
 | dailystack-bridge | DailyStack 日程/待买增量订阅 | `dailystack-bridge/` | 无 | `dailystack-bridge/README.md`「开发纪律」 |
 | schedule-view | 日程/待买只读视图（给展示层消费） | `schedule-view/` | 无 | `schedule-view/README.md`「开发纪律」 |
+| airmonitor-view | AirMonitor 只读视图（给展示层消费） | `airmonitor-view/` | 无 | `airmonitor-view/README.md`「开发纪律」 |
 | his-console | HIS 管理控制台（**配置驱动**，只读 + dry-run） | `his-console/` | 无 | `his-console/README.md`「开发纪律」 |
 | voice | Android 语音入口 demo | `client/android/` | 自建 `0.x`（demo 用，不进 dl） | `client/android/README.md`「开发纪律」 |
 
-非代码目录：`docs/`（设计文档 + 上游文档）、`.tmp/`（过程产物）。
+非代码目录：`docs/`（设计文档 + 上游文档）、`deploy/vip100/`（生产部署件，不含凭据）、`.tmp/`（过程产物）。
 
 ## 硬约束
 
