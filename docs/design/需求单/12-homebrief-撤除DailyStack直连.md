@@ -84,11 +84,14 @@
         三个区会直接变空 —— 因为没有任何东西接替它们。
 
         我们给你们的修改前提是：
-        前置 1（HIS 侧 AM 只读适配器）尚未交付 → 天气/空气**暂不撤**。
+        前置 1（HIS 侧 AM 只读适配器）已于 **2026-12-15 11:05 交付并实测**
+              → 天气/空气**有前置了，但本单仍不撤**（本单只管 DS 一条）。
+              撤 AM 直连的改造要求见 **14 号单**（`14-homebrief-天气空气改从HIS取.md`），
+              那边有完整的字段契约与顺序要求。
         前置 2（DS bridge + HIS 视图端点）已于 2026-12-15 交付并实测 → 日程**现在就可以撤**。
 
 期望    本单只撤 DailyStack 一条。AirMonitorClient 保持现状，
-        等我们出了 AM 适配器会另开一单（编号预留 H-14）。
+        按 14 号单切到 HIS 视图后再撤。
 ```
 
 ### S14 以后要新增业务，别再让 HB 改一次代码
@@ -149,7 +152,7 @@
 
 | 项 | 结论 |
 |---|---|
-| `AirMonitorClient` + `HB_AIRMONITOR_URL` / `HB_AIR_NODE` | **不动**（见 S13；等我们出 AM 适配器另开单 H-14） |
+| `AirMonitorClient` + `HB_AIRMONITOR_URL` / `HB_AIR_NODE` | **不动**（见 S13；AM 直连是**活的**，撤它的要求见 **14 号单** —— 前置已于 2026-12-15 交付） |
 | `_Cache` / `_state()` 两个共用工具类 | **不动**（见 §2.1 的告警框） |
 | `HB_NOTICE_TOKEN` / `POST /panel/notice` 接收侧 | **不动**（10 号单 H-9） |
 | MQTT：`homebrief/status|event|notice`、下发 `config/cmd/ota` | **不动**（HB 自身设备控制面，规范 §0 明确排除） |
@@ -178,7 +181,8 @@ class HisViewClient:
     def __init__(self, base_url=..., token=..., timeout=..., ttl=...): ...
     def schedule(self, scope="all") -> list[dict] | None: ...
     def shopping(self) -> list[dict] | None: ...
-    # 将来 AM 适配器上线 → 这里加 air() / weather()，不动 dashboard 结构
+    # AM 适配器已于 2026-12-15 交付 → 空气/天气也归到这一个客户端
+    # （字段契约与顺序要求见 14 号单）
 ```
 
 **理由**：撤掉 `DailyStackClient` 不是为了少一个类，是为了**把「接新业务」的位置收敛成一处**。如果新代码还是「一个业务一个 client」，下个业务又会长出 `FooClient`，整改就白做了。
