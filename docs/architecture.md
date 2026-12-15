@@ -48,9 +48,11 @@ HomeInfoServer = 家庭信息中枢。四个环节对应四种动作，**入口�
 | netinv / ha-toolkit | 10059 / 10050 | 网络资产、全网开关 | 写改 yaml / 全网级开关（C 级） |
 | OCR（RapidOCR） | **222:20003**（REST `/ocr` + MCP `/mcp` 同端口） | 图片取字，走 REST 不走 MCP；**全家族唯一入口**，58/231 原 `:10201` 已于 2026-12-13 停 | 纯计算 |
 | 推理端点 | 58381 / 58382 | L3 兜底 / VLM 看图 | 纯推理 |
-| ollama（231，现状 L2） | 11434 | 现网 function calling 的小模型就在这，**机器是开发笔记本、会关机** | 读 |
+| ollama（231） | 11434 | **已停用**（2026-12-15 09:31 起 inactive；语音 LLM 已改走 222:20001） | — |
 | **route50 推理机（规划）** | 11434 | 重装后接走 L2 小模型，让 L2 不再依赖 231；OCR 已定 222:20003，不随迁；见 `docs/design/route50-部署形态规划.md` | 读 |
-| xiaozhi | 23101 HTTP / 23102 WS（现网值） | 本仓主体 | — |
+| xiaozhi | 23101 HTTP / 23102 WS（vip100 / home-a=230，2026-12-15 迁入） | 本仓主体；设备 OTA 指向 `.230:23101`，OTA 下发 `ws://192.168.5.230:23102/`；LLM = 222:20001 | — |
+| piper TTS | 23103（vip100 / home-a） | 本地 TTS，voiceserver 的 `TTS.PiperTTS.api_url` 指 `127.0.0.1:23103` | — |
+| HIS voice-ctl | 23104（vip100 / home-a） | S3 语音开关：起停本机 voiceserver/piper（`X-Voice-Token`）；LLM 在 222，不管理 ollama | 写 = 启停本机 unit |
 | his-console | 10090（vip100 / home-a，已登记台账；原候选 10070） | 管理面旁路：订阅 / 推送 / 接入只读看板 + dry-run；不在语音链路上 | 只读 + 试跑；真实推送 / 启停未开 |
 | HIS feishu gateway | 10093（127.0.0.1，vip100 / home-a，原 8787@231） | HIS 唯一通知出口的网关进程（展览 / 游戏 / 活动 / 摩天轮 cron 调它） | 推送出口；cron 触发 |
 | MQTT broker | 192.168.5.100:10066 | 各服务的控制面（网关不直连，走 HTTP 镜像） | — |

@@ -1,0 +1,20 @@
+# voiceserver（xiaozhi-esp32-server 自托管）unit —— vip100 / home-a 单机（2026-12-15 自 231 迁入）
+# 语音是长连接有状态服务，不跟 VIP 漂移；LLM 已改走 222:20001（OpenAI 兼容），本机不再跑 ollama。
+# 端口：23101=HTTP/OTA（设备 NVS ota_url 指这里），23102=WebSocket 通话流
+[Unit]
+Description=Xiaozhi Voice Server (vip100/home-a, ASR + LLM@222 + TTS pipeline)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=kali
+WorkingDirectory=/home/kali/runspace/voiceserver/xiaozhi-server
+# 模型/缓存一律落 runspace，别打爆根分区（模型已随部署复制，正常运行不会下载）
+Environment=MODELSCOPE_CACHE=/home/kali/runspace/voiceserver/.cache/modelscope
+Environment=HF_HOME=/home/kali/runspace/voiceserver/.cache/hf
+ExecStart=/home/kali/runspace/voiceserver/xiaozhi-server/.venv/bin/python app.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,69 @@
+# voiceserver 生产配置模板（vip100，覆盖 config.yaml 默认值，deep-merge）
+# 2026-12-15 自 231 迁到 vip100（home-a）；LLM 改走 222:20001（Qwen3-1.7B，OpenAI 兼容，支持 tools）。
+
+server:
+  ip: 0.0.0.0
+  # WebSocket 通话流端口
+  port: 23102
+  # HTTP/OTA 端口（设备 NVS ota_url 指向 http://192.168.5.230:23101/xiaozhi/ota/）
+  http_port: 23101
+  # OTA 下发给设备的 WS 地址，必须写局域网可达 IP（语音固定 home-a，不跟 VIP 漂移）
+  websocket: ws://192.168.5.230:23102/xiaozhi/v1/
+
+selected_module:
+  VAD: SileroVAD
+  ASR: FunASR
+  LLM: QwenLLM
+  # 纯内网定格：本地 piper 服务（OpenAI 兼容薄包装，23103）
+  TTS: PiperTTS
+  Memory: nomem
+  Intent: function_call
+
+TTS:
+  PiperTTS:
+    type: openai
+    api_key: piper
+    api_url: http://127.0.0.1:23103/v1/audio/speech
+    model: piper
+    voice: zh_CN-huayan-medium
+    format: wav
+    output_dir: tmp/
+
+LLM:
+  # 222 模型层：Qwen3-1.7B Q4_K_M（llama-server，OpenAI 兼容；服务端已关 thinking）
+  QwenLLM:
+    type: openai
+    model_name: qwen3-1.7b
+    base_url: http://192.168.5.222:20001/v1
+    api_key: sk-local-222
+    temperature: 0.5
+    max_tokens: 500
+  # 旧本地 ollama 配置保留作回退（2026-12-15 起不选）
+  OllamaLLM:
+    type: ollama
+    model_name: qwen3:1.7b
+    base_url: http://127.0.0.1:11434
+    api_key: ollama
+
+# 长通话保活（P2 现场曾出现 listening 一次性挂死）
+enable_websocket_ping: true
+
+# 语音助手人设与精简提示词（中文设备助手；LLM 在 222 GPU 上跑 1.7B）
+prompt: |
+  你是家庭空气监测设备的语音助手，说话简短自然，不啰嗦。
+prompt_template: airmonitor-base-prompt.txt
+
+# 只暴露天气工具，减少小模型工具选择干扰（handle_exit_intent 仍会自动加载；get_lunar 默认关闭）
+Intent:
+  function_call:
+    functions:
+      - get_weather
+
+# 天气：本地走 AirMonitor 自有预报（web_server 每天定时拉彩云），外地城市仍走和风
+plugins:
+  get_weather:
+    default_location: 深圳市
+    airmonitor_url: http://192.168.5.100:10057/api/forecast/latest
+    airmonitor_location: 深圳市
+    airmonitor_days: 2
+    # 外地城市和风接口待补有效 api_key/api_host（当前共享 key 返回 401）
