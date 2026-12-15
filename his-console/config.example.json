@@ -9,7 +9,7 @@
   ],
   "console": {
     "bind": "127.0.0.1",
-    "port": 10067,
+    "port": 10070,
     "session_hours": 8,
     "title": "HIS 管理控制台",
     "subtitle": "订阅 / 推送 / 接入 · 只读 + dry-run",

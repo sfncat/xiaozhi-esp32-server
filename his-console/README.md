@@ -105,14 +105,14 @@ config.json ──► schema.py（校验/归一化）
 
 ```bash
 bash his-console/scripts/local-up.sh
-# → http://127.0.0.1:10067/
+# → http://127.0.0.1:10070/
 ```
 
 首次运行做三件事：交互设置管理口令（不回显，只落 `pbkdf2` hash）→ 生成会话密钥 → 把 `config.example.json` 复制成实例 `run/config.json` 并体检；随后前台起服务，`Ctrl-C` 停。
 
 | 变量 | 作用 |
 |---|---|
-| `HIS_CONSOLE_PORT` / `HIS_CONSOLE_BIND` | 覆盖端口/绑定（默认取配置：`127.0.0.1:10067`） |
+| `HIS_CONSOLE_PORT` / `HIS_CONSOLE_BIND` | 覆盖端口/绑定（默认取配置：`127.0.0.1:10070`） |
 | `HIS_CONSOLE_PYTHON` | 指定解释器（默认优先主仓 `.venv`，回退系统 `python3`） |
 | `HIS_CONSOLE_ENV_FILE` | 凭据文件（默认 `~/.config/his-console/env`，600） |
 | `HIS_CONSOLE_CONFIG` | 运行配置（默认 `his-console/run/config.json`，不入库） |
@@ -125,7 +125,7 @@ bash his-console/scripts/local-up.sh
 
 ### 5.2 部署（systemd，待上线）
 
-默认 `10067`，绑定 `127.0.0.1`。这是**候选端口**：正式部署前必须登记到 230 的 `/etc/ha-ports.registry`（真实路径先 `readlink -f`），并同步 `docs/architecture.md` 服务矩阵。
+默认 `10070`，绑定 `127.0.0.1`。这是**候选端口**：正式部署前必须登记到 230 的 `/etc/ha-ports.registry`（真实路径先 `readlink -f`），并同步 `docs/architecture.md` 服务矩阵。
 
 > 已知网络问题：经 VIP `192.168.5.100` 访问 `23101/23102` 有 502；配置里的小智地址先用 `.231` 直连。
 
@@ -149,7 +149,7 @@ python3 console_server.py --check-config --config config.json   # 有问题逐�
 # 4) 起服务
 set -a; . /etc/his-console.env; set +a
 python3 console_server.py --config /path/to/config.json
-# http://127.0.0.1:10067/
+# http://127.0.0.1:10070/
 ```
 
 `--bind` / `--port` 可临时覆盖配置里的监听地址（本地调试用；正式部署仍以配置文件为准）。

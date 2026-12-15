@@ -15,7 +15,7 @@ import kinds.registry as registry
 STATE_ORDER = {"bad": 0, "warn": 1, "error": 1, "ok": 2, "muted": 3, "disabled": 4}
 DEFAULT_CONSOLE = {
     "bind": "127.0.0.1",
-    "port": 10067,
+    "port": 10070,
     "session_hours": 8,
     "title": "HIS 管理控制台",
     "subtitle": "配置驱动 · 只读 + dry-run",

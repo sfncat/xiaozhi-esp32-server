@@ -313,7 +313,7 @@ def main(argv=None):
         console_cfg["port"] = args.port
     server = ConsoleServer(
         ((cfg.get("console") or {}).get("bind", "127.0.0.1"),
-         int((cfg.get("console") or {}).get("port", 10067))),
+         int((cfg.get("console") or {}).get("port", 10070))),
         ConsoleHandler,
         cfg,
     )

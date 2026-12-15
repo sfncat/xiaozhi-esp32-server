@@ -95,7 +95,7 @@ ARGS=(--config "$CONFIG")
 
 PORT="$("$PY" - "$CONFIG" <<'PY'
 import json, sys
-print(int(json.load(open(sys.argv[1])).get("console", {}).get("port", 10067)))
+print(int(json.load(open(sys.argv[1])).get("console", {}).get("port", 10070)))
 PY
 )"
 echo "→ http://127.0.0.1:${HIS_CONSOLE_PORT:-$PORT}/"
