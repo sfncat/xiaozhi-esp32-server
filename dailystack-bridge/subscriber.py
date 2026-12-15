@@ -8,6 +8,11 @@
 
 设计依据见 ``docs/design/dailystack-日程待办接入.md`` §8。
 只用标准库；凭据从环境变量取，不进配置、不入库。
+
+**DB_PLAN 只订待办（kind=todo）**：DS 1.9.6 起（订阅指南 v1.4）``/api/sync/pull`` 与
+``/api/sync/events`` 支持可选 ``kind`` 参数（``todo`` / ``note`` / ``*``），DB_PLAN 里
+「待办 / 记录」两类可以分开订阅。本订阅器**只订 ``kind=todo``**（``PLAN_TODO``），
+不订 ``PLAN_NOTE``：HIS 只要待办，记录类不进事件流。详见 ``docs/design/dailystack-日程待办接入.md`` §9。
 """
 import argparse
 import json
@@ -22,6 +27,12 @@ from datetime import datetime, timedelta, timezone
 import sse
 
 CST = timezone(timedelta(hours=8))
+
+#: DS 里唯一支持 kind 细分的库（DB_PLAN 日程统筹），与 DS 服务端 `_PLAN_DB_ID` 一致
+PLAN_DB_ID = "kfcOwpte1qIqLkJaUI4Tnf"
+
+#: 合法的 kind 取值（与 DS 服务端一致：todo / note / *）
+VALID_KINDS = ("todo", "note", "*")
 
 #: SSE 模式的默认参数（config.json 可逐项覆盖）
 SSE_DEFAULTS = {
@@ -38,6 +49,83 @@ def now_iso():
 
 
 # ------------------------------------------------------------------- config ---
+def parse_subscription(name, value):
+    """把配置里的一项订阅解析成 ``(sub_key, database_id, kind)``。
+
+    两种写法都收：
+
+    - ``"schedule": "kfcOwpte1qIqLkJaUI4Tnf"`` —— 旧写法，**全取**（含记录类）。
+    - ``"schedule": "kfcOwpte1qIqLkJaUI4Tnf?kind=todo"`` —— **只取待办**（DS 指南 v1.4
+      的 ``PLAN_TODO`` 写法）。这就是本订阅器在用的写法。
+    - ``"schedule": {"database_id": "...", "kind": "todo"}`` —— 结构化写法。
+
+    ``sub_key`` 与 DS 指南示例一致（库 ID 可带 ``?kind=``），同时用作**游标 key**：
+    同一库的不同 kind 各有各的位点，互不干扰。
+    """
+    kind = None
+    if isinstance(value, dict):
+        db_id = str(value.get("database_id") or value.get("databaseId") or "").strip()
+        kind = value.get("kind")
+    else:
+        raw = str(value or "").strip()
+        db_id, _, query = raw.partition("?")
+        for part in query.split("&"):
+            key, _, val = part.partition("=")
+            if key.strip() == "kind":
+                kind = val.strip()
+    db_id = db_id.strip()
+    if not db_id:
+        raise ValueError("订阅 %s 缺少 databaseId" % name)
+    kind = (str(kind).strip() if kind is not None else "") or None
+    if kind is not None and kind not in VALID_KINDS:
+        raise ValueError("订阅 %s 的 kind 只能是 %s 或不填（收到 %r）"
+                         % (name, "/".join(VALID_KINDS), kind))
+    sub_key = db_id if (kind is None or kind == "*") else "%s?kind=%s" % (db_id, kind)
+    return sub_key, db_id, kind
+
+
+def parse_subscriptions(cfg):
+    """把 ``cfg["databases"]`` 解析成 ``[(name, sub_key, database_id, kind), ...]``。"""
+    out = []
+    for name, value in cfg["databases"].items():
+        sub_key, db_id, kind = parse_subscription(name, value)
+        out.append((name, sub_key, db_id, kind))
+    return out
+
+
+def derive_kind(db_id, data):
+    """按 DS 服务端同一规则从记录内容派生 kind。
+
+    DS 前端把子类存成中文列名 ``种类`` = ``待办`` / ``记录``；
+    判不出（不是 DB_PLAN / 没有该字段）返回 None = 该库不支持 kind 细分。
+    """
+    if db_id != PLAN_DB_ID or not isinstance(data, dict):
+        return None
+    zh_kind = str(data.get("种类") or "").strip()
+    if zh_kind == "待办":
+        return "todo"
+    if zh_kind == "记录":
+        return "note"
+    return None
+
+
+def kind_matches(change, db_id, kind):
+    """变更帧是否匹配 kind 过滤器（**与 DS 服务端规则逐条对齐**）。
+
+    - ``kind`` 为空 / ``*`` → 全通过。
+    - **delete 帧一律通过**（与 DS 一致）：订待办的人也应该看到某条待办被删了。
+    - 判不出 kind 的记录 → 通过（历史数据没有「种类」字段，DS 侧同样放行）。
+    """
+    if not kind or kind == "*":
+        return True
+    if change.get("op") == "delete" or change.get("deleted"):
+        return True
+    actual = derive_kind(db_id, change.get("data"))
+    if actual is None:
+        return True
+    return actual == kind
+
+
 def load_config(path):
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
@@ -48,6 +136,7 @@ def load_config(path):
         raise ValueError("base_url 必须是 http:// 或 https://")
     if not isinstance(cfg["databases"], dict) or not cfg["databases"]:
         raise ValueError("databases 必须是非空对象（kind -> databaseId）")
+    parse_subscriptions(cfg)          # 早失败：kind 写错就别等运行期才炸
     return cfg
 
 
@@ -98,7 +187,14 @@ def _append_line(path, obj):
 
 
 class CursorStore:
-    """每个 databaseId 一个 seq 位点；只在事件成功落盘后才推进。
+    """每个**订阅**一个 seq 位点；只在事件成功落盘后才推进。
+
+    key 用订阅标识 ``sub_key``（库 ID，或 ``库 ID?kind=todo``）——
+    同一库的不同 kind 各有各的位点，互不干扰（DS 指南 v1.4 的建议）。
+
+    向后兼容：旧配置按**裸库 ID** 存位点。读到 ``sub_key`` 不存在但裸库 ID 存在时，
+    **继承**旧位点（安全：旧位点表示"已处理到 seq N"，N 之前的变更——含记录类——都已处理过，
+    从 N 之后只取待办不会漏）。继承值在 commit 时写回新 key，**旧 key 保留**（可随时回退旧配置）。
 
     SSE 模式下有多个线程（每库一条 SSE 连接 + 落盘主线程）会碰它，故加锁。
     """
@@ -120,9 +216,14 @@ class CursorStore:
             self.data = {str(k): int(v) for k, v in obj.items()}
             return self.data
 
-    def get(self, db_id):
+    def get(self, sub_key, db_id=None):
+        """取该订阅的位点；``sub_key`` 没有时按 ``db_id``（裸库 ID）回退继承。"""
         with self._lock:
-            return int(self.data.get(str(db_id), 0))
+            if sub_key in self.data:
+                return int(self.data[sub_key])
+            if db_id and db_id != sub_key and db_id in self.data:
+                return int(self.data[db_id])
+            return 0
 
     def commit(self, updates):
         with self._lock:
@@ -154,12 +255,18 @@ class DsClient:
         self.timeout = float(timeout)
         self._opener = opener or _default_opener
 
-    def pull(self, since, database_id, limit=200):
+    def pull(self, since, database_id, limit=200, kind=None):
+        """按位点拉增量。``kind`` 非空时服务端只给该子类型（DS 1.9.6+）。
+
+        服务端把 POST body 当作 pull 的 payload（``server.py`` 的 ``read_payload()``），
+        所以 ``kind`` 放 body 里与放 query 等价。
+        """
         url = self.base_url + "/api/sync/pull"
-        payload = json.dumps({
-            "since": int(since), "limit": int(limit), "databaseId": database_id,
-        }, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=payload, method="POST", headers={
+        payload = {"since": int(since), "limit": int(limit), "databaseId": database_id}
+        if kind:
+            payload["kind"] = kind
+        req = urllib.request.Request(url, data=json.dumps(
+            payload, ensure_ascii=False).encode("utf-8"), method="POST", headers={
             "Content-Type": "application/json; charset=utf-8",
             "Authorization": "Bearer " + self.token,
         })
@@ -191,8 +298,13 @@ def _number(value):
         return 0.0
 
 
-def normalize_change(change, kind, received_at=None):
-    """把 DS 的 change 行归一化为 HIS 事件；删除行不带 payload。"""
+def normalize_change(change, kind, received_at=None, sub=None):
+    """把 DS 的 change 行归一化为 HIS 事件；删除行不带 payload。
+
+    ``kind`` 是**事件类别**（配置里的订阅名：schedule / shopping），不是 DS 的
+    ``kind`` 子类型（todo / note）——后者在订阅层就已经过滤掉了，这里只做二次防御。
+    ``sub`` 是订阅标识（``库 ID?kind=todo``），写进事件便于溯源。
+    """
     deleted = bool(change.get("deleted")) or change.get("op") == "delete"
     ev = {
         "seq": int(change.get("seq") or 0),
@@ -206,6 +318,8 @@ def normalize_change(change, kind, received_at=None):
         "received_at": received_at or now_iso(),
         "deleted": deleted,
     }
+    if sub:
+        ev["sub"] = sub
     if deleted:
         return ev
 
@@ -239,44 +353,67 @@ def normalize_change(change, kind, received_at=None):
 
 # ------------------------------------------------------------------- poll ----
 def poll_once(cfg, paths, client, store, dry=False, kinds=None):
-    """每类各拉到游标末端；先写事件，再提交游标；失败写审计且不推进。
+    """每个订阅各拉到游标末端；先写事件，再提交游标；失败写审计且不推进。
 
-    ``kinds`` 限定本次要拉的库（None = 全部）。SSE 模式下按库分别触发，
+    ``kinds`` 限定本次要拉的订阅（None = 全部）。SSE 模式下按订阅分别触发，
     避免一个库的变更把另一个库也拉一遍。
+
+    **带 kind 的订阅要额外处理「位点停滞」**：DS 服务端的 ``nextSeq`` 是用
+    *过滤后*的变更列表算的（``server.py``：``next_seq = out[-1]["seq"] if out else since``）。
+    若某一批变更整批都是被 kind 过滤掉的记录类，服务端返回 ``changes=[]`` 且
+    ``nextSeq`` **不前进** —— 客户端若就此收工，就再也不会拉到之后的待办。
+    这里用一个「不带 kind 的探测请求」区分「真的没有新变更」和「整批被过滤掉」，
+    后者退回一次不带 kind 的拉取把位点推过去（记录类本地丢弃，绝不落盘）。
     """
     limit = int(cfg.get("max_events_per_poll", 200))
     max_batches = int(cfg.get("max_batches_per_poll", 10))
+    subscriptions = parse_subscriptions(cfg)
     events = []
     cursors = {}
     try:
-        for kind, db_id in cfg["databases"].items():
-            if kinds is not None and kind not in kinds:
+        for name, sub_key, db_id, kind in subscriptions:
+            if kinds is not None and name not in kinds:
                 continue
-            start = store.get(db_id)
+            start = store.get(sub_key, db_id)
             since = start
             collected = []
             batches = 0
             while True:
-                resp = client.pull(since=since, database_id=db_id, limit=limit)
-                changes = resp.get("changes") or []
-                collected.extend(normalize_change(c, kind) for c in changes)
+                resp = client.pull(since=since, database_id=db_id, limit=limit, kind=kind)
+                raw = resp.get("changes") or []
+                if kind and not raw:
+                    # 空批次有两种可能，DS 返回长得一模一样，分不出来：
+                    #   (a) since 之后真的没有新变更；
+                    #   (b) 有新变更，但整批都被 kind 过滤掉（记录类）→ 位点停滞。
+                    # 探测一次不带 kind 的请求：能拿到变更就是 (b)。
+                    probe = client.pull(since=since, database_id=db_id, limit=1, kind=None)
+                    if not (probe.get("changes") or []):
+                        break                      # (a) 真没变更，位点不动，正常收工
+                    resp = client.pull(since=since, database_id=db_id, limit=limit, kind=None)
+                    raw = resp.get("changes") or []
+                # 本地再过滤一次：服务端已过滤，这里是防御 + 兜底路径必需
+                changes = [c for c in raw if kind_matches(c, db_id, kind)]
+                collected.extend(normalize_change(c, name, sub=sub_key) for c in changes)
                 next_seq = int(resp.get("nextSeq") or since)
                 batches += 1
-                if not changes or next_seq <= since:
-                    break
+                if next_seq <= since:
+                    break                      # 位点推不动 → 收工（不推进游标）
                 since = next_seq
                 if not resp.get("hasMore"):
                     break
                 if batches >= max_batches:
-                    raise RuntimeError("%s 连续 hasMore，超过 %d 批，拒绝继续" % (kind, max_batches))
-            cursors[kind] = {"database_id": db_id, "from": start, "to": since, "count": len(collected)}
+                    raise RuntimeError("%s 连续 hasMore，超过 %d 批，拒绝继续" % (name, max_batches))
+            cursors[name] = {
+                "sub": sub_key, "database_id": db_id, "kind": kind,
+                "from": start, "to": since, "count": len(collected),
+            }
             events.extend(collected)
         if dry:
             return {"dry": True, "events": events, "cursors": cursors}
 
         if events:
             _append_lines(paths["event_log"], events)
-        updates = {v["database_id"]: v["to"] for v in cursors.values()}
+        updates = {v["sub"]: v["to"] for v in cursors.values()}
         store.commit(updates)
         audit(paths["audit_log"], "poll", {"cursors": cursors, "events": len(events)}, ok=True)
         return {"dry": False, "events": len(events), "cursors": cursors}
@@ -300,15 +437,16 @@ def _append_lines(path, events):
 class SseCoordinator:
     """SSE 主通道 + pull 兜底。
 
-    - **每库一条 SSE 连接，各自位点**（需求单 09 §八 的「HIS 实现按后者」：
+    - **每订阅一条 SSE 连接，各自位点**（需求单 09 §八 的「HIS 实现按后者」：
       不采用指南示例的多库共用一条连接，省掉 max/min 位点推理，也避免一库
       gap 拖垮另一库）。
-    - **SSE 帧只当闹钟**：收到 ``change`` 帧只把该库标记 dirty，落盘仍走 pull。
+    - **SSE 帧只当闹钟**：收到 ``change`` 帧只把该订阅标记 dirty，落盘仍走 pull。
       原因见 ``sse.py`` 头注：DS 的 ``log_change`` 异常路径会发无 data 的骨架帧，
       直接落盘会写出 payload 全空的 upsert。
     - **重连前先追平**：DS 指南要求启动与重连时先用 pull 追平；gap 同理。
     - **周期性兜底 pull**：SSE 总线是 DS **进程内**的，HA 切备时别的进程写的
       变更不会实时推过来，所以再留一条低频 pull 兜底。
+    - **kind 参数**：DB_PLAN 只订 ``kind=todo``（不订记录类），连接 URL 与 pull 一致。
     """
 
     def __init__(self, cfg, paths, client, store, token, stream_factory=None):
@@ -329,8 +467,8 @@ class SseCoordinator:
         self._threads = []
         # 注入点：离线用例用假流替代真实 SSE 连接（签名与 sse.SseStream 一致）
         self._stream_factory = stream_factory or (
-            lambda base_url, token, database_id, since, timeout:
-            sse.SseStream(base_url, token, database_id, since, timeout=timeout))
+            lambda base_url, token, database_id, since, timeout, kind=None:
+            sse.SseStream(base_url, token, database_id, since, timeout=timeout, kind=kind))
 
     # ---- 内部 ----
     def poll(self, kinds=None):
@@ -351,56 +489,57 @@ class SseCoordinator:
     def stop(self):
         self._stop.set()
 
-    # ---- SSE 线程（每库一条）----
-    def _worker(self, kind, db_id):
+    # ---- SSE 线程（每订阅一条）----
+    def _worker(self, name, sub_key, db_id, kind):
         opts = self.opts
         min_s = float(opts["reconnect_min_s"])
         max_s = float(opts["reconnect_max_s"])
         backoff = min_s
         while not self._stop.is_set():
-            if kind in self._revoked:
+            if name in self._revoked:
                 return
             failed = False
-            since = self.store.get(db_id)
+            since = self.store.get(sub_key, db_id)
             try:
                 stream = self._stream_factory(
                     self.cfg["base_url"], self.token, db_id, since,
-                    float(opts["connect_timeout_s"]))
+                    float(opts["connect_timeout_s"]), kind)
                 audit(self.paths["audit_log"], "sse_connect",
-                      {"kind": kind, "database_id": db_id, "since": since})
+                      {"kind": name, "sub": sub_key, "database_id": db_id,
+                       "since": since, "record_kind": kind})
                 for frame in stream.frames():
                     if self._stop.is_set():
                         break
                     if frame.name == sse.FRAME_CHANGE:
-                        self.mark_dirty(kind)
+                        self.mark_dirty(name)
                     elif frame.name == sse.FRAME_GAP:
                         payload = sse.frame_payload(frame) or {}
                         audit(self.paths["audit_log"], "sse_gap",
-                              {"kind": kind, "since": payload.get("since"),
+                              {"kind": name, "since": payload.get("since"),
                                "pending": payload.get("pending"),
                                "truncated": payload.get("truncated"),
                                "reason": payload.get("reason")})
-                        self.mark_dirty(kind)
+                        self.mark_dirty(name)
                         break
                     elif frame.name == sse.FRAME_BYE:
-                        audit(self.paths["audit_log"], "sse_bye", {"kind": kind})
+                        audit(self.paths["audit_log"], "sse_bye", {"kind": name})
                         break
                     elif frame.name == sse.FRAME_REVOKED:
                         audit(self.paths["audit_log"], "sse_revoked",
-                              {"kind": kind, "reason": "device token revoked"}, ok=False)
-                        self._revoked.add(kind)
+                              {"kind": name, "reason": "device token revoked"}, ok=False)
+                        self._revoked.add(name)
                         return
             except Exception as exc:  # noqa: BLE001 网络异常 → 退避重连
                 failed = True
                 audit(self.paths["audit_log"], "sse_error",
-                      {"kind": kind, "error": "%s: %s" % (type(exc).__name__, exc)},
+                      {"kind": name, "error": "%s: %s" % (type(exc).__name__, exc)},
                       ok=False)
             # 重连前追平（gap / 断连 / bye 一律先 pull 补平再连）
             try:
-                self.poll(kinds={kind})
+                self.poll(kinds={name})
             except Exception as exc:  # noqa: BLE001 poll_once 内部已写审计
                 audit(self.paths["audit_log"], "sse_catchup_failed",
-                      {"kind": kind, "error": "%s: %s" % (type(exc).__name__, exc)},
+                      {"kind": name, "error": "%s: %s" % (type(exc).__name__, exc)},
                       ok=False)
             if failed:
                 wait = backoff
@@ -413,9 +552,9 @@ class SseCoordinator:
 
     # ---- 主线程 ----
     def run(self):
-        for kind, db_id in self.cfg["databases"].items():
-            thread = threading.Thread(target=self._worker, args=(kind, db_id),
-                                      name="sse-%s" % kind, daemon=True)
+        for name, sub_key, db_id, kind in parse_subscriptions(self.cfg):
+            thread = threading.Thread(target=self._worker, args=(name, sub_key, db_id, kind),
+                                      name="sse-%s" % name, daemon=True)
             thread.start()
             self._threads.append(thread)
         last_fallback = time.time()
@@ -443,13 +582,18 @@ def cmd_status(cfg, paths):
     if os.path.exists(paths["event_log"]):
         with open(paths["event_log"], encoding="utf-8") as f:
             n = sum(1 for _ in f)
+    cursors = {}
+    for name, sub_key, db_id, kind in parse_subscriptions(cfg):
+        cursors[name] = {
+            "sub": sub_key, "database_id": db_id, "record_kind": kind,
+            "seq": store.get(sub_key, db_id),
+        }
     return {
         "state_file": paths["state_file"],
         "event_log": paths["event_log"],
         "event_count": n,
         "mode": cfg.get("mode", "sse"),
-        "cursors": {name: {"database_id": db, "seq": store.get(db)}
-                    for name, db in cfg["databases"].items()},
+        "cursors": cursors,
     }
 
 

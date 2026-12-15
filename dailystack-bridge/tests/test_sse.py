@@ -89,6 +89,15 @@ def test_stream_url_and_auth_header():
     assert req.headers.get("Accept") == "text/event-stream"
 
 
+def test_stream_url_carries_kind():
+    """DB_PLAN 只订待办 → SSE 连接 URL 带 kind=todo（DS 1.9.6+）。"""
+    stream = sse.SseStream("http://ds.invalid:10052/", "TOK", DB_PLAN, 42, kind="todo")
+    assert stream.url() == ("http://ds.invalid:10052/api/sync/events"
+                             "?databaseId=%s&since=42&kind=todo" % DB_PLAN)
+    plain = sse.SseStream("http://ds.invalid:10052/", "TOK", DB_SHOPPING, 7)
+    assert "kind=" not in plain.url()
+
+
 # ------------------------------------------------------------------ worker ---
 class FakeStream:
     def __init__(self, frames=(), on_end=None, error=None):
@@ -114,9 +123,11 @@ class FakeClient:
         self.table = table or {}
         self.calls = []
 
-    def pull(self, since, database_id, limit=200):
-        self.calls.append((since, database_id))
-        value = self.table.get((database_id, since))
+    def pull(self, since, database_id, limit=200, kind=None):
+        self.calls.append((since, database_id, kind))
+        value = self.table.get((database_id, since, kind))
+        if value is None:
+            value = self.table.get((database_id, since))
         if value is None:
             return {"changes": [], "nextSeq": since, "hasMore": False}
         if isinstance(value, Exception):
@@ -160,13 +171,13 @@ def test_change_frame_only_marks_dirty_and_pull_writes_the_event(tmp_path):
     })
     holder = {}
 
-    def factory(base_url, token, db_id, since, timeout):
+    def factory(base_url, token, db_id, since, timeout, kind=None):
         holder["since"] = since
         return FakeStream([skeleton], on_end=lambda: holder["coord"].stop())
 
     cfg, paths, store, coord = _coord(tmp_path, client, factory)
     holder["coord"] = coord
-    coord._worker("schedule", DB_PLAN)
+    coord._worker("schedule", DB_PLAN, DB_PLAN, None)
 
     assert coord.take_dirty() == {"schedule"}          # 帧只当闹钟
     assert client.calls, "重连前必须先 pull 追平"        # 追平发生
@@ -182,7 +193,7 @@ def test_gap_frame_audits_and_reconnects(tmp_path):
     holder = {}
     streams = []
 
-    def factory(base_url, token, db_id, since, timeout):
+    def factory(base_url, token, db_id, since, timeout, kind=None):
         streams.append(since)
         if len(streams) == 1:
             return FakeStream([gap])
@@ -191,7 +202,7 @@ def test_gap_frame_audits_and_reconnects(tmp_path):
 
     cfg, paths, store, coord = _coord(tmp_path, FakeClient(), factory)
     holder["coord"] = coord
-    coord._worker("schedule", DB_PLAN)
+    coord._worker("schedule", DB_PLAN, DB_PLAN, None)
 
     audits = _audits(paths)
     gap_audit = [a for a in audits if a["action"] == "sse_gap"]
@@ -204,12 +215,12 @@ def test_revoked_frame_stops_worker_and_audits_failure(tmp_path):
     rev = sse.SseFrame("revoked", '{"reason":"device token revoked"}', None, None)
     holder = {}
 
-    def factory(base_url, token, db_id, since, timeout):
+    def factory(base_url, token, db_id, since, timeout, kind=None):
         return FakeStream([rev], on_end=lambda: holder["coord"].stop())
 
     cfg, paths, store, coord = _coord(tmp_path, FakeClient(), factory)
     holder["coord"] = coord
-    coord._worker("schedule", DB_PLAN)
+    coord._worker("schedule", DB_PLAN, DB_PLAN, None)
 
     audits = _audits(paths)
     revoked = [a for a in audits if a["action"] == "sse_revoked"]
@@ -221,7 +232,7 @@ def test_stream_error_backs_off_then_reconnects(tmp_path):
     holder = {}
     calls = []
 
-    def factory(base_url, token, db_id, since, timeout):
+    def factory(base_url, token, db_id, since, timeout, kind=None):
         calls.append(since)
         if len(calls) == 1:
             return FakeStream([], error=RuntimeError("boom"))
@@ -229,7 +240,7 @@ def test_stream_error_backs_off_then_reconnects(tmp_path):
 
     cfg, paths, store, coord = _coord(tmp_path, FakeClient(), factory)
     holder["coord"] = coord
-    coord._worker("schedule", DB_PLAN)
+    coord._worker("schedule", DB_PLAN, DB_PLAN, None)
 
     audits = _audits(paths)
     errors = [a for a in audits if a["action"] == "sse_error"]
@@ -252,7 +263,21 @@ def test_poll_only_touches_marked_kind(tmp_path):
     assert kinds == {"schedule"}
     result = coord.poll(kinds=kinds)
     assert set(result["cursors"]) == {"schedule"}
-    assert [db for _, db in client.calls] == [DB_PLAN]
+    assert [db for _, db, _kind in client.calls] == [DB_PLAN]
+
+
+def test_worker_passes_kind_to_stream(tmp_path):
+    """kind 订阅要一路带到 SSE 连接 URL（DB_PLAN 只订 todo）。"""
+    holder = {}
+
+    def factory(base_url, token, db_id, since, timeout, kind=None):
+        holder["kind"] = kind
+        return FakeStream([], on_end=lambda: holder["coord"].stop())
+
+    cfg, paths, store, coord = _coord(tmp_path, FakeClient(), factory)
+    holder["coord"] = coord
+    coord._worker("schedule", DB_PLAN + "?kind=todo", DB_PLAN, "todo")
+    assert holder["kind"] == "todo"
 
 
 def test_take_dirty_is_exclusive():

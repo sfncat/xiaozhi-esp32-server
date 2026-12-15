@@ -5,6 +5,8 @@
 DS 1.9.2 起提供 ``GET /api/sync/events?databaseId=<id>&since=<seq>`` 长连接推送，
 帧与 ``pull.changes[]`` 同形（DS ``server.py:963-989`` 的 log_change 广播、
 ``:2227-2251`` 的 replay 补 data / naturalKey）。
+DS 1.9.6 起该端点支持可选 ``kind`` 查询参数（``todo`` / ``note`` / ``*``），
+DB_PLAN 的「待办 / 记录」可分开订阅 —— 本项目只订 ``kind=todo``。
 
 **HIS 侧只把 SSE 当闹钟**：收到 ``change`` 帧只标记该库 dirty，落盘仍由 pull 完成。
 原因：DS 的 ``log_change`` 在读不到记录内容时会退化成**无 data 的骨架帧**
@@ -12,7 +14,7 @@ DS 1.9.2 起提供 ``GET /api/sync/events?databaseId=<id>&since=<seq>`` 长连�
 upsert —— 需求单 09 §一 S2 记录过这个坑；D-4 修的是正常路径，异常路径仍是骨架。
 因此「pull 是唯一真相源」这条口径在 SSE 模式下继续成立。
 
-控制帧语义（DS 指南 v1.3 §2）：
+控制帧语义（DS 指南 v1.4 §2）：
 
 | 帧 | 触发 | 客户端动作 |
 |---|---|---|
@@ -118,15 +120,19 @@ class SseStream:
 
     ``frames()`` 逐帧产出；连接正常结束（服务端 bye 后关闭）时静默返回，
     网络异常 / 读超时会抛出去，由调用方决定退避重连策略。
+
+    ``kind`` 可选（DS 1.9.6+）：DB_PLAN 只订 ``kind=todo`` 时带上，
+    服务端只推该子类型的变更（delete 帧照旧全推）。
     """
 
     def __init__(self, base_url, token, database_id, since, timeout=90.0,
-                 opener=None):
+                 opener=None, kind=None):
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.database_id = database_id
         self.since = int(since)
         self.timeout = float(timeout)
+        self.kind = (str(kind).strip() if kind else "") or None
         self._opener = opener or _default_opener
 
     def url(self):
@@ -134,6 +140,8 @@ class SseStream:
             "databaseId": self.database_id,
             "since": self.since,
         })
+        if self.kind:
+            query += "&kind=" + urllib.parse.quote(self.kind)
         return "%s/api/sync/events?%s" % (self.base_url, query)
 
     def request(self):

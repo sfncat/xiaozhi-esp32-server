@@ -52,6 +52,10 @@ DailyStack ──SSE/pull──→ dailystack-bridge ──事件流 events.json
 第 3 条的口径来自 DailyStack 网页端 `mergePlan()`：
 `种类=="记录" || 状态=="已记录"` → 记录（不是待办，不可打勾），其余是待办，`done = (状态=="已完成")`。
 
+> **2026-12-15 起上游只喂待办**：`dailystack-bridge` 已按 DS 指南 v1.4 改成只订
+> `kfcOwpte1qIqLkJaUI4Tnf?kind=todo`（`PLAN_TODO`），**不订记录类**（`PLAN_NOTE`）——
+> 新事件流里不会再有记录类。`include_notes=1` 只对**切换前**的历史事件仍然有效。
+
 **为什么在服务端做**：HomeBrief 原来的 `map_todo()` 也判了一遍同样的规则（其注释里还记着一次 v1.17 的口径订正）。
 两处各判一次，迟早分叉 —— 同一件事在网页上是「未完成」、在屏上是「已完成」，用户会怀疑数据错了。
 这与 HomeBrief 对 AirMonitor 的既有纪律同源：「等级/阈值口径全在 `levels.py`，本面板不复制任何阈值」。

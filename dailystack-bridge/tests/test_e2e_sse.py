@@ -211,3 +211,81 @@ def test_sse_push_delivers_event_without_poll_fallback(isolated_ds, tmp_path):
     finally:
         coord.stop()
         thread.join(timeout=10)
+
+
+# ------------------------------------------------------------ kind 订阅 ----
+def _poll_cfg(port, tmp_path, sub_value):
+    return {
+        "base_url": "http://127.0.0.1:%d" % port,
+        "token_env": "TEST_HIS_DS_TOKEN",
+        "databases": {"schedule": sub_value},
+        "event_log": str(tmp_path / "events.jsonl"),
+        "audit_log": str(tmp_path / "audit.log"),
+        "state_file": str(tmp_path / "cursor.json"),
+        "max_events_per_poll": 200,
+        "max_batches_per_poll": 10,
+    }
+
+
+def _issue_scoped_token(http, scope):
+    status, body = http.req("POST", "/api/auth/token/legacy",
+                            {"password": PASSWORD, "deviceName": "his-e2e-todo",
+                             "scope": scope})
+    assert status == 200, body
+    return body["token"]
+
+
+def test_kind_todo_subscription_lands_only_todo(isolated_ds, tmp_path):
+    """真实 DS：订 kind=todo，记录类（种类=记录）不落盘。
+
+    这里用**服务端也限制 todo** 的令牌（scope.kindLimits），验证服务端过滤 + 客户端兜底
+    两条防线一起生效。
+    """
+    port, token = isolated_ds
+    http = Http(port)
+    assert http.push(token, PLAN, "note-1", {"内容": "记一笔", "种类": "记录"})[0] == 200
+    assert http.push(token, PLAN, "todo-1", {"内容": "交材料", "种类": "待办",
+                                              "日期": "2026-12-15"})[0] == 200
+
+    scoped = _issue_scoped_token(http, {
+        "read": [PLAN], "write": [], "backup": False, "devices": False,
+        "kindLimits": {PLAN: {"read": ["todo"], "write": []}},
+    })
+    cfg = _poll_cfg(port, tmp_path, PLAN + "?kind=todo")
+    paths = {k: cfg[k] for k in ("state_file", "event_log", "audit_log")}
+    store = sub.CursorStore(paths["state_file"])
+    store.load()
+    client = sub.DsClient(cfg["base_url"], scoped, timeout=5.0)
+    result = sub.poll_once(cfg, paths, client, store)
+
+    assert result["events"] == 1, json.dumps(result, ensure_ascii=False)
+    lines = [json.loads(x) for x in Path(paths["event_log"]).read_text(encoding="utf-8").splitlines()]
+    ids = {line["record_id"] for line in lines}
+    assert "todo-1" in ids
+    assert "note-1" not in ids, "记录类不该进事件流"
+    assert store.get(PLAN + "?kind=todo") > 0
+
+
+def test_kind_todo_subscription_filters_client_side_when_scope_is_wide(isolated_ds, tmp_path):
+    """服务端**不过滤**（全权限令牌）时，客户端本地过滤仍要挡住记录类。
+
+    这是必要的兜底：DS 的 scope 若没配 kindLimits，服务端会丢弃显式的 kind 参数。
+    """
+    port, token = isolated_ds
+    http = Http(port)
+    assert http.push(token, PLAN, "note-2", {"内容": "记一笔", "种类": "记录"})[0] == 200
+    assert http.push(token, PLAN, "todo-2", {"内容": "交材料", "种类": "待办",
+                                              "日期": "2026-12-15"})[0] == 200
+
+    cfg = _poll_cfg(port, tmp_path, PLAN + "?kind=todo")
+    paths = {k: cfg[k] for k in ("state_file", "event_log", "audit_log")}
+    store = sub.CursorStore(paths["state_file"])
+    store.load()
+    client = sub.DsClient(cfg["base_url"], token, timeout=5.0)
+    result = sub.poll_once(cfg, paths, client, store)
+
+    assert result["events"] == 1, json.dumps(result, ensure_ascii=False)
+    lines = [json.loads(x) for x in Path(paths["event_log"]).read_text(encoding="utf-8").splitlines()]
+    ids = {line["record_id"] for line in lines}
+    assert "todo-2" in ids
+    assert "note-2" not in ids

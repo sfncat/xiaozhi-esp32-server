@@ -242,4 +242,95 @@ DS 1.9.2 把这些全修了之后，需求单 09 §八 的结论已经是「**�
 `TypeError: a bytes-like object is required, not 'str'`（离线用例没暴露，因为假流喂的是 str；
 端到端用例和生产实连各撞了一次）。现已统一解码，并补了 bytes 用例。
 
+## 9. kind 拆分：DB_PLAN 只订 `PLAN_TODO`（2026-12-15）
+
+### 9.1 上游变了
+
+DS **订阅接入指南升到 v1.4**（`/home/kali/workspace/DailyStack/docs/HIS订阅接入指南.md`），
+配套 `server.py 1.9.6`（生产 `GET /api/health` 实测 `version=1.9.6`）。DB_PLAN
+（日程统筹）里「待办 / 记录」两类**可以分开订阅**了：
+
+| 变化 | 内容 |
+|---|---|
+| `GET/POST /api/sync/pull` | 新增可选 `kind` 查询/字段参数：`todo` / `note` / `*` |
+| `GET /api/sync/events` | 新增可选 `kind` 查询参数，同上 |
+| 令牌 scope | 新增 `kindLimits` 字段，服务端可强制限制某令牌只看 DB_PLAN 的待办（或只看记录） |
+| 叠加规则 | 客户端显式请求越权 kind → **403**；客户端不传 kind → 服务端按 scope 默认过滤 |
+| 过滤粒度 | **只过滤 upsert 帧**；delete 帧一律保留（订待办的人也要看到待办被删） |
+
+### 9.2 决策：只订 `PLAN_TODO`，不订 `PLAN_NOTE`
+
+HIS 只消费**待办**；「记录」（`种类="记录"`，日常流水留痕）不进事件流。
+
+| 项 | 取值 |
+|---|---|
+| 订阅标识 | `PLAN_TODO = "kfcOwpte1qIqLkJaUI4Tnf?kind=todo"` |
+| 待买库 | 不变（`qc474m7rUNsB79z4mtmK3l`，单类，无需 kind） |
+| 配置写法 | `config.json` 的 `databases.schedule = "kfcOwpte1qIqLkJaUI4Tnf?kind=todo"` |
+| 游标 key | 按**订阅**存：`"kfcOwpte1qIqLkJaUI4Tnf?kind=todo"`（同库不同 kind 互不干扰） |
+
+游标 key 从「裸库 ID」变成「库 ID + kind」后做了**继承迁移**：读不到新 key 时回退读裸库 ID 的旧位点，
+commit 时把新 key 写回、**旧 key 保留**（可随时回退旧配置）。继承是安全的 —— 旧位点表示
+「已处理到 seq N」，N 之前的变更（含记录类）都已处理过，从 N 之后只取待办不会漏。
+
+### 9.3 两条防线（都要有）
+
+| 防线 | 作用 |
+|---|---|
+| 服务端过滤 | 请求带 `kind=todo`，DS 只回待办的 upsert；令牌 scope 再带 `kindLimits` 就是第二重 |
+| 客户端二次过滤 | `kind_matches()` 与 DS 服务端规则**逐条对齐**（判不出 kind 放行 / delete 放行），兜住服务端没过滤的情况 |
+
+为什么必须有客户端这层：DS 服务端 `api_sync_pull` 里 `effective_kind = forced_kind`，
+**显式传的 `kind` 在 scope 没配 `kindLimits` 时会被丢弃**（`forced_kind` 只在 scope 有
+`kindLimits` 时才被赋值）——全权限令牌下 `kind=todo` 根本不生效。客户端过滤是唯一可靠的兜底。
+
+现役令牌的 scope **已经**带 `kindLimits`（2026-12-15 实测 `GET /api/scope`）：
+
+```json
+{"read": ["17ASVT…", "kfcOwpte1qIqLkJaUI4Tnf", "qc474m7rUNsB79z4mtmK3l", "GorXQWlms…"],
+ "write": [],
+ "kindLimits": {"kfcOwpte1qIqLkJaUI4Tnf": {"read": ["todo"]}}}
+```
+
+即「不传 kind 也会被服务端按 todo 过滤」。实测 `kind=note` → **403**，
+`kind=todo` → 200 且只回待办。客户端仍显式传 `kind=todo`：不依赖 scope 配置，
+scope 一旦被改（网页端可随时改）也不会静默变成全量。
+
+### 9.4 上游两个真 bug（HIS 侧已兜住，DS 侧待修）
+
+**bug 1（位点停滞，会造成死循环）**：DS 的 `nextSeq` 是用**过滤后**的列表算的 ——
+`server.py`：`next_seq = out[-1]["seq"] if out else since`。若某一批变更**整批**都是被 kind
+过滤掉的记录类，服务端返回 `changes=[]` 且 `nextSeq` **不前进**；客户端就此收工的话，
+就再也不会拉到之后的待办。
+
+HIS 侧兜底（`subscriber.py::poll_once`）：带 kind 的拉取返回空时，**探一次不带 kind 的请求**
+（`limit=1`）——能拿到变更就说明是「整批被过滤」，这时退回一次不带 kind 的整批拉取把位点推过去
+（记录类本地丢弃，绝不落盘）；探不到变更就是「真的没有新变更」，位点不动正常收工。
+代价：空轮询时每轮多一个轻量请求（60s 一次）。
+
+**bug 2（显式 kind 被丢弃）**：见 §9.3，服务端 `effective_kind = forced_kind`，
+scope 无 `kindLimits` 时显式 `kind` 不生效。SSE 端点同一处逻辑。
+建议改成 `effective_kind = forced_kind or kind_filter`（scope 强制优先，否则用客户端显式值）。
+
+**建议的 DS 侧一行修复**（`api_sync_pull`）：
+
+```python
+# 现在：next_seq = out[-1]["seq"] if out else since      # 用过滤后的列表算 → 整批被过滤时不前进
+next_seq = rows[-1]["seq"] if rows else since            # 用扫描到的行算 → 位点总能前进
+```
+
+### 9.5 上线实况（2026-12-15 12:32）
+
+| 项 | 实值 |
+|---|---|
+| 变更 | 231 部署目录 `config.json` 的 `databases.schedule` 改为 `kfcOwpte1qIqLkJaUI4Tnf?kind=todo`；备份 `config.json.bak-20261215-123219` / `run/cursor.json.bak-20261215-123219` |
+| unit | 重启后 `active`，`sse_connect` 审计带 `sub` 与 `record_kind=todo`（说明 kind 一路带到了 SSE URL） |
+| 位点 | 旧位点 207 **继承**到新 key；`cursor.json` 现为 `{"kfcO…": 207, "kfcO…?kind=todo": 207, "qc47…": 205}`（旧 key 保留） |
+| 试跑 | `--dry-run --once` 两条订阅均 `from == to`，无 403、无重放 |
+| 用例 | dailystack-bridge 离线用例 **33 例全绿**（`test_subscriber.py` 15 + `test_sse.py` 15 + `test_e2e_sse.py` 3），主工程 387 passed / 5 skipped |
+
+**生产侧尚未实测「记录类不落盘」** —— DB_PLAN 目前**没有** `种类="记录"` 的记录，
+造一条需要写权限（现役令牌 `write=[]`）。该路径已在 **DS 隔离实例**端到端实测：
+服务端限 todo 的令牌 + 客户端过滤，两条防线下记录类都不进事件流。
+
 **仍未做**：SSE 帧直接落盘（不做，理由见上）、多库共用一条连接（不做，见 §8.4「各自位点」）。

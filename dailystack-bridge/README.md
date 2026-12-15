@@ -2,6 +2,7 @@
 
 > 角色：HIS 的「收集」旁路。把 DailyStack 的**日程（DB_PLAN）**与**待买（DB_SHOPPING）**变更沉淀成事件流。
 > 上游代码零改动；凭据只走环境变量；只用 Python 标准库。
+> **DB_PLAN 只订待办**（`kind=todo`，DS 指南 v1.4 的 `PLAN_TODO`），**不订记录类**（`PLAN_NOTE`）。
 
 ## 1. 为什么是「HIS 当订阅方」而不是「DS 推过来」
 
@@ -68,8 +69,9 @@ python3 subscriber.py --config /path/to/config.json --status
 
 `sse` 模式的结构：
 
-- **每库一条 SSE 长连接**（各自位点，**不共用 `since`** —— 免掉多库共用连接的 max/min 位点推理，
-  也避免一库 gap 拖垮另一库）。端点：`GET /api/sync/events?databaseId=<id>&since=<seq>`，Bearer 认证。
+- **每订阅一条 SSE 长连接**（各自位点，**不共用 `since`** —— 免掉多库共用连接的 max/min 位点推理，
+  也避免一库 gap 拖垮另一库）。端点：`GET /api/sync/events?databaseId=<id>&since=<seq>[&kind=todo]`，
+  Bearer 认证。
 - **SSE 帧只当闹钟**：`change` 帧只把该库标记 dirty，落盘仍由 pull 完成。
   原因：DS 的 `log_change` 在读不到记录内容时会退化成**无 data 的骨架帧**（DS `server.py:988-990`
   的 `except: pass`），直接拿帧落盘会写出 payload 全空的 upsert —— 需求单 09 §一 S2 记录过这个坑。
@@ -93,9 +95,10 @@ python3 subscriber.py --config /path/to/config.json --status
 | systemd unit | `his-dailystack-subscriber.service`（`/etc/systemd/system/`），`active` + `enabled` |
 | 凭据 | `/etc/his-dailystack.env`，`600 root:root`，只含 `HIS_DAILYSTACK_TOKEN` |
 | 模式 | `mode=sse`（SSE 主通道 + pull 兜底，兜底周期 60s） |
+| 订阅 | `schedule` = `kfcOwpte1qIqLkJaUI4Tnf?kind=todo`（**只订待办**）、`shopping` = `qc474m7rUNsB79z4mtmK3l` |
 | 生命周期实测 | 连接建立 → 推送落盘 0.13s（隔离实例）→ 60s 兜底 poll → DS 10 分钟 `bye` 轮换 → 1s 内重连且位点不变 |
-| 落盘 | `run/events.jsonl`（96 条历史事件）、`run/cursor.json`（schedule 204 / shopping 205）、`run/audit.log` |
-| 上游 | DS VIP `http://192.168.5.100:10052`（1.9.2） |
+| 落盘 | `run/events.jsonl`（98 条历史事件）、`run/cursor.json`（schedule 207 / shopping 205）、`run/audit.log` |
+| 上游 | DS VIP `http://192.168.5.100:10052`（**1.9.6**，支持 `kind` 参数） |
 
 ```bash
 # 运维三件（沙箱内 systemctl 不可用，走 222 跳板）
@@ -104,24 +107,55 @@ ssh linux222 'ssh linux231 "sudo -n systemctl restart his-dailystack-subscriber.
 ssh linux222 'ssh linux231 "journalctl -u his-dailystack-subscriber.service -n 20 --no-pager"'
 ```
 
-### 2.2 权限现状（2026-12-14 实测，与设计意图有偏差）
+### 2.2 权限现状（2026-12-15 实测，与设计意图有偏差）
 
 现役令牌 `wbk_IfA…`（设备令牌，`GET /api/scope` 实测）：
 
 | scope | 实际覆盖 |
 |---|---|
 | `read` | 4 个库：`17ASVTsXiY0hEmtmNlRCLE`、`kfcOwpte1qIqLkJaUI4Tnf`、`qc474m7rUNsB79z4mtmK3l`、`GorXQWlmsUatFm8uNnwt3h` |
-| `write` | **同上 4 个库（含 write）** |
+| `write` | **空**（2026-12-15 起已是只读令牌） |
+| `kindLimits` | `{"kfcOwpte1qIqLkJaUI4Tnf": {"read": ["todo"]}}` —— DB_PLAN **只给待办** |
 
-需求单 09 的 S3 期望是「只读两库、`write=[]`」的最小权限令牌，**现役令牌是全权限**，比设计意图宽。
-实际影响有限：HIS 侧 `config.json` 只配了 schedule / shopping 两库，订阅器不会碰另外两个库；
-但令牌一旦泄露，攻击面覆盖记账 / 健康两库。
-**改进路径**：用 `POST /api/auth/token/legacy` 传 `scope={"read":["kfcOwpte1qIqLkJaUI4Tnf","qc474m7rUNsB79z4mtmK3l"],"write":[]}`
-重换一枚只读令牌，替换 `/etc/his-dailystack.env` 后重启 unit 即可（换发需要入口密码，不在 HIS 侧）。
+即：令牌侧已经限死了「只看待办」。实测 `kind=note` → **403**，`kind=todo` → 200 且只回待办。
+
+HIS 侧**仍显式传 `kind=todo`**，不依赖 scope 配置 —— scope 能在网页端随时改，
+显式参数才是不受配置漂移影响的保证。
+
+需要更小的权限面（只订两个库、彻底不碰记账 / 健康两库）时，用
+`POST /api/auth/token/legacy` 传
+`scope={"read":["kfcOwpte1qIqLkJaUI4Tnf","qc474m7rUNsB79z4mtmK3l"],"write":[],
+"kindLimits":{"kfcOwpte1qIqLkJaUI4Tnf":{"read":["todo"]}}}`
+重换一枚令牌，替换 `/etc/his-dailystack.env` 后重启 unit 即可（换发需要入口密码，不在 HIS 侧）。
+
+### 2.3 kind 拆分：只订 `PLAN_TODO`（DS 指南 v1.4）
+
+DB_PLAN 里「待办 / 记录」两类语义不同，DS 1.9.6 起可分开订阅。本订阅器**只订待办**：
+
+```jsonc
+// config.json
+"databases": {
+  "schedule": "kfcOwpte1qIqLkJaUI4Tnf?kind=todo",   // PLAN_TODO；不订 PLAN_NOTE
+  "shopping": "qc474m7rUNsB79z4mtmK3l"              // 单类库，不需要 kind
+}
+```
+
+两种写法都收：`"库ID"`（旧写法 = 全取）与 `"库ID?kind=todo"`；也接受
+`{"database_id": "...", "kind": "todo"}`。游标 key 用订阅标识（`库ID?kind=todo`），
+同库不同 kind 互不干扰；旧配置留下的裸库 ID 位点会被**继承**（旧 key 保留，可回退）。
+
+三条相关纪律：
+
+1. **客户端要再过滤一次**（`kind_matches()`）。DS 服务端 `effective_kind = forced_kind`，
+   显式传的 `kind` 在 scope 没配 `kindLimits` 时会被**丢弃** —— 客户端这层是唯一可靠的兜底。
+2. **空批次要探一次**。DS 的 `nextSeq` 用**过滤后**的列表算，整批被 kind 过滤掉时不前进；
+   不探就会死循环。探一次不带 kind 的请求（`limit=1`）区分「没变更」和「被过滤」。
+3. **delete 帧不过滤**（与 DS 一致）：订待办的人也要看到待办被删。
 
 ## 3. 产出
 
-- `run/cursor.json`：`{"<databaseId>": <seq>}`，事件落盘成功后才原子提交（`tmp` + `replace` + `fsync`）。
+- `run/cursor.json`：`{"<订阅标识>": <seq>}`，订阅标识 = 库 ID 或 `库ID?kind=todo`；
+  事件落盘成功后才原子提交（`tmp` + `replace` + `fsync`）。
 - `run/events.jsonl`：每行一个事件，字段见下；追加写 + `fsync`，不会覆盖。
 - `run/audit.log`：时间 / 来源 / 动作与参数 / 结果；失败也记。**禁止指向 `/tmp`**。
   SSE 模式额外记这些动作：`sse_connect`（连接建立，带 since）、`sse_gap`（服务端说积压超限 / 队列溢出）、
@@ -131,8 +165,9 @@ ssh linux222 'ssh linux231 "journalctl -u his-dailystack-subscriber.service -n 2
 事件形状：
 
 ```jsonc
-{"seq":123,"kind":"schedule","op":"upsert","record_id":"...","database_id":"...",
- "rev":2,"device_id":"...","updated_at":"...","received_at":"...","deleted":false,
+{"seq":123,"kind":"schedule","sub":"kfcOwpte1qIqLkJaUI4Tnf?kind=todo","op":"upsert",
+ "record_id":"...","database_id":"...","rev":2,"device_id":"...","updated_at":"...",
+ "received_at":"...","deleted":false,
  "payload":{"date":"2026-12-14","title":"交材料","list":"生活","status":"待完成",
             "item_kind":"todo","done":false}}
 {"seq":124,"kind":"shopping","op":"upsert","payload":
@@ -152,8 +187,12 @@ ssh linux222 'ssh linux231 "journalctl -u his-dailystack-subscriber.service -n 2
 - **先落盘再推游标**：任何异常都不提交位点；重跑同一轮只会跳过已处理的 `seq`，重复推同 id 不产生新事件。
 - **SSE 帧不当真相源**：帧只用来标记「这个库脏了」，落盘内容一律来自 pull。
   骨架帧（无 `data`）直接落盘会写出空 payload —— 这是 DS 异常路径的真实行为，别改。
-- **每库一条 SSE 连接 + 各自位点**：不共用 `since`（DS 指南示例用 `max`，那是多库共用一条连接的前提；
-  我们一库一条，各用各的位点，不存在这个推理）。
+- **每订阅一条 SSE 连接 + 各自位点**：不共用 `since`（DS 指南示例用 `max`，那是多库共用一条连接的前提；
+  我们一订阅一条，各用各的位点，不存在这个推理）。
+- **kind 过滤要双保险**：请求带 `kind=todo`（服务端过滤）+ 客户端 `kind_matches()` 再过滤一次
+  （DS 在 scope 没配 `kindLimits` 时会丢弃显式 `kind`，客户端这层是唯一可靠兜底）。
+- **空批次要探一次**：DS 的 `nextSeq` 用过滤后的列表算，整批被 kind 过滤掉时不前进；
+  带 kind 的拉取返回空时，探一次不带 kind 的请求（`limit=1`），确认后再决定要不要退回整批拉取。
 - **pull 兜底不能省**：SSE 总线是 DS 进程内的，HA 切备推不过来；`fallback_poll_s` 默认 60s。
 - **写审计**：`poll` 成功/失败都记到持久路径；`--dry-run` / `--status` 不写。SSE 生命周期事件也记。
 - **新增归一化逻辑必须配离线用例**：`tests/` 用假 client，不联网、不碰真实 token。

@@ -317,3 +317,28 @@ per-databaseId 游标文件，不采用指南 §5 的单全局 seq（D-12）；�
 
 **一条文档事实反馈**：指南 §1 的换发示例把令牌写成 `ds_xxx`，但 `server.py:454` 的
 `TOKEN_PREFIX = "wbk_"`，实际签发与现役令牌都是 `wbk_` 前缀。示例文字与实现不符，建议顺手改掉。
+
+### 六次回执（2026-12-15 12:32）：DS 指南升 v1.4，HIS 侧已按 `kind=todo` 切换
+
+DS **订阅接入指南升到 v1.4**（`server.py 1.9.6`，生产 `GET /api/health` 实测 `version=1.9.6`），
+新增 DB_PLAN 的 **kind 拆分**：`/api/sync/pull` 与 `/api/sync/events` 支持可选 `kind` 参数
+（`todo` / `note` / `*`），令牌 scope 支持 `kindLimits`。
+
+**HIS 侧已切换**：日程订阅改为 `kfcOwpte1qIqLkJaUI4Tnf?kind=todo`（`PLAN_TODO`），
+**不订 `PLAN_NOTE`**；待买库单类，无需 kind。现役令牌的 scope 也已是
+`kindLimits {DB_PLAN: {read: ["todo"]}}`，实测 `kind=note` → 403、`kind=todo` → 200 且只回待办。
+
+**两条实现侧的反馈（不影响 DS 交付，但建议 DS 再看一眼）**：
+
+1. **位点停滞（会死循环）**：`api_sync_pull` 里 `next_seq = out[-1]["seq"] if out else since`
+   用的是 **kind 过滤后**的列表 —— 若某一批变更整批都是被 kind 过滤掉的记录类，
+   服务端返回 `changes=[]` 且 `nextSeq` **不前进**，客户端就此收工就再也拉不到之后的待办。
+   建议改成用扫描到的行算：`next_seq = rows[-1]["seq"] if rows else since`。
+   （HIS 侧已用「空批次探一次不带 kind 的请求」兜住，不阻断使用。）
+2. **显式 `kind` 会被丢弃**：`api_sync_pull` 与 `/api/sync/events` 里都是
+   `effective_kind = forced_kind`，而 `forced_kind` 只在 **scope 配了 `kindLimits`** 时才被赋值 ——
+   scope 没配 `kindLimits` 时，客户端显式传的 `kind` 不生效（等效于 `*`）。
+   建议改成 `effective_kind = forced_kind or kind_filter`（scope 强制优先，否则用客户端显式值；
+   `kind="*"` 且 scope 强制时 `forced_kind` 已被赋成 scope 允许的那一类，语义不变）。
+
+**HIS 侧现状**：D-4~D-14 全部收口并保持；`pull` 仍是唯一落盘来源；每订阅一条 SSE + 各自位点。

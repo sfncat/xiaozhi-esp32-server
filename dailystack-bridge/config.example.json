@@ -12,7 +12,7 @@
   "fallback_poll_s": 60.0,
   "connect_timeout_s": 90.0,
   "databases": {
-    "schedule": "kfcOwpte1qIqLkJaUI4Tnf",
+    "schedule": "kfcOwpte1qIqLkJaUI4Tnf?kind=todo",
     "shopping": "qc474m7rUNsB79z4mtmK3l"
   },
   "state_file": "run/cursor.json",
