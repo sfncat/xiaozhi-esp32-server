@@ -1,0 +1,9 @@
+# HIS 摩天轮演出推送（原 230 crontab `10 8 * * *`，2026-12-15 纳管双机改 systemd timer）
+[Unit]
+Description=HIS motianlun show push via local notifier
+PartOf=his-feishu-gateway.service
+
+[Service]
+Type=oneshot
+User=kali
+ExecStart=/usr/bin/python3 /home/kali/runspace/homeinfoserver/motianlun/notifier.py --push --notice-config /home/kali/runspace/homeinfoserver/instances/feishu-gateway/config.json >> /home/kali/runspace/homeinfoserver/logs/motianlun.log 2>&1

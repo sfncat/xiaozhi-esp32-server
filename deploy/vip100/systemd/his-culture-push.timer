@@ -1,0 +1,10 @@
+# 每天 08:00（原 cron 0 8）；随网关启停
+[Unit]
+Description=HIS culture push timer (daily 08:00)
+PartOf=his-feishu-gateway.service
+
+[Timer]
+OnCalendar=*-*-* 08:00:00
+AccuracySec=1min
+Persistent=false
+Unit=his-culture-push.service

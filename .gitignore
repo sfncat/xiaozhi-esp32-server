@@ -226,3 +226,4 @@ dailystack-bridge/run/
 !his-console/config.example.json
 his-console/config.json
 his-console/run/
+audit/

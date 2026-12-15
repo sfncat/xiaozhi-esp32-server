@@ -1,0 +1,11 @@
+# HIS 展览雷达推送（原 230 crontab `0 */6 * * *`，2026-12-15 纳管双机改 systemd timer）
+# 生命周期跟随 his-feishu-gateway：PartOf 保证网关被 fencing 停掉时本件一起停，
+# 网关 drop-in Wants= 保证 promote 起网关时本件一起起——只有持 VIP 的节点在推。
+[Unit]
+Description=HIS expo radar push via local gateway (127.0.0.1:10093)
+PartOf=his-feishu-gateway.service
+
+[Service]
+Type=oneshot
+User=kali
+ExecStart=/bin/sh -c 'curl -s -m 120 -G "http://127.0.0.1:10093/expo/notify" --data-urlencode "url=https://ccnku63d6gcn.feishu.cn/base/JWdYbr0gmaD8LZstDrpcAVitnGw?table=tblqsdsUW2ZzPqen" --data-urlencode "open_days=7" --data-urlencode "new_days=7" --data-urlencode "max=20" --data-urlencode "push=1" >> /home/kali/runspace/homeinfoserver/logs/expo-gateway.log 2>&1'

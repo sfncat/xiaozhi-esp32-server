@@ -1,0 +1,10 @@
+# 每天 07:50（原 cron 50 7）；随网关启停
+[Unit]
+Description=HIS game updates push timer (daily 07:50)
+PartOf=his-feishu-gateway.service
+
+[Timer]
+OnCalendar=*-*-* 07:50:00
+AccuracySec=1min
+Persistent=false
+Unit=his-game-updates.service

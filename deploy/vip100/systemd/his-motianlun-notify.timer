@@ -1,0 +1,10 @@
+# 每天 08:10（原 cron 10 8）；随网关启停
+[Unit]
+Description=HIS motianlun show push timer (daily 08:10)
+PartOf=his-feishu-gateway.service
+
+[Timer]
+OnCalendar=*-*-* 08:10:00
+AccuracySec=1min
+Persistent=false
+Unit=his-motianlun-notify.service

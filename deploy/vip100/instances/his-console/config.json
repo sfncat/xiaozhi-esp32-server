@@ -128,7 +128,7 @@
       "kind": "tcp_port",
       "enabled": false,
       "note": "OTA 已关（当前无 P4/C5；回用再启，10094）",
-      "spec": { "host": "192.168.5.230", "port": 10094 }
+      "spec": { "host": "192.168.5.100", "port": 10094 }
     },
     {
       "id": "xiaozhi-ws",
@@ -137,7 +137,7 @@
       "kind": "tcp_port",
       "enabled": true,
       "note": "小智 WebSocket（10095）；OTA 已关，设备需直接配置 WS 地址",
-      "spec": { "host": "192.168.5.230", "port": 10095 }
+      "spec": { "host": "192.168.5.100", "port": 10095 }
     },
     {
       "id": "piper-tts",
@@ -146,7 +146,7 @@
       "kind": "tcp_port",
       "enabled": true,
       "note": "本地 piper TTS（10096），voiceserver 内部调用",
-      "spec": { "host": "192.168.5.230", "port": 10096 }
+      "spec": { "host": "192.168.5.100", "port": 10096 }
     },
     {
       "id": "plugin-tools",
@@ -154,7 +154,7 @@
       "group": "access",
       "kind": "plugin_dir",
       "enabled": true,
-      "note": "部署副本（随仓库发布）；小智本体的运行目录在 231",
+      "note": "部署副本（随仓库发布）；小智本体运行目录 /home/kali/runspace/voiceserver/xiaozhi-server（vip100 双机）",
       "spec": {
         "dir": "/home/kali/runspace/homeinfoserver/main/xiaozhi-server/plugins_func/functions",
         "max_list": 80
@@ -166,7 +166,7 @@
       "group": "access",
       "kind": "mcp_settings",
       "enabled": true,
-      "note": "MCP 配置在小智本体（231），vip100 不复制；无文件时显示“未知”不算故障",
+      "note": "MCP 配置在小智本体（vip100 双机）；无文件时显示“未知”不算故障",
       "spec": {
         "path": "/home/kali/runspace/homeinfoserver/main/xiaozhi-server/data/.mcp_server_settings.json"
       }
@@ -179,7 +179,7 @@
       "enabled": false,
       "note": "随小智 HTTP/OTA 口一起关闭（当前无 P4/C5）；回用再启",
       "spec": {
-        "url": "http://192.168.5.230:10094/internal/shared-mcp/catalog",
+        "url": "http://192.168.5.100:10094/internal/shared-mcp/catalog",
         "secret_env": "XIAOZHI_MANAGER_SECRET"
       },
       "actions": ["probe"]

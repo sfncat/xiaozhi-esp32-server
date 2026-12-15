@@ -1,0 +1,10 @@
+# 每 6 小时（原 cron 0 */6）；随网关启停，无 OnActiveSec/避免切换后立即补推
+[Unit]
+Description=HIS expo radar push timer (every 6h)
+PartOf=his-feishu-gateway.service
+
+[Timer]
+OnCalendar=*-*-* 00/6:00:00
+AccuracySec=1min
+Persistent=false
+Unit=his-expo-notify.service

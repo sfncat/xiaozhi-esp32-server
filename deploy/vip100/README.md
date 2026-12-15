@@ -14,7 +14,9 @@
 | 10093 | 飞书网关 / HIS 通知出口 | `his-feishu-gateway.service` | `127.0.0.1` |
 | — | DailyStack 订阅器（无端口） | `his-dailystack-subscriber.service` | — |
 
-全部 `User=kali`、`enabled`；端口已登记 230 的 `/etc/ha-ports.registry`（`home-a`）。
+全部 `User=kali`。**2026-12-15 起整链 + 小智语音纳管 mode=ha 双机（§10）：unit 双机 disabled，
+启停由 ha-promote/ha-demote 按 registry 调度，不再 enabled**；端口台账 `/etc/ha-ports.registry` 两机已登记。
+四个推送 timer 与 DailyStack 订阅器的启停挂靠见 §10。
 
 > **为什么不是 10080**：10080 在 Chrome / Firefox 的禁用端口表里（实测 `ERR_UNSAFE_PORT`），
 > 浏览器打不开；最初按 10080 上过一版，确认被拦后整块改到 10090-10093。
@@ -62,6 +64,8 @@
 ssh linux230 'mkdir -p /home/kali/runspace/homeinfoserver/{instances,logs,secrets,audit} && chmod 700 /home/kali/runspace/homeinfoserver/secrets'
 git -C <repo> archive HEAD his-console schedule-view airmonitor-view dailystack-bridge feishu motianlun main/xiaozhi-server/plugins_func/functions \
   | ssh linux230 'tar -x -C /home/kali/runspace/homeinfoserver'
+# 版本戳：filesync 状态的 version 字段从这里读（2026-12-15 纳管双机起必写）
+git -C <repo> rev-parse --short HEAD | ssh linux230 'cat > /home/kali/runspace/homeinfoserver/VERSION'
 
 # 1) 实例配置（本目录 instances/ → 目标机）
 tar -C deploy/vip100 -c instances | ssh linux230 'tar -x -C /home/kali/runspace/homeinfoserver'
@@ -82,10 +86,17 @@ rsync -a <old>/instances/feishu-gateway/run/ linux230:/home/kali/runspace/homein
 ssh linux230 'sudo systemctl enable --now his-dailystack-subscriber his-schedule-view his-airmonitor-view his-feishu-gateway his-console'
 ```
 
-## 5. cron（230）
+## 5. 推送定时（2026-12-15 起为 systemd timer，不再是 crontab）
 
-见 `crontab.example`：展览雷达 6h、活动速报 8:00、游戏雷达 7:50、摩天轮 8:10，全部指向 `127.0.0.1:10093` 或本机脚本。
-`daily_game_check.sh`（游戏项目）仍在 231 的 7:00，不在本迁移范围。
+原 `crontab.example` 四条（展览雷达 6h、活动速报 8:00、游戏雷达 7:50、摩天轮 8:10）改为
+`systemd/his-{expo-notify,culture-push,game-updates,motianlun-notify}.{service,timer}` 八个 unit：
+- service/timer 都写 `PartOf=his-feishu-gateway.service`（网关 stop/restart 传播到推送件）；
+- 网关 drop-in `systemd/dropins/30-his-timers.conf` 写 `Wants=<五个 timer>`（**start 传播**——
+  PartOf 不传播 start，promote 里 `systemctl start` 网关时靠它把 timer 带起来）；
+- unit 不带 `[Install]`（`is-enabled` 显示 static），双机 disabled：只有持 VIP 节点的网关被
+  promote 拉起时 timer 才 active，备机绝不推。日志沿用原 `logs/*.log` 重定向。
+- 首次安装后需手动 `systemctl start <timer>` 一次（网关已在跑，start 传播不会补发）。
+`daily_game_check.sh`（游戏项目，非 HIS）留在 231 的 7:00，不在本迁移范围。
 
 ## 6. HomeBrief 切换（同机）
 
@@ -110,6 +121,8 @@ Environment=HB_HIS_SCHEDULE_URL=http://127.0.0.1:10091
 | 10097 | S3 语音开关（`X-Voice-Token`） | `airmonitor-voice-ctl.service` | 只起停本机两个 unit |
 
 - 部署根：`/home/kali/runspace/voiceserver/`（`xiaozhi-server/` + `piper-tts/`，从 231 复制，含 `.venv` 与 `models/`）。
+  复制完成后写 `/home/kali/runspace/voiceserver/VERSION`（部署批次戳，如 `vip100-20261215`；`voice`/`voice-tts`
+  清单的 sync 状态 version 从这里读）。
 - venv 依赖的 uv CPython 3.10 解释器一并复制到 `/home/kali/.local/share/uv/python/cpython-3.10.22-linux-x86_64-gnu`（软链 `cpython-3.10-linux-x86_64-gnu`）。
 - 实配：`…/xiaozhi-server/data/.config.yaml` —— `server.websocket=ws://192.168.5.230:10095/xiaozhi/v1/`、
   `selected_module.LLM=QwenLLM`（`type: openai`、`base_url: http://192.168.5.222:20001/v1`、`model_name: qwen3-1.7b`）；
@@ -117,7 +130,9 @@ Environment=HB_HIS_SCHEDULE_URL=http://127.0.0.1:10091
 - 语音开关：`/etc/airmonitor-voice-ctl.env`（600 root，复制自 231；追加 `VOICE_OLLAMA_MODELS=` 置空）；
   `/var/lib/airmonitor-voice-ctl/last=1`；AirMonitor web 的 `VOICE_CTL_URL` 改为 `http://192.168.5.230:10097` 并重启 `airmonitor-web`。
 - **OTA 当前关闭**：无 P4/C5，Pi 不走语音端口。回用时把 `http_port` 改回 10094，并让设备 NVS `ota_url` 指向
-  `http://192.168.5.230:10094/xiaozhi/ota/`；OTA 下发 WS 是 `ws://192.168.5.230:10095/`。语音是单机静态部署，不跟 VIP 漂移。
+  `http://192.168.5.100:10094/xiaozhi/ota/`；OTA 下发 WS 是 `ws://192.168.5.100:10095/`。
+  **2026-12-15 起语音三件纳管 mode=ha 双机**（registry `voice`/`voice-tts`/`voice-ctl`），unit 双机 disabled，
+  随 VIP 漂移；`.venv`（2.0G）与 `models/`（901M）不走同步通道，种子手工 rsync（见 `sync/voice.env` 头注）。
 - **OTA 使用情况（2026-12-15 核实）**：真实设备最近一次 OTA 是 **12-08 07:00**（`dc:b4:d9:36:56:dc`），之后只有
   12-12 的两个「Web测试设备」和我们的探针；迁移后没有真实设备请求。**用户确认不再使用 P4/C5，当前只有 Pi（Pi 不走语音端口），
   所以 OTA 已关闭（`http_port: 0`）**，10094 不再占用。回用：改回 `http_port: 10094`，并把设备 NVS `ota_url` 指到
@@ -140,10 +155,33 @@ Environment=HB_HIS_SCHEDULE_URL=http://127.0.0.1:10091
 
 ## 9. 已知边界
 
-- **不跟 VIP 漂移**：五个 unit 是 home-a 静态部署，没进 `/home/kali/runspace/haServer/etc/ha-business.registry`；VIP 若切到 231，这些服务仍在 230。
+- **~~不跟 VIP 漂移~~（2026-12-15 已翻 mode=ha，见 §10）**：五个 unit + 语音三 unit 已全部进
+  `ha-business.registry`，双机 disabled，随 VIP 漂移；本节其余「单机静态部署」表述为历史记录。
 - 控制台是**裸 HTTP + 口令**，只适合可信内网；上公网必须前置 TLS 反代。
 - 控制台的 MCP 配置卡显示「未知 · 文件不存在」（小智部署副本没有 `data/.mcp_server_settings.json`）；`mcp_catalog` 卡已随 OTA 口一起停用。
 - 通知网关只绑 `127.0.0.1`，外部不可达；这是有意的（只有本机 cron 调它）。
-- **语音不跟 VIP 漂移**：`voiceserver` / piper / voice-ctl 也是 home-a 静态部署；VIP 切到 231 时它们仍在 230。
+- ~~**语音不跟 VIP 漂移**~~（2026-12-15 已翻 mode=ha）：`voiceserver` / piper / voice-ctl 进 registry
+  `voice`/`voice-tts`/`voice-ctl`，双机 disabled 随 VIP 漂移。
 - 230 是 2C/4T、无 CUDA：ASR 冷加载约 60s，LLM 走 222 GPU（不占本机）；整机内存余量约 3.6G。
 - **设备侧**：当前只有 Pi（显示端，连 HB 10060，不走语音端口）；P4/C5 回用时再开 OTA 10094 并改设备 NVS。
+
+## 10. 双机纳管（2026-12-15，用户拍板「全部双机部署」）
+
+HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器（无端口）整族纳管 mode=ha。
+纳管层改动归 network_tools_for_home 双机体系，本目录收录纳管配套部署件：
+
+- **registry**（保存链写入，双机同构）：新增 `his-console`（域名 `his.669915.xyz`，wan=on 进 tailnet 控面）、
+  `his-schedule-view`、`his-airmonitor-view`、`his-feishu-gateway`（仅 127.0.0.1，无域名）；
+  `voice`/`voice-tts`/`voice-ctl` 由 single(230) 翻 ha。保存链 sha `f52fc512…`，
+  route50 DNS 18 域名、控面 extra_records 12 条全绿。
+- **同步清单**：`sync/*.env` 八份（7 registry 行 + `his-dailystack.env` 订阅器专用）；
+  无 sqlite 库，全部 `SYNC_NO_DATA=on`；白名单式 include，`/secrets/` 受管双写不随通道；
+  `voice.env` 排除 `.venv`/`models`（种子手工 rsync）。
+- **timer 挂靠**：`systemd/dropins/` 三个 drop-in —— 网关 `Wants=` 四个推送 timer（start 传播）、
+  console `Wants=` subscriber、subscriber `PartOf=console`；推送件自身 `PartOf=网关`（stop/restart 传播）。
+- **配置收口（翻 ha 后客户端一律指 VIP）**：`airmonitor-web.env` `VOICE_CTL_URL=http://192.168.5.100:10097`；
+  `.config.yaml` `websocket=ws://192.168.5.100:10095/xiaozhi/v1/`；console 卡片 spec host→VIP。
+- **双机 unit 纪律**：8 个 service unit 两台 `is-enabled` 必须 disabled（timers 为 static）；
+  验收实测 230 七行 `MASTER·running`、212 七行 `BACKUP·standby`；故障注入 `HA_PEER=invalid` 失败留痕通过。
+- **遗留**：① 部署无 `VERSION` 文件（sync 状态 version 空，待补）；② E1/E2 VIP 切换演练待用户批准；
+  ③ 212 的 `/home/kali/workspace/homeinfoserver` 兼容 symlink 与 uv cpython-3.10.22 已随种子就位。

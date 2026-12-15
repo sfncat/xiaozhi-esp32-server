@@ -1,3 +1,7 @@
+# **已退役（2026-12-15 双机纳管）**：四条推送改 systemd timer（`systemd/his-expo-notify.timer`
+# 等 4 对，PartOf=his-feishu-gateway，由网关 drop-in Wants= 随 fencing 启停）。
+# 本文件仅留档原 cron 内容，勿再安装；230 的 crontab 备份见 audit/crontab.bak-20261215-ha。
+#
 # HIS 推送 cron（vip100 / home-a，2026-12-15 自 231 迁入）
 # 网关绑 127.0.0.1:10093；日志与配置都在 /home/kali/runspace/homeinfoserver/
 # 安装：crontab -l > 备份；再把这四条追加进 crontab。
