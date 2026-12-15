@@ -333,3 +333,18 @@ curl -s http://192.168.5.100:10060/dashboard \
 - 端口已登记台账，HA 双机漂移时 `home-b` 上的本服务随 231 走，VIP 转发问题我们来处理。
 
 **本单不阻塞我们**：HS 侧不依赖 HB 改造；语音插件（`get_schedule`）直接读同一份事件流，与你们互不影响。
+
+---
+
+## 八、2026-12-15 追加：SSE 订阅端点（按 DS 同款机制）
+
+> 用户拍板「按 DS」：`HIS → HB` 不再只靠 HB 定时拉，补上与 DS 订阅同形态的 SSE 端点；原 `/api/schedule` 快照保留不删。
+
+- **端点**：`GET /api/schedule/events?since=<seq>`，Bearer 鉴权同 `/api/schedule`；也认 `Last-Event-ID` 头。
+- **帧**：`retry: 3000` 开头；变更帧 `id: <seq>` + `event: change` + `data: <事件 JSON>`；
+  控制帧 `gap`（replay/尾部超过 256 条，带 `latest_seq`）与 `bye`（连接满 600s 正常轮换）；
+  空闲 30s 发 `: ping` 注释心跳。
+- **位点对齐**：`/api/schedule` 响应新增 `latest_seq`（事件流最大 seq）。消费方流程同 DS→HIS：
+  收到 `change` 只当闹钟，立即重拉 `/api/schedule` 快照刷新，断线/gap 后先取快照用 `latest_seq`
+  重连；TTL 15s 轮询保留作兜底。
+- **错误码**：`since` 非法/负数 → `400 BAD_SINCE`；其余同原错误表。

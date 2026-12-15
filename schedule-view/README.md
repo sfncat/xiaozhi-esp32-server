@@ -16,8 +16,8 @@
 本服务把这条链补上：
 
 ```
-DailyStack ──SSE/pull──→ dailystack-bridge ──事件流 events.jsonl──→ schedule-view ──HTTP──→ HB
-              （模式 A）        （HIS 内部）                        （本服务）        （只读视图）
+DailyStack ──SSE/pull──→ dailystack-bridge ──事件流 events.jsonl──→ schedule-view ──HTTP/SSE──→ HB
+              （模式 A）        （HIS 内部）                        （本服务）        （快照 + 订阅）
 ```
 
 ## 2. 端点
@@ -25,8 +25,9 @@ DailyStack ──SSE/pull──→ dailystack-bridge ──事件流 events.json
 | 端点 | 鉴权 | 用途 |
 |---|---|---|
 | `GET /health` | 公开 | `{ok, name, version, serverTime, tz}`（G-1） |
-| `GET /api/view` | Bearer | 统一视图：日程 + 待买 + 游标 + 统计 |
-| `GET /api/schedule` | Bearer | 只要日程（`?scope=` / `?limit=` / `?include_done=`） |
+| `GET /api/view` | Bearer | 统一视图：日程 + 待买 + 游标 + 统计（含 `latest_seq`） |
+| `GET /api/schedule` | Bearer | 只要日程（`?scope=` / `?limit=` / `?include_done=`；响应带 `latest_seq`） |
+| `GET /api/schedule/events` | Bearer | **SSE 日程变更订阅**（`?since=<seq>` 或 `Last-Event-ID`；形态同 DS `/api/sync/events`） |
 | `GET /api/shopping` | Bearer | 只要待买 |
 
 **查询参数**
@@ -42,8 +43,23 @@ DailyStack ──SSE/pull──→ dailystack-bridge ──事件流 events.json
 > 视图这层再挡一次是为了兜住「`状态=已记录` 但没有 `种类` 字段」的旧数据 ——
 > DS 的 `derive_kind()` 判不出 kind 会放行，而网页端 `mergePlan()` 认它是记录。
 
+**SSE 订阅端点 `GET /api/schedule/events`**（同 DS 指南 v1.4 §2 的形态与语义）：
+
+- 鉴权同其它读端点（Bearer；未配令牌 503 fail-closed）。
+- 请求带 `?since=<seq>`，缺省时读 `Last-Event-ID` 头（再缺省按 `0`）；非法/负数返回
+  `400 {"error":{"code":"BAD_SINCE",...}}`。
+- 连接先 replay 文件里 `seq > since` 的 **schedule** 变更（shopping 事件不发），
+  再每 0.25s tail 事件流新增行实时推送。
+- 变更帧：`id: <seq>` + `event: change` + `data: <事件 JSON>`（与 `events.jsonl` 同形）。
+- 控制帧：`gap`（replay/尾部积压超过 **256** 条，带 `latest_seq`；客户端取一次
+  `/api/schedule` 快照后带 `latest_seq` 重连）、`bye`（连接满 **600s** 正常轮换）。
+- 空闲每 **30s** 发 `: ping` 注释帧；客户端断线按 `retry: 3000` / 自己退避重连。
+- 消费方口径（HB）：**帧只当闹钟**，不直接落帧；收到 `change` 后按快照端点 `/api/schedule`
+  重拉一次并用响应里的 `latest_seq` 对齐位点（与 DS→HIS 的「帧当闹钟、pull 为唯一真相源」一致）。
+- 快照响应增加的 `latest_seq` 是事件流全文件最大 `seq`（无事件为 0），供订阅位点对齐。
+
 **错误体**（G-3）：`{"error":{"code","message"}}`，code 大写蛇形 ——
-`UNAUTHORIZED` / `TOKEN_NOT_CONFIGURED` / `BAD_SCOPE` / `BAD_LIMIT` / `NOT_FOUND` / `INTERNAL`。
+`UNAUTHORIZED` / `TOKEN_NOT_CONFIGURED` / `BAD_SCOPE` / `BAD_LIMIT` / `BAD_SINCE` / `NOT_FOUND` / `INTERNAL`。
 
 ## 3. 折叠口径（唯一真值在服务端）
 

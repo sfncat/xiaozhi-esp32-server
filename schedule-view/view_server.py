@@ -30,6 +30,15 @@ VIEW_VERSION = "1"
 # 折叠后单类最多返回多少条（与 HB 屏端「取前 6 条」和其原客户端的 50 条上限对齐，取 50 留余量）
 MAX_ITEMS = 50
 
+# SSE 订阅（同 DS /api/sync/events 的形态与语义）：
+# - 变更帧 event: change，id 为事件 seq；客户端拿 since/Last-Event-ID 续传
+# - replay 超过上限发 gap 并断开，客户端取快照后带最新 seq 重连
+# - 30s 无数据发注释心跳；连接满 10 分钟发 bye 正常轮换
+SSE_MAX_EVENTS = 256
+SSE_HEARTBEAT_SEC = 30
+SSE_EVENT_TIMEOUT = 600
+SSE_TAIL_POLL_SEC = 0.25
+
 
 def now_iso():
     """本地时间（带 +08:00 偏移）。G-2：时间一律带时区偏移。"""
@@ -56,14 +65,17 @@ def fold_events(path):
     """把事件流折叠成 {record_id: 事件} —— 同 id 取 seq 最大的一条。
 
     返回 (状态字典, 统计)。状态字典的 value 是「最新那条事件」。
+    统计里带 ``latest_seq``（全文件最大事件 seq，SSE 位点/快照对齐用）。
     读文件失败抛 ViewError（调用方转成 500）。
     """
     latest = {}
     total = 0
     malformed = 0
+    latest_seq = 0
     p = Path(path)
     if not p.exists():
-        return latest, {"total": 0, "malformed": 0, "missing": True}
+        return latest, {"total": 0, "malformed": 0, "missing": True,
+                        "latest_seq": 0}
     with p.open(encoding="utf-8") as f:
         for line in f:
             line = line.strip()
@@ -85,6 +97,8 @@ def fold_events(path):
             cur = latest.get(rid)
             seq = ev.get("seq")
             seq = int(seq) if isinstance(seq, (int, float)) else -1
+            if seq > latest_seq:
+                latest_seq = seq
             if cur is None:
                 latest[rid] = ev
                 continue
@@ -92,7 +106,40 @@ def fold_events(path):
             cur_seq = int(cur_seq) if isinstance(cur_seq, (int, float)) else -1
             if seq >= cur_seq:
                 latest[rid] = ev
-    return latest, {"total": total, "malformed": malformed, "missing": False}
+    return latest, {"total": total, "malformed": malformed,
+                    "missing": False, "latest_seq": latest_seq}
+
+
+def read_events(path):
+    """按文件顺序读出合法事件（含 seq），同时返回全文件最大 seq。
+
+    SSE 订阅用；与 fold_events 的合法性判定一致（dict + record_id + seq）。
+    文件不存在返回 ([], 0)，不抛异常（与缺失事件流的空视图一致）。
+    """
+    events = []
+    latest_seq = 0
+    p = Path(path)
+    if not p.exists():
+        return events, 0
+    with p.open(encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict) or ev.get("record_id") is None:
+                continue
+            raw_seq = ev.get("seq")
+            if not isinstance(raw_seq, (int, float)):
+                continue
+            seq = int(raw_seq)
+            if seq > latest_seq:
+                latest_seq = seq
+            events.append((seq, ev))
+    return events, latest_seq
 
 
 def is_deleted(ev):
@@ -240,6 +287,7 @@ def build_view(cfg, scope="all", limit=MAX_ITEMS, include_done=True):
             "events_total": stats["total"],
             "events_malformed": stats["malformed"],
         },
+        "latest_seq": stats.get("latest_seq", 0),
         "event_log_mtime": (
             datetime.fromtimestamp(mtime, CST).isoformat(timespec="seconds")
             if mtime else None
@@ -320,6 +368,125 @@ class ViewHandler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(got, self.token):
             raise ViewError("UNAUTHORIZED", "令牌无效", 401)
 
+    def _parse_since(self, query):
+        raw = (query.get("since") or [""])[0]
+        if not raw:
+            raw = (self.headers.get("Last-Event-ID") or "0").strip()
+        try:
+            since = int(raw)
+        except (TypeError, ValueError):
+            raise ViewError("BAD_SINCE", "since 必须是整数")
+        if since < 0:
+            raise ViewError("BAD_SINCE", "since 不能为负")
+        return since
+
+    @staticmethod
+    def _event_log_stamp(path):
+        try:
+            st = os.stat(path)
+            return (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            return None
+
+    def _serve_schedule_sse(self, query):
+        """SSE 日程变更订阅（形态/语义同 DS `/api/sync/events`）。
+
+        - 先 replay `seq > since` 的 schedule 变更，再持续 tail 文件新增行；
+        - 帧：`event: change` + `id: <seq>` + 完整事件 JSON（HB 只当闹钟，
+          落盘口径仍走 `/api/schedule` 快照）；控制帧 gap / bye；`: ping` 保活；
+        - replay/tail 超过 ``SSE_MAX_EVENTS`` 发 ``gap``（带 ``latest_seq``）并断开。
+        """
+        since = self._parse_since(query)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.close_connection = True
+        except Exception:  # noqa: BLE001 —— 连接已断
+            return
+
+        def write_raw(chunk):
+            try:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                return True
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return False
+
+        def sse_write(ev):
+            payload = json.dumps(ev, ensure_ascii=False)
+            frame = ("id: %d\nevent: change\ndata: %s\n\n"
+                     % (int(ev.get("seq") or 0), payload)).encode("utf-8")
+            return write_raw(frame)
+
+        def sse_event(name, payload):
+            body = json.dumps(payload, ensure_ascii=False)
+            return write_raw(("event: %s\ndata: %s\n\n"
+                              % (name, body)).encode("utf-8"))
+
+        if not write_raw(b"retry: 3000\n\n"):
+            return
+
+        path = self.config["event_log"]
+        last_seq = since
+        last_write = time.time()
+        deadline = last_write + SSE_EVENT_TIMEOUT
+        stamp = self._event_log_stamp(path)
+        try:
+            events, latest_seq = read_events(path)
+        except OSError:
+            events, latest_seq = [], 0
+
+        pending = [(seq, ev) for seq, ev in events
+                   if ev.get("kind") == "schedule" and seq > since]
+        if len(pending) > SSE_MAX_EVENTS:
+            sse_event("gap", {
+                "since": since, "pending": len(pending),
+                "limit": SSE_MAX_EVENTS, "latest_seq": latest_seq,
+                "hint": "fetch /api/schedule snapshot then reconnect with latest_seq",
+            })
+            return
+        for seq, ev in pending:
+            if not sse_write(ev):
+                return
+            last_seq = max(last_seq, seq)
+        last_write = time.time()
+
+        while time.time() < deadline:
+            time.sleep(SSE_TAIL_POLL_SEC)
+            cur_stamp = self._event_log_stamp(path)
+            if cur_stamp != stamp:
+                stamp = cur_stamp
+                try:
+                    events, latest_seq = read_events(path)
+                except OSError:
+                    events, latest_seq = [], 0
+                new = [(seq, ev) for seq, ev in events
+                       if ev.get("kind") == "schedule" and seq > last_seq]
+                if len(new) > SSE_MAX_EVENTS:
+                    sse_event("gap", {
+                        "reason": "replay_overflow", "since": last_seq,
+                        "pending": len(new), "limit": SSE_MAX_EVENTS,
+                        "latest_seq": latest_seq,
+                        "hint": "fetch /api/schedule snapshot then reconnect with latest_seq",
+                    })
+                    return
+                for seq, ev in new:
+                    if not sse_write(ev):
+                        return
+                    last_seq = max(last_seq, seq)
+                    last_write = time.time()
+            now = time.time()
+            if now - last_write >= SSE_HEARTBEAT_SEC:
+                if not write_raw(b": ping\n\n"):
+                    return
+                last_write = now
+
+        sse_event("bye", {"reason": "rotation"})
+
     def do_GET(self):  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
@@ -347,7 +514,7 @@ class ViewHandler(BaseHTTPRequestHandler):
             if path == "/api/schedule":
                 self._authorized()
                 scope, limit, include_done = self._params(query)
-                latest, _stats = fold_events(self.config["event_log"])
+                latest, stats = fold_events(self.config["event_log"])
                 items = schedule_items(latest, "schedule", limit=limit,
                                        scope=scope, include_done=include_done)
                 _send_json(self, 200, {
@@ -357,7 +524,13 @@ class ViewHandler(BaseHTTPRequestHandler):
                     "scope": scope,
                     "items": items,
                     "count": len(items),
+                    "latest_seq": stats.get("latest_seq", 0),
                 })
+                return
+
+            if path == "/api/schedule/events":
+                self._authorized()
+                self._serve_schedule_sse(query)
                 return
 
             if path == "/api/shopping":

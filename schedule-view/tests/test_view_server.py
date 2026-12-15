@@ -337,6 +337,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["count"], 1)
         self.assertEqual(body["items"][0]["title"], "一件事")
+        self.assertEqual(body["latest_seq"], 1)
 
     def test_bad_scope(self):
         status, body = self._get("/api/view?scope=bogus")
@@ -352,6 +353,183 @@ class HttpTests(unittest.TestCase):
         status, body = self._get("/api/nope")
         self.assertEqual(status, 404)
         self.assertEqual(body["error"]["code"], "NOT_FOUND")
+
+
+class SseTests(unittest.TestCase):
+    """SSE 订阅端点（/api/schedule/events）：replay / 实时 tail / gap / 鉴权。"""
+
+    def setUp(self):
+        import http.client  # noqa: F401
+        import threading
+        self.http_client = http.client
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "events.jsonl"
+        self.cfg = {"event_log": str(self.path),
+                    "cursor_file": str(Path(self.dir.name) / "cursor.json")}
+        vs.ViewHandler.config = self.cfg
+        vs.ViewHandler.token = "secret-token"
+        self.httpd = vs.ThreadingHTTPServer(("127.0.0.1", 0), vs.ViewHandler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.conns = []
+
+    def tearDown(self):
+        for conn, resp in self.conns:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.dir.cleanup()
+
+    def write(self, events):
+        with self.path.open("w", encoding="utf-8") as f:
+            for e in events:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+
+    def append(self, event):
+        with self.path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+    def connect(self, path, headers=None):
+        hdrs = {"Authorization": "Bearer secret-token"}
+        hdrs.update(headers or {})
+        conn = self.http_client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", path, headers=hdrs)
+        resp = conn.getresponse()
+        self.conns.append((conn, resp))
+        return conn, resp
+
+    @staticmethod
+    def read_frame(resp):
+        """读到下一个带 event/data 的 SSE 帧（注释/心跳帧返回 None）。"""
+        event = None
+        data = []
+        event_id = None
+        while True:
+            line = resp.readline()
+            if not line:
+                return None
+            text = line.decode("utf-8", "replace").rstrip("\r\n")
+            if text == "":
+                if event is None and not data:
+                    event = None
+                    data = []
+                    event_id = None
+                    continue
+                return {"event": event or "message", "data": "\n".join(data),
+                        "id": event_id}
+            if text.startswith(":"):
+                continue
+            field, sep, value = text.partition(":")
+            if not sep:
+                continue
+            if value.startswith(" "):
+                value = value[1:]
+            if field == "event":
+                event = value
+            elif field == "data":
+                data.append(value)
+            elif field == "id":
+                event_id = value
+
+    def test_replay_and_live_tail(self):
+        self.write([
+            ev(1, "a", payload=plan(vs.today_str(), "旧")),
+            ev(2, "s", kind="shopping", payload={"name": "牛奶"}),
+            ev(3, "b", payload=plan(vs.today_str(), "新")),
+        ])
+        _conn, resp = self.connect("/api/schedule/events?since=1")
+        self.assertEqual(resp.status, 200)
+        self.assertTrue(resp.getheader("Content-Type").startswith("text/event-stream"))
+        # retry 帧是注释/字段帧，读到第一个 change 帧
+        frame = None
+        for _ in range(5):
+            frame = self.read_frame(resp)
+            if frame and frame["event"] == "change":
+                break
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame["event"], "change")
+        self.assertEqual(frame["id"], "3")
+        data = json.loads(frame["data"])
+        self.assertEqual(data["seq"], 3)
+        self.assertEqual(data["payload"]["title"], "新")
+
+        # 实时追加：无需重连就推出来
+        self.append(ev(5, "c", payload=plan(vs.today_str(), "实时")))
+        live = None
+        for _ in range(20):
+            frame = self.read_frame(resp)
+            if frame and frame["event"] == "change":
+                live = frame
+                break
+        self.assertIsNotNone(live)
+        self.assertEqual(live["id"], "5")
+        self.assertEqual(json.loads(live["data"])["payload"]["title"], "实时")
+
+    def test_last_event_id_header(self):
+        self.write([
+            ev(1, "a", payload=plan(vs.today_str(), "旧")),
+            ev(2, "b", payload=plan(vs.today_str(), "新")),
+        ])
+        _conn, resp = self.connect("/api/schedule/events",
+                                   headers={"Last-Event-ID": "1"})
+        for _ in range(5):
+            frame = self.read_frame(resp)
+            if frame and frame["event"] == "change":
+                self.assertEqual(frame["id"], "2")
+                return
+        self.fail("未收到 Last-Event-ID 之后的 change 帧")
+
+    def test_replay_overflow_sends_gap(self):
+        self.write([
+            ev(i, "r%d" % i, payload=plan(vs.today_str(), "t%d" % i))
+            for i in range(1, vs.SSE_MAX_EVENTS + 2)
+        ])
+        _conn, resp = self.connect("/api/schedule/events?since=0")
+        frame = self.read_frame(resp)
+        self.assertEqual(frame["event"], "gap")
+        data = json.loads(frame["data"])
+        self.assertEqual(data["pending"], vs.SSE_MAX_EVENTS + 1)
+        self.assertEqual(data["latest_seq"], vs.SSE_MAX_EVENTS + 1)
+
+    def test_rotation_sends_bye(self):
+        self.write([])
+        old = vs.SSE_EVENT_TIMEOUT
+        vs.SSE_EVENT_TIMEOUT = 0.4
+        try:
+            _conn, resp = self.connect("/api/schedule/events?since=0")
+            frame = self.read_frame(resp)
+            self.assertIsNotNone(frame)
+            self.assertEqual(frame["event"], "bye")
+        finally:
+            vs.SSE_EVENT_TIMEOUT = old
+
+    def test_sse_auth_and_bad_since(self):
+        import urllib.request
+        import urllib.error
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d/api/schedule/events" % self.port)
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(cm.exception.code, 401)
+        self.assertEqual(json.loads(cm.exception.read().decode())["error"]["code"],
+                         "UNAUTHORIZED")
+
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d/api/schedule/events?since=abc" % self.port,
+            headers={"Authorization": "Bearer secret-token"})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(cm.exception.code, 400)
+        self.assertEqual(json.loads(cm.exception.read().decode())["error"]["code"],
+                         "BAD_SINCE")
 
 
 if __name__ == "__main__":
