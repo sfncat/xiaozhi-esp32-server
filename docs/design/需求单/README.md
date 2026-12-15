@@ -35,9 +35,10 @@
 | `07-netinv与ha-toolkit-资产只读.md` | netinv `10059` / ha-toolkit `10050` | P2 | N-1/N-2 | 只能爬 HTML，对方改版即静默坏掉 |
 | `08-homebrief-notice-level与优先级淘汰.md` | homebrief panel / `10060` | **P0** | H-4 / H-5 / H-6 | 通知区 20 条上限按最早到期淘汰，时效最强的 red 卡必被挤掉 |
 | `09-DailyStack-订阅scope与SSE对接.md` | DailyStack / `10052`（1.9.2 scope + SSE） | **P0**（DS 已交付 D-4~D-14，全部收口） | D-4~D-10、D-11~D-13、D-14（均已收口） | 原阻塞已解除；**HIS 已实连接入并上线**（SSE 主通道 + pull 兜底），五次回执见该文 |
-| `10-homebrief-通知配额与档位分配.md` | homebrief panel / `10060` | **P0** | H-8 / H-9 / H-10 | 等级配额写死（`NOTICE_LEVEL_QUOTA` 常量）→ 每日重推的卡把 72h 长命卡顶掉；`HB_NOTICE_TOKEN` 未分发（旧单曾要求不发）；活动过期兜底整条丢弃通知 |
+| `10-homebrief-通知配额与档位分配.md` | homebrief panel / `10060` | **P0** | H-8 / H-9 / H-10 | 等级配额写死（`NOTICE_LEVEL_QUOTA` 常量）→ 每日重推的卡把 72h 长命卡顶掉；活动过期兜底整条丢弃通知。**H-9 需求 1（分发令牌）已于 2026-12-15 闭环** —— HB 发放独立多令牌（`hbn_` 前缀，`name=HIS`），我方已切换并实测 HTTP 主路 200；**H-8 / H-9 需求 2~3 / H-10 仍待 HB** |
 | `11-homebrief-日程改从HIS取.md` | homebrief panel / `10060`（对端 HIS `10069`） | **P1** | S-1 ~ S-6 | HB 的 `DailyStackClient` 直连 DS 且**令牌从未配置**（线上 `configured:false`）→ 屏端待办一直是空的；待办口径在网页端 `mergePlan()` 与 HB `map_todo()` 两处分叉。**与 12 号单并行，不互为前置** |
 | `12-homebrief-撤除DailyStack直连.md` | homebrief panel / `10060` | **P1** | H-11 / H-12 / H-13 | 撤除 DailyStack 直连死代码（`DailyStackClient` / `map_todo` / `HB_DAILYSTACK_*` 常量 / 前端 labels / README 文档行）；**无前置、可立即撤**（该直连从未通过，屏上待办一直是 null，撤除零风险）；AirMonitor 那条**是活的**且 HIS 侧适配器未交付 → 暂不撤 |
+| `13-framestory-语义搜图对接.md` | framestory / fsembed（`222:20004` 现役，`231:10055` 旧实例） | **P1** | FS-1 ~ FS-6 | **移交单**：2026-12-15 用户拍板语义搜图归 framestory（建索引 + 检索端点 + 展示），HIS 只当语音入口。**瓶颈是索引不是接口** —— `/search/text`、`/search/image` 早就能用，但正式索引只有 **12 条**（`img.faiss` 24,762 B），19 万张从未入索引；另需唯一生产端点、`taken_at` 过滤、缩略图直取。两套实例（231:10055 停但 enabled / 222:20004 active）真值未定 |
 
 ## 2. 优先级定义
 
@@ -60,6 +61,7 @@
 | P1 | D-7 / D-8 / D-9 | DailyStack | 多库订阅要两条长连接；吊销 / 到期 / 队列满都没有显式信号 |
 | P1 | C-1 | control | 同一次语音重试 → 场景跑两遍 / 灯开关两次 |
 | P1 | F-1 / F-2 | framestory | 照片检索只能做"相似"，做不了"去年夏天" |
+| **P1** | **FS-1 / FS-2** | **framestory** | **语义搜图整块移交 FS 后，索引仍是 12 条 → 任何调用方都只能搜到这 12 张；两套实例并存且真值未定，重启后会出现两个端口两份索引** |
 | P1 | G-3 | 全部 | 上层只能靠中文 error 字符串做匹配 |
 | P2 | A-1 / A-2、O-1~O-3、N-1 / N-2、D-3、D-10、F-3、C-2 / C-3 | 各自 | 不影响先跑通，但会持续消耗上层代码 |
 

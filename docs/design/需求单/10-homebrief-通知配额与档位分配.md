@@ -91,8 +91,11 @@ if notice.expires_at is not None:
 | token 由 root 权限的 EnvironmentFile 提供 | `/etc/systemd/system/homebrief-panel.service.d/10-notice-token.conf` |
 | **改 token 必须重启 panel 才生效** | 同上（环境变量在进程启动时读一次） |
 | MQTT 通道与 HTTP 通道共用同一套入卡逻辑 | `app/notices.py` `NoticeStore.add()`，两个入口都调它 |
+| **【2026-12-15 实测】已实现多枚可发放令牌** | `app/tokens.py`：`TOKEN_PREFIX="hbn_"`、`TOKEN_SCOPES=("notice:push","notice:delete")`、`MAX_ACTIVE_TOKENS=50`；落盘 `tokens.json`（只存 SHA-256 哈希 + 前缀，明文仅发放时返回一次）；设置页 `GET/POST /panel/tokens`、`DELETE /panel/tokens/{id}` |
+| `HB_NOTICE_TOKEN` 保留为**全权限运维主令牌**（向后兼容），与令牌库并存 | `app/main.py:101-103`；鉴权 `_require_notice_token()` 主令牌命中或令牌库命中均可 |
 
 `panel.json`（`rev` 单调递增、filesync 双机同步）目前只管**屏端配置**（modules / audio / layout），不涉及通知配额。`app/config.py` 是它的加载器。
+**`tokens.json` 是否也随 HA 双机 filesync 同步，本单待确认**（见 H-9 需求 2）。
 
 ### 2.3 活动过期兜底是整条丢弃（H-10 的依据）
 
@@ -190,16 +193,36 @@ curl -s -X POST http://<VIP>:10060/panel/notice -H "Authorization: Bearer <token
 
 本条**不需要改代码**，但需要你们给凭据和明确口径。
 
-**需求 1 —— 分发一个推送 token。** 我们是唯一推送方，单 token 即可。08 号单说「不要分发 token」是因为当时我们走 MQTT；现在口径变了，请按本单执行。
+> **✅ 需求 1 已闭环（2026-12-15 10:25）。** 你们已于 2026-12-15 发放了一枚**独立令牌**
+> （`tokens.json` 里 `name=HIS`，前缀 `hbn_`，`scopes=[notice:push, notice:delete]`，`expires_at=null` 永久有效，
+> `created_ip=192.168.5.231`）。**我方已切换到这枚令牌**并实测通过：
+> `POST /panel/notice` → 200、`notice-audit.log` 记 `channel: http` / `result: ok`、outbox 仍零生成。
+> 凭据落在 231 的 600 受管文件 `secrets/hb-notice.env`（不入库），**不在本仓库任何文件里**。
+>
+> → **需求 1（分发令牌）不再阻塞本单。**
+> → **需求 4（多 token）你们已实现**（`app/tokens.py` + 设置页 `/panel/tokens`），我方这枚带
+> `notice:delete` scope，够用；**不需要**我们再改 `source` 前缀做 id 隔离（但我们本来就这么做了，属冗余但无害）。
+> → **需求 2（轮换流程）与需求 3（MQTT 保留）仍待你们书面回复**，见下。
+
+**需求 1 —— 分发一个推送 token。** ~~我们是唯一推送方，单 token 即可。~~ **已由你们发放独立令牌兑现（见上方状态框）。** 08 号单说「不要分发 token」是因为当时我们走 MQTT；现在口径变了，按本单执行。
 
 **需求 2 —— 说清轮换流程。** 已知「改环境变量 → 需重启 panel 才生效」。请明确：
 
 - 重启命令（`systemctl restart homebrief-panel.service`）；
 - 你们是 HA 双机部署（`mode=ha`，两台 unit 一律 disabled，由 `ha-promote` / `ha-demote` 按 registry 漂移）—— **备机上是否也配了同一个 token？** 如果备机没配，VIP 漂移后我们所有 HTTP 推送会 503 fail-closed，MQTT 兜底也会因为走同一个 `add()` 而缺少鉴权问题之外的其他影响。请确认两台一致，或告知我们漂移时的行为。
+- **【2026-12-15 追加】`tokens.json` 会不会随 HA 双机同步？** 这是新机制带来的问题：若 `tokens.json` 属部署目录文件、不随双机同步（`panel.json` 走 filesync，`tokens.json` 是否也走？请明确），则 **VIP 漂到备机时我方这枚 `hbn_` 令牌在备机上不存在 → 推送直接 401**。
+  我们的 id 全部带业务前缀（`culture-*` / `expo-*` / `motianlun:*` / `games-update`），**同 id 全量覆盖**——所以「漂移后 401」与「漂移后静默覆盖别人的卡」两种后果都不会发生，但推送会硬失败。请给一个明确答复：**令牌库是双机同步的，还是需要我们改推备机地址？**
 
 **需求 3 —— MQTT 通道 `homebrief/notice` 请继续保留。** 它是我们 HTTP 失败时的兜底路径。如果你们打算下线 MQTT，请提前告知，我们改成「HTTP 失败 → 落 outbox → 下次重放」。
 
-**需求 4（可选）—— 是否支持多 token？** 若将来有第二个推送方接入，一个 token 意味着互相可以覆盖对方的卡。如果改造成本高，请回复「暂不支持」，我们用 `source` 前缀做 id 隔离（我们的 id 已经是 `culture-*` / `expo-*` / `motianlun:*` / `games-update` 这种带业务前缀的形式）。
+> **【2026-12-15 补充事实】** 我方实测：自 2026-12-14 21:4x 切换到 HTTP 主路至今，`notice-audit.log` 里
+> **每一条推送都是 `channel: http` / `result: ok`**，`notice-outbox.jsonl` **至今零生成**（文件不存在）——
+> **MQTT 兜底一次都没被触发过**。也就是说这条兜底路径目前处于「未被验证」状态。
+> 请确认它**确实还在**（`homebrief/notice` 主题订阅仍有效）；若你们下线了，请提前告知。
+> 另：我们这枚新令牌带 `notice:delete` scope，**撤回走 HTTP `DELETE /panel/notices/{id}` 已可用**，
+> MQTT 匿名无鉴权、无撤回语义 —— 这也印证保留 MQTT 只作为「登记兜底」而非「撤回通道」是合理的。
+
+**需求 4（可选）—— 是否支持多 token？** ~~若将来有第二个推送方接入…~~ **✅ 你们已实现**（`app/tokens.py`，`TOKEN_PREFIX = "hbn_"`，`TOKEN_SCOPES = ("notice:push", "notice:delete")`，`MAX_ACTIVE_TOKENS = 50`，支持 `expires_in_days` 与吊销保留记录，设置页 `/panel/tokens` 管理）。**我方这枚 `name=HIS` 的令牌已实测可用。** 我们用 `source` 前缀做 id 隔离的做法继续保留（冗余但无害，也防跨推送方误覆盖）。
 
 **验收可复制**：
 
@@ -246,7 +269,7 @@ curl -s -X POST http://<VIP>:10060/panel/notice \
 
 | # | 要求 | 本服务现状 |
 |---|---|---|
-| G-1 | `/health` 带 version | 已有，本单不涉及 |
+| G-1 | `/health` 带 version | **⚠️ 实测无此字段**（顶层键：`ok/config_rev/mqtt_connected/ota_plan_rev/upstreams/ts`）—— 缺口，本单不要求改，但请知晓 |
 | G-2 | 时间带时区 / epoch | ✅ `expires_at` / `created_at` 均为 epoch 秒 |
 | G-3 | 错误体统一 | ✅ `{detail:...}` + 状态码；本单新增配置项不引入新错误码 |
 | G-4 | 老客户端不破 | 本单要求：新配置项全部可选，缺省行为与现在一致（验收 §3 H-8 已覆盖） |
