@@ -1,6 +1,6 @@
 # AirMonitor S3 语音资源控制服务 —— vip100 / home-a（2026-12-15 自 231 迁入）
 # 只启停本机 voiceserver / voiceserver-piper；LLM 在 222，不再管理 ollama 模型（env 里 VOICE_OLLAMA_MODELS 置空）。
-# 源件：tools/voice_ctl/voice_ctl.py（AirMonitor 仓）；端口 23104，X-Voice-Token 鉴权。
+# 源件：tools/voice_ctl/voice_ctl.py（AirMonitor 仓）；端口 10097，X-Voice-Token 鉴权。
 [Unit]
 Description=AirMonitor S3 voice resource control (systemd units; LLM on 222)
 After=network-online.target

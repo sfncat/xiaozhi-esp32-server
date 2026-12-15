@@ -31,7 +31,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 |---|---|---|
 | `workspace/homeinfoserver` | 开发主副本（git，分支 `my_version`） | ✅ 唯一允许改的地方，提交后仍**不 push**，先给人看 |
 | `t2/testspace/infoserver/xiaozhi-esp32-server` | 测试环境（git clone） | ❌ 不在此改码；现状只起了 manager-api（8002，需 mysql+redis），本体未起 |
-| `runspace/voiceserver/{xiaozhi-server,piper-tts}`（在 vip100/home-a=230；2026-12-15 自 231 迁入） | 现网部署副本（非 git，unit `voiceserver` / `voiceserver-piper` / `airmonitor-voice-ctl`，23101/23102/23103/23104） | ❌ 只读；模型与实配 `data/.config.yaml` 在这里。LLM 已改走 **222:20001**（Qwen3-1.7B，OpenAI 兼容），本机不再跑 ollama |
+| `runspace/voiceserver/{xiaozhi-server,piper-tts}`（在 vip100/home-a=230；2026-12-15 自 231 迁入） | 现网部署副本（非 git，unit `voiceserver` / `voiceserver-piper` / `airmonitor-voice-ctl`，10094/10095/10096/10097） | ❌ 只读；模型与实配 `data/.config.yaml` 在这里。LLM 已改走 **222:20001**（Qwen3-1.7B，OpenAI 兼容），本机不再跑 ollama |
 
 ## 项目地图
 

@@ -127,8 +127,8 @@
       "group": "access",
       "kind": "tcp_port",
       "enabled": true,
-      "note": "小智语音已迁 vip100（23101/23102/23103），控制台从本机探端口",
-      "spec": { "host": "192.168.5.230", "port": 23101 }
+      "note": "小智语音已迁 vip100（10094/10095/10096），控制台从本机探端口",
+      "spec": { "host": "192.168.5.230", "port": 10094 }
     },
     {
       "id": "xiaozhi-ws",
@@ -136,8 +136,8 @@
       "group": "access",
       "kind": "tcp_port",
       "enabled": true,
-      "note": "小智语音已迁 vip100（23101/23102/23103）",
-      "spec": { "host": "192.168.5.230", "port": 23102 }
+      "note": "小智语音已迁 vip100（10094/10095/10096）",
+      "spec": { "host": "192.168.5.230", "port": 10095 }
     },
     {
       "id": "piper-tts",
@@ -145,8 +145,8 @@
       "group": "access",
       "kind": "tcp_port",
       "enabled": true,
-      "note": "小智语音已迁 vip100（23101/23102/23103）",
-      "spec": { "host": "192.168.5.230", "port": 23103 }
+      "note": "小智语音已迁 vip100（10094/10095/10096）",
+      "spec": { "host": "192.168.5.230", "port": 10096 }
     },
     {
       "id": "plugin-tools",
@@ -179,7 +179,7 @@
       "enabled": true,
       "note": "查询本机（vip100）小智共享目录；缺 XIAOZHI_MANAGER_SECRET 时显示未知",
       "spec": {
-        "url": "http://192.168.5.230:23101/internal/shared-mcp/catalog",
+        "url": "http://192.168.5.230:10094/internal/shared-mcp/catalog",
         "secret_env": "XIAOZHI_MANAGER_SECRET"
       },
       "actions": ["probe"]
