@@ -100,16 +100,20 @@ def is_deleted(ev):
 
 
 def schedule_items(latest, kind="schedule", limit=MAX_ITEMS, scope="all",
-                   today=None, include_done=True, include_notes=False):
+                   today=None, include_done=True):
     """从折叠结果里取出某一类的存活记录，按日期排序。
 
     scope：``all``（全部）/ ``today``（今天）/ ``week``（今周）/ ``pending``（未完成且今天及以后）。
 
-    ``include_notes`` 默认 **False** —— 「记录」类（``item_kind="note"``）不进待办视图，
+    **只输出待办**：「记录」类（``item_kind="note"``）一律不进待办视图，
     与 DailyStack 网页端 ``mergePlan()`` 和 HomeBrief 现有 ``map_todo()`` 的口径一致
     （记录不是待办，不可打勾）。**口径在服务端做完，展示层不复制** ——
     这是 HomeBrief 对 AirMonitor 已有纪律（等级口径全在 ``levels.py``）的同一条要求。
-    需要连记录一起看时显式传 ``include_notes=1``。
+
+    这里**没有** ``include_notes`` 开关：记录类不是待办，视图不提供出口。
+    上游 `dailystack-bridge` 已只订 `kind=todo`（记录类连数据都不过网）；
+    视图这层再挡一次，是为了兜住「状态=已记录但没有种类字段」的旧数据 ——
+    DS 的 ``derive_kind()`` 判不出 kind 会放行，而网页端 ``mergePlan()`` 认它是记录。
     """
     today = today or today_str()
     year, month, day = (int(x) for x in today.split("-"))
@@ -126,7 +130,7 @@ def schedule_items(latest, kind="schedule", limit=MAX_ITEMS, scope="all",
         payload = ev.get("payload")
         if not isinstance(payload, dict):
             continue
-        if not include_notes and payload.get("item_kind") == "note":
+        if payload.get("item_kind") == "note":
             continue                      # 记录类不是待办（口径同 mergePlan）
         date_str = str(payload.get("date") or "")[:10]
         done = bool(payload.get("done"))
@@ -206,13 +210,12 @@ def read_cursors(path):
         return {}
 
 
-def build_view(cfg, scope="all", limit=MAX_ITEMS, include_done=True,
-               include_notes=False):
+def build_view(cfg, scope="all", limit=MAX_ITEMS, include_done=True):
     """组装统一视图。"""
     latest, stats = fold_events(cfg["event_log"])
     cursors = read_cursors(cfg["cursor_file"])
     sched = schedule_items(latest, "schedule", limit=limit, scope=scope,
-                           include_done=include_done, include_notes=include_notes)
+                           include_done=include_done)
     shop = shopping_items(latest, limit=limit)
     mtime = None
     try:
@@ -300,8 +303,7 @@ class ViewHandler(BaseHTTPRequestHandler):
         if limit <= 0 or limit > 200:
             raise ViewError("BAD_LIMIT", "limit 需在 1..200 之间")
         include_done = (query.get("include_done") or ["1"])[0] != "0"
-        include_notes = (query.get("include_notes") or ["0"])[0] != "0"
-        return scope, limit, include_done, include_notes
+        return scope, limit, include_done
 
     def _authorized(self):
         """Bearer 令牌校验。令牌从进程环境读（systemd Environment= 或 600 env 文件），
@@ -336,20 +338,18 @@ class ViewHandler(BaseHTTPRequestHandler):
 
             if path == "/api/view":
                 self._authorized()
-                scope, limit, include_done, include_notes = self._params(query)
+                scope, limit, include_done = self._params(query)
                 _send_json(self, 200, build_view(self.config, scope=scope,
                                                   limit=limit,
-                                                  include_done=include_done,
-                                                  include_notes=include_notes))
+                                                  include_done=include_done))
                 return
 
             if path == "/api/schedule":
                 self._authorized()
-                scope, limit, include_done, include_notes = self._params(query)
+                scope, limit, include_done = self._params(query)
                 latest, _stats = fold_events(self.config["event_log"])
                 items = schedule_items(latest, "schedule", limit=limit,
-                                       scope=scope, include_done=include_done,
-                                       include_notes=include_notes)
+                                       scope=scope, include_done=include_done)
                 _send_json(self, 200, {
                     "ok": True,
                     "version": VIEW_VERSION,
@@ -362,7 +362,7 @@ class ViewHandler(BaseHTTPRequestHandler):
 
             if path == "/api/shopping":
                 self._authorized()
-                _scope, limit, _include_done, _include_notes = self._params(query)
+                _scope, limit, _include_done = self._params(query)
                 latest, _stats = fold_events(self.config["event_log"])
                 items = shopping_items(latest, limit=limit)
                 _send_json(self, 200, {

@@ -151,17 +151,21 @@ class ScopeTests(unittest.TestCase):
         self.assertIn("过去的事", titles)
         self.assertEqual(len(items), 4)   # 「一条记录」默认不进待办视图
 
-    def test_note_excluded_by_default(self):
-        """口径同 mergePlan/map_todo：记录类不是待办，默认不出现。"""
+    def test_note_excluded_always(self):
+        """口径同 mergePlan/map_todo：记录类不是待办，**永远**不出现。"""
         items = vs.schedule_items(self.latest, scope="all")
         self.assertNotIn("一条记录", [i["title"] for i in items])
+        # 出来的全是待办
+        self.assertTrue(all(i["item_kind"] == "todo" for i in items))
 
-    def test_note_included_when_asked(self):
-        items = vs.schedule_items(self.latest, scope="all", include_notes=True)
-        note = [i for i in items if i["title"] == "一条记录"]
-        self.assertEqual(len(note), 1)
-        self.assertEqual(note[0]["item_kind"], "note")
-        self.assertFalse(note[0]["done"])
+    def test_note_can_never_be_included(self):
+        """视图不提供 include_notes 出口 —— 记录类没有开关能放出来。"""
+        with self.assertRaises(TypeError):
+            vs.schedule_items(self.latest, scope="all", include_notes=True)
+        # 也不能从 build_view 绕进去
+        cfg = {"event_log": str(self.path), "cursor_file": str(self.path) + ".cursor"}
+        with self.assertRaises(TypeError):
+            vs.build_view(cfg, include_notes=True)
 
     def test_limit_applies(self):
         items = vs.schedule_items(self.latest, scope="all", limit=2)

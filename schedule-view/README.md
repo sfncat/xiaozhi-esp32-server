@@ -26,7 +26,7 @@ DailyStack ──SSE/pull──→ dailystack-bridge ──事件流 events.json
 |---|---|---|
 | `GET /health` | 公开 | `{ok, name, version, serverTime, tz}`（G-1） |
 | `GET /api/view` | Bearer | 统一视图：日程 + 待买 + 游标 + 统计 |
-| `GET /api/schedule` | Bearer | 只要日程（`?scope=` / `?limit=` / `?include_done=` / `?include_notes=`） |
+| `GET /api/schedule` | Bearer | 只要日程（`?scope=` / `?limit=` / `?include_done=`） |
 | `GET /api/shopping` | Bearer | 只要待买 |
 
 **查询参数**
@@ -36,7 +36,11 @@ DailyStack ──SSE/pull──→ dailystack-bridge ──事件流 events.json
 | `scope` | `all` | `all` / `today` / `week` / `pending` |
 | `limit` | `50` | 1..200 |
 | `include_done` | `1` | `0` = 只要未完成 |
-| `include_notes` | `0` | `1` = 连「记录」类一起返回 |
+
+> **没有 `include_notes`**：记录类不是待办，视图**不提供出口**。
+> 上游 `dailystack-bridge` 只订 `kind=todo`（记录类连数据都不过网），
+> 视图这层再挡一次是为了兜住「`状态=已记录` 但没有 `种类` 字段」的旧数据 ——
+> DS 的 `derive_kind()` 判不出 kind 会放行，而网页端 `mergePlan()` 认它是记录。
 
 **错误体**（G-3）：`{"error":{"code","message"}}`，code 大写蛇形 ——
 `UNAUTHORIZED` / `TOKEN_NOT_CONFIGURED` / `BAD_SCOPE` / `BAD_LIMIT` / `NOT_FOUND` / `INTERNAL`。
@@ -47,14 +51,14 @@ DailyStack ──SSE/pull──→ dailystack-bridge ──事件流 events.json
 
 1. **同 `record_id` 取 `seq` 最大的一条**；
 2. `op=delete` / `deleted=true` → 该记录**不出现**；
-3. `item_kind="note"`（记录类）→ **默认不进待办视图**（`include_notes=1` 才返回）。
+3. `item_kind="note"`（记录类）→ **永不进待办视图**（没有开关能放出来）。
 
 第 3 条的口径来自 DailyStack 网页端 `mergePlan()`：
 `种类=="记录" || 状态=="已记录"` → 记录（不是待办，不可打勾），其余是待办，`done = (状态=="已完成")`。
 
 > **2026-12-15 起上游只喂待办**：`dailystack-bridge` 已按 DS 指南 v1.4 改成只订
 > `kfcOwpte1qIqLkJaUI4Tnf?kind=todo`（`PLAN_TODO`），**不订记录类**（`PLAN_NOTE`）——
-> 新事件流里不会再有记录类。`include_notes=1` 只对**切换前**的历史事件仍然有效。
+> 新事件流里不会再有记录类。视图的 `item_kind` 过滤因此是**兜底**，不是主过滤。
 
 **为什么在服务端做**：HomeBrief 原来的 `map_todo()` 也判了一遍同样的规则（其注释里还记着一次 v1.17 的口径订正）。
 两处各判一次，迟早分叉 —— 同一件事在网页上是「未完成」、在屏上是「已完成」，用户会怀疑数据错了。

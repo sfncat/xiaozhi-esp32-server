@@ -342,3 +342,45 @@ DS **订阅接入指南升到 v1.4**（`server.py 1.9.6`，生产 `GET /api/heal
    `kind="*"` 且 scope 强制时 `forced_kind` 已被赋成 scope 允许的那一类，语义不变）。
 
 **HIS 侧现状**：D-4~D-14 全部收口并保持；`pull` 仍是唯一落盘来源；每订阅一条 SSE + 各自位点。
+
+### 七次回执（2026-12-15 13:15）：DS 已修两个上游问题，HIS 侧兜底路径已删除
+
+DS 提交 `c6c5101`，**服务端 `1.9.6` → `1.9.7`**（生产 `GET /api/health` 实测 `version=1.9.7`，
+部署到 VIP `192.168.5.100:10052`，`dailystack-ha.service` 已重启；指南同步升 **v1.5**）。
+
+**六次回执的两条反馈，DS 侧均已实修**：
+
+| # | 反馈 | DS 修法 | 证据 |
+|---|---|---|---|
+| 1 | 位点停滞（整批非匹配时 `nextSeq` 不前进） | `api_sync_pull` 的 `next_seq` 改按**扫描边界**算：`rows[-1]["seq"] if rows else since`，与 kind 过滤无关 | `server.py:1847-1853`；指南 v1.5 §3「`nextSeq` 的语义」+ §4 坑 8 |
+| 2 | 显式 `kind` 被丢弃 | `effective_kind` 改为**显式请求的 kind 优先**，scope 的 `kindLimits` 只在客户端没显式指定（或传 `*`）时兜底（pull 与 SSE 路由各一处） | `server.py:1786-1789`、`server.py:2789` 附近；指南 v1.5 §2.1 |
+
+**HIS 侧同步删掉了那条「取记录」的兜底路径**（这是本轮 HIS 侧的实质变化）：
+
+- 原先 `poll_once()` 在「带 kind 的拉取返回空、位点不动」时会**探一次不带 kind 的请求**、
+  再用**不带 kind 的整批拉取**去推水位 —— 那条路正是把**记录类拉回 HIS**，「只订待办」名存实亡。
+- 现在：**带 kind 的订阅只发带 kind 的请求**，任何情况下都不发不带 kind 的请求。
+  位点停滞时写审计（`poll_stalled`）停在原地，**宁可卡住也不取记录**。
+- 位点能继续推进，改由 DS 1.9.7 的扫描边界语义保证（不再依赖客户端兜底）。
+
+**A/B 证据（生产库只读副本 + 生产真实 scope，`kindLimits {DB_PLAN:{read:["todo"]}}`，limit=2）**：
+
+| 被测版本 | 轮 1 | 轮 2 | 结果 |
+|---|---|---|---|
+| 旧版 `1.9.6` | `changes=0`、**`nextSeq=207`（未推进）**、`hasMore=true` | — | **永远拿不到待办**；旧版唯一出路就是发「不带 kind」的请求（= 取记录） |
+| 新版 `1.9.7` | `changes=0`、**`nextSeq=209`（扫描边界推进）** | `changes=1 ['验证待办Z']` | **待办到手，不卡死** |
+
+同场另测（全权限令牌 + 生产库副本的 97 条历史变更，其中 **52 条记录类**）：
+`kind=todo` 返回 45 条、**记录类 0 条**；不带 `kind` 返回 97 条、含 52 条记录类 ——
+证明过滤真的在干活，不是「数据里没有记录类」。旧版在同样条件下 `kind=todo` 返回 **97 条**（52 条记录类全部混进来）。
+
+**HIS 侧生产现状（已落地）**：
+
+| 项 | 值 |
+|---|---|
+| DS | `192.168.5.100:10052`，`version=1.9.7`；旧版备份留在 `server.py.bak-20261215-130734` |
+| 订阅器 | `his-dailystack-subscriber.service` 已重启；`schedule` = `kfcOwpte1qIqLkJaUI4Tnf?kind=todo`，游标 207 |
+| 事件流 | `run/events.jsonl` 由 98 行清到 **46 行**（清掉切换 `kind=todo` 之前历史全量拉取带进来的 **52 条记录类**）；备份 `events.jsonl.bak-20261215-131311`，审计动作 `event_log_purge_records` |
+| 视图 | `his-schedule-view.service` 已重启；`/api/schedule` 返回 **10 条全是 todo**，`item_kind` 分布 `{'todo': 10}`；已移除 `include_notes` 参数（传了也被忽略） |
+| 回归 | DS 侧 `test_kind_api` 12/12、`test_sse_api` 15/15、`test_sync_api` 33/33；HIS 侧 bridge 35/35、schedule-view 28/28 |
+

@@ -115,6 +115,9 @@ def kind_matches(change, db_id, kind):
     - ``kind`` 为空 / ``*`` → 全通过。
     - **delete 帧一律通过**（与 DS 一致）：订待办的人也应该看到某条待办被删了。
     - 判不出 kind 的记录 → 通过（历史数据没有「种类」字段，DS 侧同样放行）。
+
+    这是**第二道防线**：DS 1.9.7 起服务端已按 kind 过滤，记录类连数据都不过网。
+    本地这层保证「即使服务端行为退化，也不会把记录类写进事件流」。
     """
     if not kind or kind == "*":
         return True
@@ -358,12 +361,15 @@ def poll_once(cfg, paths, client, store, dry=False, kinds=None):
     ``kinds`` 限定本次要拉的订阅（None = 全部）。SSE 模式下按订阅分别触发，
     避免一个库的变更把另一个库也拉一遍。
 
-    **带 kind 的订阅要额外处理「位点停滞」**：DS 服务端的 ``nextSeq`` 是用
-    *过滤后*的变更列表算的（``server.py``：``next_seq = out[-1]["seq"] if out else since``）。
-    若某一批变更整批都是被 kind 过滤掉的记录类，服务端返回 ``changes=[]`` 且
-    ``nextSeq`` **不前进** —— 客户端若就此收工，就再也不会拉到之后的待办。
-    这里用一个「不带 kind 的探测请求」区分「真的没有新变更」和「整批被过滤掉」，
-    后者退回一次不带 kind 的拉取把位点推过去（记录类本地丢弃，绝不落盘）。
+    **带 kind 的订阅只发带 kind 的请求，绝不发「不带 kind」的请求。**
+    带 kind=todo 的订阅在服务端就被限制成只回待办（记录类连数据都不过网），
+    本地这层 ``kind_matches()`` 只是第二道防线。
+
+    位点停滞问题由 DS 服务端解决（1.9.7）：``nextSeq`` 改为按**扫描边界**算
+    （扫到的最后一条变更的 seq），不再按 kind 过滤后的列表末尾算。
+    于是「这一批全是记录类」时服务端返回 ``changes=[]`` 但 ``nextSeq`` 照常推进，
+    客户端水位不会卡在原地 —— 也就**不需要**再靠「不带 kind 的整批拉取」去推水位。
+    那条老路正是「取记录」，已删除。
     """
     limit = int(cfg.get("max_events_per_poll", 200))
     max_batches = int(cfg.get("max_batches_per_poll", 10))
@@ -381,23 +387,25 @@ def poll_once(cfg, paths, client, store, dry=False, kinds=None):
             while True:
                 resp = client.pull(since=since, database_id=db_id, limit=limit, kind=kind)
                 raw = resp.get("changes") or []
-                if kind and not raw:
-                    # 空批次有两种可能，DS 返回长得一模一样，分不出来：
-                    #   (a) since 之后真的没有新变更；
-                    #   (b) 有新变更，但整批都被 kind 过滤掉（记录类）→ 位点停滞。
-                    # 探测一次不带 kind 的请求：能拿到变更就是 (b)。
-                    probe = client.pull(since=since, database_id=db_id, limit=1, kind=None)
-                    if not (probe.get("changes") or []):
-                        break                      # (a) 真没变更，位点不动，正常收工
-                    resp = client.pull(since=since, database_id=db_id, limit=limit, kind=None)
-                    raw = resp.get("changes") or []
-                # 本地再过滤一次：服务端已过滤，这里是防御 + 兜底路径必需
+                # 本地再过滤一次：服务端已过滤，这里是第二道防线
                 changes = [c for c in raw if kind_matches(c, db_id, kind)]
                 collected.extend(normalize_change(c, name, sub=sub_key) for c in changes)
                 next_seq = int(resp.get("nextSeq") or since)
                 batches += 1
                 if next_seq <= since:
-                    break                      # 位点推不动 → 收工（不推进游标）
+                    # 服务端回了数据却不推进位点 → 自相矛盾，上游行为异常。
+                    # 这里**不**退回「不带 kind 的拉取」——那会把记录类拉回来。
+                    # 记审计留痕，让水位停滞可观测。
+                    if raw:
+                        audit(paths["audit_log"], "poll_stalled",
+                              {"sub": sub_key, "database_id": db_id, "kind": kind,
+                               "since": since, "next_seq": next_seq,
+                               "pending": len(raw)},
+                              ok=False)
+                    # raw 为空且位点不动 = **正常空转**（确实没有新变更）。
+                    # 不记审计：SSE 兜底轮询每 60s 一轮，记了就是刷屏。
+                    # 位点是否卡住看每次 poll 审计里的 cursors.from/to 即可。
+                    break
                 since = next_seq
                 if not resp.get("hasMore"):
                     break

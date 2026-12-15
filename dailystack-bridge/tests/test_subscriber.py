@@ -224,7 +224,7 @@ def test_kind_subscription_sends_kind_and_drops_note_records(tmp_path):
     result = sub.poll_once(cfg, paths, client, store)
 
     assert client.calls[0][3] == "todo", "请求必须带 kind"
-    # 客户端二次过滤兜住服务端未过滤的情况（DS 的 scope 无 kindLimits 时会失效）
+    # 客户端二次过滤兜住服务端未过滤的情况（DS 1.9.6 之前会丢弃显式 kind）
     assert result["events"] == 1
     lines = [json.loads(x) for x in Path(paths["event_log"]).read_text(encoding="utf-8").splitlines()]
     assert lines[0]["payload"]["title"] == "交材料"
@@ -250,45 +250,92 @@ def test_delete_frames_pass_kind_filter(tmp_path):
 
 
 def test_cursor_advances_when_server_filters_whole_batch(tmp_path):
-    """位点停滞兜底：整批被服务端 kind 过滤掉时，客户端要能把位点推过去。
+    """整批被服务端 kind 过滤掉时，位点照样推进 —— 且**不发任何不带 kind 的请求**。
 
-    DS 的 nextSeq 用**过滤后**的列表算 → 整批被过滤时不前进。
-    客户端探一次不带 kind 的请求确认「确实有变更」，再用不带 kind 的整批拉取推进位点。
+    DS 1.9.7 起 ``nextSeq`` 按**扫描边界**算（扫到的最后一条变更的 seq），
+    整批是记录类时服务端返回 ``changes=[]`` 但 ``nextSeq`` 照常前进。
+    所以客户端不需要「不带 kind 的整批拉取」去推水位 —— 那条老路正是「取记录」。
     """
     cfg = _plan_todo_cfg(tmp_path)
     paths = _paths(cfg)
     client = FakeClient({
-        # 带 kind 的拉取：服务端把整批（记录类）都过滤掉了 → 空 + 位点不动
-        (DB_PLAN, 0, "todo"): {"changes": [], "nextSeq": 0, "hasMore": False},
-        # 探测（不带 kind，limit=1）：确认服务端确实有变更
-        (DB_PLAN, 0, None): {"changes": [_change(30, DB_PLAN, {"内容": "记一笔", "种类": "记录"})],
-                             "nextSeq": 30, "hasMore": False},
+        # 带 kind 的拉取：服务端把整批（记录类）都过滤掉了 → 空，但扫描边界推进了
+        (DB_PLAN, 0, "todo"): {"changes": [], "nextSeq": 30, "hasMore": False},
     })
     store = sub.CursorStore(paths["state_file"])
     store.load()
     result = sub.poll_once(cfg, paths, client, store)
 
-    # 记录类不落盘，但位点必须推进（否则永远拉不到后面的待办）
+    # 记录类不落盘
     assert result["events"] == 0
+    # 位点必须推进（否则永远拉不到后面的待办）
     assert store.get(DB_PLAN + "?kind=todo") == 30
+    # 关键纪律：全程只发带 kind 的请求，绝不发不带 kind 的
     kinds_used = [c[3] for c in client.calls]
-    assert kinds_used == ["todo", None, None], kinds_used
+    assert kinds_used == ["todo"], kinds_used
 
 
-def test_no_probe_when_nothing_pending(tmp_path):
-    """真的没有新变更时，不该多发探测请求。"""
+def test_stalled_cursor_audits_and_never_falls_back_to_unfiltered_pull(tmp_path):
+    """服务端回了数据却不推进位点（上游行为异常）时：写审计、**绝不去取记录**。
+
+    旧实现会退回「不带 kind 的整批拉取」来推水位 —— 那会把记录类拉回 HIS。
+    现在宁可停在原地并留痕，也不取记录。
+    """
+    cfg = _plan_todo_cfg(tmp_path)
+    paths = _paths(cfg)
+    client = FakeClient({
+        # 自相矛盾：给了数据却没推进 nextSeq
+        (DB_PLAN, 0, "todo"): {"changes": [_change(30, DB_PLAN, {"内容": "交材料", "种类": "待办"})],
+                               "nextSeq": 0, "hasMore": False},
+    })
+    store = sub.CursorStore(paths["state_file"])
+    store.load()
+    result = sub.poll_once(cfg, paths, client, store)
+
+    assert result["events"] == 1
+    assert store.get(DB_PLAN + "?kind=todo") == 0, "停滞时位点不动"
+    # 只发过一次带 kind 的请求，没有第二次（不带 kind 的）兜底
+    assert [c[3] for c in client.calls] == ["todo"], client.calls
+    # 停滞必须留痕
+    audits = [json.loads(x) for x in Path(paths["audit_log"]).read_text(encoding="utf-8").splitlines()]
+    stalled = [a for a in audits if a["action"] == "poll_stalled"]
+    assert len(stalled) == 1 and stalled[0]["result"] == "fail"
+    assert stalled[0]["detail"]["kind"] == "todo"
+    assert stalled[0]["detail"]["pending"] == 1
+
+
+def test_quiet_idle_poll_does_not_flood_audit(tmp_path):
+    """正常空转（确实没新变更）不该被记成停滞 —— 兜底轮询每 60s 一轮，记了就是刷屏。"""
     cfg = _plan_todo_cfg(tmp_path)
     paths = _paths(cfg)
     client = FakeClient({
         (DB_PLAN, 0, "todo"): {"changes": [], "nextSeq": 0, "hasMore": False},
-        (DB_PLAN, 0, None): {"changes": [], "nextSeq": 0, "hasMore": False},
+    })
+    store = sub.CursorStore(paths["state_file"])
+    store.load()
+    sub.poll_once(cfg, paths, client, store)
+
+    audits = [json.loads(x) for x in Path(paths["audit_log"]).read_text(encoding="utf-8").splitlines()]
+    assert [a["action"] for a in audits] == ["poll"], audits
+    # 空转时位点原地不动，但每次 poll 审计里看得到 from/to
+    assert audits[0]["detail"]["cursors"]["schedule"]["from"] == 0
+    assert audits[0]["detail"]["cursors"]["schedule"]["to"] == 0
+
+
+def test_no_probe_when_nothing_pending(tmp_path):
+    """真的没有新变更时，只发一次带 kind 的请求 —— 不多发任何探测。"""
+    cfg = _plan_todo_cfg(tmp_path)
+    paths = _paths(cfg)
+    client = FakeClient({
+        (DB_PLAN, 0, "todo"): {"changes": [], "nextSeq": 0, "hasMore": False},
     })
     store = sub.CursorStore(paths["state_file"])
     store.load()
     result = sub.poll_once(cfg, paths, client, store)
     assert result["events"] == 0
-    # 空批次必须探一次（分不清「没变更」和「被 kind 过滤掉」），但探到没变更就不再兜底拉取
-    assert [c[3] for c in client.calls] == ["todo", None]
+    # 「没变更」和「被过滤掉」不再需要区分：服务端按扫描边界给位点。
+    # 唯一发出的请求必须带 kind —— 没有任何不带 kind 的探测。
+    assert [c[3] for c in client.calls] == ["todo"], client.calls
     assert store.get(DB_PLAN + "?kind=todo") == 0
 
 
@@ -303,11 +350,12 @@ def test_cursor_inherits_legacy_database_key(tmp_path):
 
     client = FakeClient({
         (DB_PLAN, 207, "todo"): {"changes": [], "nextSeq": 207, "hasMore": False},
-        (DB_PLAN, 207, None): {"changes": [], "nextSeq": 207, "hasMore": False},
     })
     result = sub.poll_once(cfg, paths, client, store)
     assert result["events"] == 0
     assert client.calls[0][0] == 207, "必须从继承来的位点继续拉"
+    # 全程只发带 kind 的请求
+    assert [c[3] for c in client.calls] == ["todo"], client.calls
     # commit 后新 key 写回，旧 key 保留（可随时回退旧配置）
     saved = json.loads(Path(paths["state_file"]).read_text(encoding="utf-8"))
     assert saved[DB_PLAN + "?kind=todo"] == 207

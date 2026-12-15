@@ -116,7 +116,9 @@ Authorization: Bearer <读令牌>
 | `scope` | `all` | `all` / `today` / `week` / `pending` | `today`=今天；`week`=本周（周一至周日）；`pending`=今天及以后且未完成 |
 | `limit` | `50` | 1..200 | 返回条数上限 |
 | `include_done` | `1` | `0` / `1` | `0` = 只要未完成 |
-| `include_notes` | `0` | `0` / `1` | `1` = 连「记录」类一起返回（默认不返回，见 §三 S-2） |
+
+> **没有 `include_notes` 参数**：「记录」类不是待办，视图**不提供出口**（2026-12-15 收口）。
+> 传 `include_notes=1` 会被静默忽略 —— 记录类不会出现在结果里。
 
 **响应**：
 
@@ -133,7 +135,7 @@ Authorization: Bearer <读令牌>
       "date": "2026-09-12",                        // 本地日 YYYY-MM-DD
       "list": "生活",                               // 原 DS「类型」
       "status": "待完成",                           // 原 DS「状态」
-      "item_kind": "todo",                          // todo / note
+      "item_kind": "todo",                          // 恒为 todo（记录类已在上游滤掉）
       "done": false,                                // 归一化后的完成态
       "updated_at": "2026-09-13T15:20:02.639019+00:00"
     }
@@ -178,7 +180,7 @@ GET http://192.168.5.231:10069/health
 
 | 判定 | 规则 | 出处 |
 |---|---|---|
-| 记录类不是待办 | `种类=="记录"` 或 `状态=="已记录"` → `item_kind="note"`，**默认不进待办列表** | DailyStack 网页端 `mergePlan()` |
+| 记录类不是待办 | `种类=="记录"` 或 `状态=="已记录"` → `item_kind="note"`，**永不进待办列表** | DailyStack 网页端 `mergePlan()` |
 | 完成态 | `状态=="已完成"` → `done=true`（记录类恒 false） | 同上 |
 | 删除 | 记录被删 → 不出现在结果里 | DS `changes` 表的 `deleted` 行 |
 
