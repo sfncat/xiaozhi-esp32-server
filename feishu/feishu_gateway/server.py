@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """HTTP 服务层：路由 + 鉴权 + JSON 响应（标准库 http.server）。"""
+import os
 import sys
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,7 @@ class Handler(BaseHTTPRequestHandler):
     auth = None          # set in make_server
     api_token = None     # optional gateway access token
     notice_cfg = {}      # HomeBrief 推送配置（config.notice）
+    games_snapshot = None  # 游戏全表快照路径（算具体新增名单用）
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[gw] %s %s\n" % (self.address_string(), fmt % args))
@@ -122,9 +124,13 @@ class Handler(BaseHTTPRequestHandler):
                 t = self._target(client, url, q)
                 if t["obj_type"] not in ("docx", "doc"):
                     return self._send(400, {"ok": False, "error": "该链接不是文档(docx)"})
-                parsed = parsers.parse_game_updates(client, t["token"])
+                do_push = (q.get("push") or ["0"])[0] in ("1", "true", "yes")
+                # 只有真推才推进快照：先 dry-run 核对再加 push 不应吃掉这次增量。
+                parsed = parsers.parse_game_updates(client, t["token"],
+                                                    snapshot_path=self.games_snapshot,
+                                                    save_snapshot=do_push)
                 out = {"ok": True, "parsed": parsed}
-                if (q.get("push") or ["0"])[0] in ("1", "true", "yes"):
+                if do_push:
                     notice = notifier.build_games_notice(parsed, self.notice_cfg.get("source_games", "游戏雷达"))
                     out["push"] = notifier.publish(notice, self.notice_cfg) if notice else {"skipped": "本次无新增且无工具发布"}
                 return self._send(200, out)
@@ -168,4 +174,11 @@ def make_server(host, port, auth, api_token=None, notice_cfg=None):
     Handler.auth = auth
     Handler.api_token = api_token
     Handler.notice_cfg = notice_cfg or {}
+    # 游戏快照落 run 目录（与 outbox/审计同处，持久且非 /tmp）：优先显式配置，
+    # 否则从 notice.outbox 同目录推导，两者都没配则不做快照 diff（只是不列名，不影响推送）。
+    ncfg = Handler.notice_cfg
+    snap = ncfg.get("games_snapshot")
+    if not snap and ncfg.get("outbox"):
+        snap = os.path.join(os.path.dirname(ncfg["outbox"]), "games-catalog.json")
+    Handler.games_snapshot = snap
     return ThreadingHTTPServer((host, port), Handler)

@@ -86,21 +86,33 @@ def build_expo_notice(parsed, source="展览雷达"):
 def build_games_notice(parsed, source="游戏雷达"):
     n = parsed.get("new_total", 0)
     tools = parsed.get("tools") or []
+    added = parsed.get("added_games") or []   # 具体新增游戏（中文名/英文名/日期/状态）
     items = []
-    for x in parsed.get("new", []):
-        items.append({"primary": "%s · 共 %d 款" % (x["platform"], x["total"]),
-                      "meta": "本次新增 %d" % x["added"]})
-    for line in tools[:6]:
+
+    # 有具体名单就逐款列名字；否则回退到平台统计（兼容旧调用/无快照场景）
+    if added:
+        for g in added[:6]:                    # HB 单卡明细硬上限 8，给工具留余量
+            meta = " / ".join(p for p in (g.get("en"), g.get("date"), g.get("status")) if p)
+            items.append({"primary": g.get("cn") or g.get("en") or "?", "meta": meta})
+    else:
+        for x in parsed.get("new", []):
+            items.append({"primary": "%s · 共 %d 款" % (x["platform"], x["total"]),
+                          "meta": "本次新增 %d" % x["added"]})
+    for line in tools[:max(0, 8 - len(items))]:
         items.append(_tool_item(line))
 
-    if n > 0:
-        title = ("新游戏 · %d 款（%s）" % (n, parsed.get("this_update") or ""))[:64]
+    shown = len(added) if added else n
+    if shown > 0:
+        title = ("新游戏 · %d 款（%s）" % (shown, parsed.get("this_update") or ""))[:64]
     elif tools:
         title = ("游戏工具更新（%s）" % (parsed.get("this_update") or ""))[:64]
     else:
         return None
 
-    if n > 0:
+    if added:
+        names = [g.get("cn") or g.get("en") for g in added]
+        body = "新增：" + "、".join(names[:8])
+    elif n > 0:
         body = "；".join("%s +%d（共%d）" % (x["platform"], x["added"], x["total"]) for x in parsed.get("new", []))
     else:
         body = ""

@@ -59,10 +59,12 @@ HTTP POST /panel/notice  →  失败重试 1 次  →  同 id 全量 MQTT 兜底
 | `GET /bitable/records?url=&table_id=&page_size=` | 多维表记录 |
 | `GET /sheets/values?url=&range=SheetId!A1:C10` | 电子表格取值 |
 | `GET /bitable/changes?url=&table=&days=&type=新增` | 解析「变更汇总」表→最近批次(或近N天)的新增/更新/删除明细 |
-| `GET /docx/game-updates?url=` | 解析 docx「每日更新记录」→上次/本次更新时间、本次新增游戏(NS/NS2)、工具发布 |
+| `GET /docx/game-updates?url=` | 解析 docx「每日更新记录」→上次/本次更新时间、本次新增游戏(NS/NS2)、工具发布；**并列出具体新增游戏名**（见下） |
 | `GET /expo/notify?url=&open_days=7&new_days=7&max=20&push=1` | 解析「展览活动表」→ **逐条**给出新开幕(`open_flag`)/新收录(`new_flag`)的展览，含 `record_id`；`push=1` 时每个展览单独一张卡 |
 
 以上三个「解析」端点（`/bitable/changes`、`/docx/game-updates`、`/expo/notify`）加 `&push=1` 即把结果组装成 HomeBrief 通知**推送到墙屏**（出口见上节「通知出口」）。`/expo/notify` 默认排除「不关注」「已参观」两种状态（2026-12-13 起）。三者推送粒度不同：前两个是聚合卡，`/expo/notify` 是**每展览一张卡**（`id` 由 `record_id` 派生，重跑只更新不重复占位，端侧可逐卡划掉不感兴趣的）。
+
+`/docx/game-updates` 的**具体新增名单**（2026-12-16）：「每日更新记录」段只写新增个数，没有名字；网关按游戏全表的 **TitleID 与快照 diff** 得出本次新增的具体游戏（中文名/英文名/日期/状态），写进 `parsed.added_games`，推送卡逐款列名。快照落 `notice.games_snapshot`（未配则从 `notice.outbox` 同目录推导 `games-catalog.json`），**只有 `push=1` 才推进水位**——先 dry-run 核对不会吃掉增量。首次无快照只建基线，不把全表误报为新增。
 
 可选参数：`?app=<名>` 选应用身份；若配了 `GATEWAY_API_TOKEN`，需 `X-API-Token: <token>`（或 `?token=`）。
 

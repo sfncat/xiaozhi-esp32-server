@@ -3,11 +3,55 @@
   1) 展览 bitable「变更汇总」表 -> 按最近批次/日期解析出 新增/更新/删除/统计
   2) 游戏 docx「每日更新记录」区块 -> 解析 上次/本次更新时间、本次新增游戏(NS/NS2)、工具发布
 """
+import os
 import re
+import json
 import time
 from datetime import datetime, timezone, timedelta
 
 CST = timezone(timedelta(hours=8))
+
+# 游戏列表快照：按 TitleID 比对出本次新增的具体游戏（见 parse_game_updates）
+_TID_RE = re.compile(r"^[0-9A-F]{16}$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _parse_game_catalog(content):
+    """从 docx 正文解析游戏全表：中文名/英文名/开始支持日期/类型/状态/TitleID。
+    表头分两段排版，数据行固定 6 列；以 TitleID(16位十六进制) 定位，往前取 5 行。"""
+    lines = [x.strip() for x in content.split("\n") if x.strip()]
+    games = []
+    for i, ln in enumerate(lines):
+        if _TID_RE.match(ln) and i >= 5:
+            prev = lines[i - 5:i]
+            if _DATE_RE.match(prev[2]):
+                games.append({"cn": prev[0], "en": prev[1], "date": prev[2],
+                              "type": prev[3], "status": prev[4], "tid": ln})
+    return games
+
+
+def _game_key(g):
+    return g.get("tid") or g.get("en")
+
+
+def _read_game_snapshot(path):
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _write_game_snapshot(path, games, date):
+    if not path:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"updated_at": date, "games": games}, f, ensure_ascii=False)
+    os.replace(tmp, path)
 
 
 def _ms(v):
@@ -82,7 +126,16 @@ def parse_changes(client, app_token, table_id=None, days=None, change_type="新�
 
 
 # ---------- 游戏 docx「每日更新记录」 ----------
-def parse_game_updates(client, doc_token):
+def parse_game_updates(client, doc_token, snapshot_path=None, save_snapshot=True):
+    """解析游戏更新。
+
+    「每日更新记录」段只有新增个数（NS/NS2），没有名字；具体新增游戏名按
+    游戏全表的 TitleID 与快照 diff 得出（见 added_games）。逻辑与 feishu/
+    nx2android_games.py 一致：谁在快照里没有就是新增。
+
+    snapshot_path=None 时不做 diff（兼容旧调用）；首次无快照时把当前全表
+    当基线写回，added_games 留空，避免首次误报全量新增。
+    """
     r = client.get("/open-apis/docx/v1/documents/%s/raw_content" % doc_token)
     content = (r.get("data") or {}).get("content", "")
     idx = content.rfind("每日更新记录")
@@ -111,8 +164,26 @@ def parse_game_updates(client, doc_token):
             line = line.strip()
             if re.search(r"v\d+\.\d+", line):
                 tools.append(line)
+
+    # 具体新增游戏：全表按 TitleID 与快照 diff（「每日更新记录」段只给个数）
+    added = []
+    catalog = _read_game_snapshot(snapshot_path) if snapshot_path else None
+    if snapshot_path:
+        catalog_now = _parse_game_catalog(content)
+        if catalog is None:
+            # 首次运行：建基线，不报全量新增（避免 172 款全当新游戏刷屏）
+            if save_snapshot and catalog_now:
+                _write_game_snapshot(snapshot_path, catalog_now, this or rec_date or "")
+        else:
+            old_keys = set(_game_key(g) for g in (catalog.get("games") or []))
+            added = [g for g in catalog_now if _game_key(g) not in old_keys]
+            added.sort(key=lambda g: (g["date"], g["cn"]))
+            if save_snapshot:
+                _write_game_snapshot(snapshot_path, catalog_now, this or rec_date or "")
+
     return {"record_date": rec_date, "last_update": last, "this_update": this,
-            "new": new, "new_total": new_total, "tools": tools}
+            "new": new, "new_total": new_total, "tools": tools,
+            "added_games": added}
 
 
 # ---------- 展览活动表：逐展览「新收录/新开幕」 ----------
