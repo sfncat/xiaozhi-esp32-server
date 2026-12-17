@@ -44,7 +44,7 @@ bash info-hub/scripts/pilot-up.sh
 
 ## 3. 运行与测试
 
-> **2026-12-17 生产测试已部署（旁路只读、可回退）**：230 `his-info-hub.service`（`127.0.0.1:10098`，随机 env 令牌，样例 DB `instances/info-hub/run/info.db`）；HB `/pilot/feed`、his-console `info-hub` 卡、语音 `query_info` 已接同一实例（详细项与回退命令见 `deploy/vip100/README.md` §11 与 `PROJECT_STATUS.md`）。生产 WS 直连实测：「最近有什么展览」→ ASR 正确 → `query_info` → 两条展览；仅演示样本，不接生产真值/不推送/未纳管 mode=ha。
+> **2026-12-17 生产测试已部署（旁路只读、可回退）**：230 `his-info-hub.service`（`127.0.0.1:10098`，env 令牌，DB `instances/info-hub/run/info.db`）；HB `/pilot/feed`、his-console `info-hub` 卡、语音 `query_info` 已接同一实例（详见 `deploy/vip100/README.md` §11/§11.1 与 `PROJECT_STATUS.md`）。**已追加真实只读源** `air_pilot`/`schedule_pilot`（AirMonitor/schedule-view 投影，生产 pending 当前 0 条），HB `/panel/feed?kind=空气` 与语音「查一下卧室空气」返回真实读数；样例展览/RSS 仍在。**尚未**接真实展览/活动/游戏、不真实推送、未纳管 mode=ha；1.7B 省略式问句路由仍受限。
 
 ```bash
 # 只校验配置（不启动、不碰数据）
@@ -92,6 +92,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 - 支持 `http_json`（既有）与这两个 connector 的通用 `token_env`（只写 env 名，不写 secret）与 `projection` 开关；配置白名单校验通过 `info-hub/config.real-sources.example.json --check-config`。
 - **语音日期格式化**：`voice_template` 渲染把 ISO 时间转成「12月18日 / 12月18日 10:00」（不再直接念 `2026-12-18T10:00:00+08:00`）。
+- **生产测试状态**：`air_pilot`/`schedule_pilot` 已启用（`projection:true`；schedule pending 当前空）；`query_info` 描述含「空气/待办」，并丢弃 `keyword == category` 与时间填充词（commit `d94ec804`）；语音「查一下卧室空气」实测返回真实 CO2/PM2.5/温度/等级/建议。
 - 离线用例：`info-hub/tests/test_info_hub.py::RealSourceConnectorTests`（Air 投影/不编造字段/故障保旧 stale；Schedule `latest_seq`/`view_exit`/畸形保旧/语音日期格式）——全量 **12 passed / 11 subtests**。
 - 要部署到生产前需另批：给 InfoHub env 注入 `HIS_AM_TOKEN`/`HIS_VIEW_TOKEN`、在生产配置新增 kind/source/presets/consumer 字段并启用；当前生产实例仍只有受控展览/RSS 样例。
 
@@ -122,4 +123,4 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 - 固定语音入口的 1.7B 真机评测/现网配置启用（插件 `query_info` 与本地 REST 联调已做）；
 - HB 通用列表的正式展示区/终端级路由（目前是旁路 `/pilot/feed` 与 `/panel/feed`，未进 `/dashboard`/`/kiosk`，Pi 旧路径不动）；
 - `his-console` 的 InfoHub 源健康/条目只读卡已接入示例配置（`kind: info_hub`，生产测试已接 230 实例；条目浏览卡待做）。
-- 真实 `his_air_view` / `his_schedule_view` 生产切换（代码与离线验证已就绪，需批准后配置 token 并启用；当前生产仍为样例源）。
+- 真实展览/活动/游戏源接入（飞书全量分页/游戏当前目录未验）；`his_air_view`/`his_schedule_view` 已在 230 生产测试启用（见 §11.1）。
