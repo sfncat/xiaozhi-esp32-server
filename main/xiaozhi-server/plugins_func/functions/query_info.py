@@ -28,6 +28,12 @@ logger = setup_logging()
 DEFAULT_BASE_URL = "http://127.0.0.1:10098"
 DEFAULT_TOKEN_ENV = "HIS_INFO_VOICE_TOKEN"
 MAX_ANSWER_CHARS = 500
+# 小模型常把“最近/有什么/今天”这类时间/语气词填进 keyword（参数语义是内容关键词）；
+# 这些词对 HIS 的全字段子串检索是噪声，会在 category 已正确时把结果滤空（生产试跑实测）。
+_FILLER_KEYWORDS = {
+    "最近", "现在", "目前", "今天", "明天", "近期", "当前", "这两天",
+    "有什么", "有哪些", "哪些", "什么", "新的", "最新", "好看",
+}
 
 QUERY_INFO_FUNCTION_DESC = {
     "type": "function",
@@ -43,7 +49,7 @@ QUERY_INFO_FUNCTION_DESC = {
                 },
                 "keyword": {
                     "type": "string",
-                    "description": "关键词，可选",
+                    "description": "内容关键词，可选（不要填时间词）",
                 },
             },
             "required": [],
@@ -79,7 +85,9 @@ async def query_info(
     if isinstance(category, str) and category.strip():
         params["kind"] = category.strip()
     if isinstance(keyword, str) and keyword.strip():
-        params["q"] = keyword.strip()
+        kw = keyword.strip()
+        if kw not in _FILLER_KEYWORDS:
+            params["q"] = kw
     if not params:
         return _error_reply("请告诉我想查哪类信息，比如展览或文章。")
 

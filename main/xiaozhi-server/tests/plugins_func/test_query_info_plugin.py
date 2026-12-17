@@ -149,6 +149,19 @@ async def test_non_200_non_json_and_bad_schema(monkeypatch, fake_http):
     assert res.action == Action.ERROR
 
 
+async def test_filler_time_keyword_is_dropped_not_sent_as_q(monkeypatch, fake_http):
+    """生产实测：问「最近有什么展览」模型会填 keyword=最近；不能把时间词当内容关键词滤空。"""
+    monkeypatch.setenv("TEST_INFO_VOICE_TOKEN", "voice-secret")
+    res = await query_module.query_info(_conn(), category="展览", keyword="最近")
+    assert res.action == Action.RESPONSE
+    assert fake_http.requests[0]["params"] == {"kind": "展览"}
+
+    fake_http.requests = []
+    res = await query_module.query_info(_conn(), category="展览", keyword="城市摄影")
+    assert res.action == Action.RESPONSE
+    assert fake_http.requests[0]["params"] == {"kind": "展览", "q": "城市摄影"}
+
+
 async def test_empty_and_long_answer_handling(monkeypatch, fake_http):
     monkeypatch.setenv("TEST_INFO_VOICE_TOKEN", "voice-secret")
     fake_http.responder = lambda url, params, headers: FakeResponse(
