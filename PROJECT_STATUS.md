@@ -13,32 +13,32 @@ updated: 2026-12-17
 ### 当前线上状态（230 / vip100；旁路只读测试，可回退，非正式切流）
 
 - **工作副本**：`workspace/homeinfoserver`（分支 `my_version`）与 `workspace/HomeBrief`（`main`）都已提交推送、工作区应干净；生产测试改动均有备份 + 审计。本地试点进程已停，生产在 230。
-- **InfoHub**：`his-info-hub.service` active，`127.0.0.1:10098`；sources = `expo_pilot`（样例展览）、`engineering_news`（样例 RSS）、`air_pilot`（真实 AirMonitor 只读投影）、`schedule_pilot`（真实 schedule-view pending 投影）4/4 ok；当前 5 条（2 样例展览 + 2 样例文章 + 1 真实空气；待办 pending 当前 0）；**未纳管 mode=ha，212 无副本**。
-- **HB**：`https://hb.669915.xyz/pilot/feed`（数据 `/panel/feed`）通用只读列表，`/health` 含 `info_hub=ok`；旧 `/dashboard`、`/kiosk`、Pi 路径未改。
-- **his-console**：`https://his.669915.xyz/`，15 资源 / 0 配置问题 active；InfoHub 健康卡（来源 4/4）+ 条目卡（5 条）；侧栏「设置 → 修改管理口令」已上线。**登录口令已由用户要求重置并验证；口令不写仓库**，凭据在 `/etc/his-console.env`（初始 hash）与页面改密后的 `instances/his-console/console_password.json`（600 override）；改密审计 `instances/his-console/state/console-audit.log`。
-- **语音**：230 voiceserver 已启用 `get_weather` + `query_info`；生产 WS 实测「查一下卧室空气」→ ASR→`query_info`→真实读数（CO2/PM2.5/温度/等级/建议）；「最近有什么展览」→ 两条样例展览。**未改 `airmonitor-base-prompt.txt`**。
-- **备份/回退/审计**：`deploy/vip100/README.md` §11/§11.1 有每层备份名与回退命令；总审计 `/home/kali/runspace/homeinfoserver/audit/deploy-audit.log`。关键备份：InfoHub `/home/kali/info-hub-backup-20261217-preRealSources.tgz` + `config.json.bak-20261217-preRealSources` + `/etc/his-info-hub.env.bak-20261217-preRealSources`；console `*.bak-20261217-pre{InfoHub,ItemsCard,PasswordUI}`；HB `/home/kali/hb-backup-20261217-preInfoFeed.tgz`；voice `.config.yaml.bak-20261217-preInfoHub`。
+- **InfoHub**：`his-info-hub.service` active，`127.0.0.1:10098`；**2026-12-17 18:5x 起只用真实只读源**（样例源已下线、旧 DB 备份保留；commit `f970f901`）：`expo_feishu`（飞书展览多维表全量 158 条，page_token 全量 + total 核对）、`culture_feishu`（活动速报 21 条，15 条未过期）、`games_feishu`（nx2android 游戏全表 173 条，TitleID 稳定键）、`air_pilot`（AirMonitor 投影 1 条真实读数）、`schedule_pilot`（schedule-view pending 当前 0 条），**5/5 ok**；服务后台按 `poll_every_s` 周期刷新（air/schedule 120s、三飞书源 3600s，18:53 实测调度同步 2 源 ok）。**未纳管 mode=ha，212 无副本**。
+- **HB**：`https://hb.669915.xyz/pilot/feed`（数据 `/panel/feed`）通用只读列表，`/health` 含 `info_hub=ok`；生产实测 `?kind=展览` `ok 20/131`、`?kind=游戏` `ok 20/173` 均为真实数据；旧 `/dashboard`、`/kiosk`、Pi 路径未改。
+- **his-console**：`https://his.669915.xyz/`，15 资源 / 0 配置问题 active；InfoHub 健康卡 + 条目卡读同一实例（真实源 5/5、条目随真实源刷新）；侧栏「设置 → 修改管理口令」已上线。**登录口令已由用户要求重置并验证；口令不写仓库**，凭据在 `/etc/his-console.env`（初始 hash）与页面改密后的 `instances/his-console/console_password.json`（600 override）；改密审计 `instances/his-console/state/console-audit.log`。
+- **语音**：230 voiceserver 已启用 `get_weather` + `query_info`；生产 WS 实测「查一下卧室空气」→ ASR→`query_info`→真实读数（CO2/PM2.5/温度/等级/建议）；InfoHub 固定语音入口实测**展览（131 条 total）/活动（15）/游戏（173）/空气**均返回真实数据；「最近有什么展览」生产 WS 未在本轮重跑（1.7B 省略式/误触发限制仍未解决）。**未改 `airmonitor-base-prompt.txt`**。
+- **备份/回退/审计**：`deploy/vip100/README.md` §11/§11.1/§11.2 有每层备份名与回退命令；总审计 `/home/kali/runspace/homeinfoserver/audit/deploy-audit.log`。关键备份：InfoHub 18:5x 切真实源 `/home/kali/info-hub-backup-20261217-preFeishuSources.tgz` + 代码 `*.bak-20261217-preFeishuSources` + `config.json.bak-20261217-preFeishuSources` + `run/info.db.bak-20261217-preFeishuSources` + `/etc/his-info-hub.env.bak-20261217-preFeishuSources`；17:0x 旧备份 `/home/kali/info-hub-backup-20261217-preRealSources.tgz` + `*.bak-20261217-preRealSources`；console `*.bak-20261217-pre{InfoHub,ItemsCard,PasswordUI}`；HB `/home/kali/hb-backup-20261217-preInfoFeed.tgz`；voice `.config.yaml.bak-20261217-preInfoHub`。
 
 ### 已定边界 / 已知限制（下个会话别踩）
 
 - InfoHub 仍为**旁路只读试点**：不接真实通知推送、不切旧链、无事件流/游标分页/模式 C/`delta`；所有查询/权限/新鲜度过滤在服务端；凭据只走 600 env/drop-in，不打印/不入库。
 - **1.7B 语音路由未达 §5.1 准入门槛**：计入裸 JSON 兜底后 L5 5/6（「把客厅电视打开」→ 只读 `query_info(category=空气)`，无写副作用但答非所问）、L3 3/4；省略式「卧室空气怎么样」仍可能不调工具。生产测试用显式「查一下…」；**不改提示词前先复测**。
-- 样例数据与真实数据混在同一实例：展览/文章是样例，空气是真实，待办当前空；向用户说明时别混淆。
+- **生产测试实例当前只有真实数据**：展览 158 条 / 活动速报 21 条（15 未过期）/ 游戏全表 173 条 / 空气 1 条 / 待办 pending 0 条；样例源只保留在示例配置与离线测试中（230 已下线）。`culture_feishu` 来自飞书「活动速报」docx（格式变化会拒收保旧标 stale）；`games_feishu` 是全表权威快照（移除条目会 tombstone）；`expo_feishu` 全量分页 + total 不一致整批拒收。
 - `query_info` 部署在 230 语音 drop-in 的 `HIS_INFO_VOICE_TOKEN`；`Intent.function_call.functions` 是整体替换不是追加。
 - his-console 改密后旧会话不强制失效（同 session secret）；需强制退出时重启 `his-console` 或轮换 `HIS_CONSOLE_SESSION_SECRET`；页面改密写 `console_password.json` 覆盖 env hash，回退时删该文件。
 
 ### 需要用户拍板 / 提供（挡后续）
 
 1. **1.7B 路由方案**：保持显式「查一下…」/ 改提示词再评 / 换模型或加服务端判路。
-2. **真实展览/活动/游戏源**：飞书全量分页口径、游戏「当前目录」是否有稳定口径、源 owner 配合。
+2. **真实源已上线后的验收**：飞书展览/活动速报/游戏全表三源已接 InfoHub 并在 230 只读运行（见当前状态）；待你验收数据口径。可选后续：摩天轮演出是否也接 InfoHub、活动速报 docx 的源 owner 维护节奏。
 3. **InfoHub 生产化**：是否纳管 mode=ha + 212 备机同步；
 4. **通知切流前置**：单发送者/去重账本、SQLite 恢复演练；1.7B L4 多轮门槛是否放宽。
 5. 仍然挂着的旧决策：DailyStack 令牌范围/拉全量过滤、测试环境细节、汇总层落点、HTTP 文本入口鉴权、v1 TLS 反代；以及「合一客户端与 HB 多终端方案」§7 的 9 项待拍板（Android 语音模块已先合入 control，未真机/未发版）。
 
 ### 下个会话建议顺序
 
-1. 先做只读体检：`ssh linux230` 看 `systemctl is-active his-info-hub his-console homebrief-panel voiceserver`、InfoHub `/health` 与 sources、HB `/pilot/feed`、console `--check-config`；不要先动生产。
-2. 若继续 InfoHub：按用户拍板接真实展览/活动/游戏只读源（先确认源口径，再改 connector/配置/离线用例/文档，最后按“备份→部署→验证→审计”上 230 测试）。
+1. 先做只读体检：`ssh linux230` 看 `systemctl is-active his-info-hub his-console homebrief-panel voiceserver`、InfoHub `/health` 与 `/api/info/sources`（5 真实源应全 ok）、HB `/pilot/feed`、console `--check-config`；不要先动生产。
+2. 若继续 InfoHub：真实展览/活动/游戏只读源已上线（5 源真实数据、周期调度），先按用户验收处理口径问题；后续再按拍板做摩天轮源、通知切流或 HA 纳管（改 connector/配置/测试→备份→部署→验证→审计）。
 3. 若继续语音：先复跑 `info-hub/scripts/voice_eval.py` 做基线，再决定是否改描述/提示词或服务端判路；改完复测 L2+L3+L6 + L5 误调用，仍建议显式说法兜底。
 4. 生产化前置（等用户拍板后再动）：mode=ha 纳管、通知单发送者/去重账本、SQLite 恢复演练。
 5. 收尾纪律：改代码必跑 `main/xiaozhi-server/.venv/bin/python -m pytest ...`、`info-hub/tests`、`his-console`（在 `his-console/` 目录跑，借主仓 venv）；生产动作一律备份 + 持久审计 + 回退说明，凭据不落盘。
@@ -46,7 +46,7 @@ updated: 2026-12-17
 ### 测试基线（最近一次）
 
 - 根仓 `cd main/xiaozhi-server && uv run pytest -x -q`：**396 passed / 5 skipped**
-- `info-hub/tests`：**12 passed / 11 subtests**（12-17 改动后未再动 info-hub 代码）
+- `info-hub/tests`：**18 passed / 18 subtests**（12-17 真实飞书源 + 调度器改动后复跑）
 - `his-console/tests`：**33 passed**
 - HomeBrief panel：**158 passed**（`580917d` 时；本轮未改 HB 代码）
 
@@ -114,6 +114,7 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 ## 最近完成
 
+- 2026-12-17 **InfoHub 生产测试直接切真实只读源（用户授权上线；旁路只读、可回退）**：① 代码 `f970f901` 新增 `feishu_bitable` / `feishu_docx_culture` / `feishu_docx_games` connector（全量 `page_token` 分页+`total` 核对、活动速报 docx 解析日期判过期、游戏全表 TitleID 稳定键）、映射支持毫秒时间戳/枚举 `map`/空值回落/链接字典提取，服务后台按 `poll_every_s` 周期同步；② 230 生产配置改为**仅 5 个真实源**（展览 158 / 活动速报 21（15 未过期）/ 游戏全表 173 / 空气 1 / 待办 0），样例源与 `article` kind/preset 下线、重建空 DB 后 `--sync-on-start` 全量同步；`/etc/his-info-hub.env` 追加 `FEISHU_APP_ID/SECRET`；备份 `info-hub-backup-20261217-preFeishuSources.tgz` + 代码/配置/库/env `*.bak-20261217-preFeishuSources`；③ 验证：`--check-config`、5 源全 ok、`scheduled sync: 2 source(s), ok=2`（air/schedule 120s）、HB `/panel/feed?kind=展览` 20/131 与 `?kind=游戏` 20/173、预设与语音固定入口展览/活动/游戏/空气全真实；四服务 active；④ 离线 `info-hub/tests` **18 passed / 18 subtests**、根仓 `uv run pytest` **396 passed / 5 skipped**；文档 `deploy/vip100/README.md` §11.1/§11.2、`info-hub/README.md`、设计稿实施状态已同步；审计 `deploy-audit.log` 追加。**未真实推送、未纳管 mode=ha/212、未改语音提示词、未重跑完整 WS 评测。**
 - 2026-12-17 **his-console 新增「设置」菜单 + 修改管理口令**：侧栏底部「设置」进入口令表单（当前口令 / 新口令 8–128 位 / 确认）；后端新增登录态 `POST /api/password`，校验当前口令后原子写 `<config dir>/console_password.json`（600，优先于 env hash），并写持久审计 `<config dir>/state/console-audit.log`（失败也记，不含口令/hash）；`console_server.py` 登录与 `_env_ready` 改读覆盖 hash 优先。测试新增覆盖优先级/错误静默/改密全流程（旧口令 401、新口令 200、override 600、审计脱敏），`his-console` **33 passed**。生产 230 已部署（备份 `*.bak-20261217-prePasswordUI` + 审计），登录仍可用当前口令；页面改密后立即生效。**注意**：口令改后旧会话不强制失效（同 session secret），如需强制退出可重启服务或轮换 `HIS_CONSOLE_SESSION_SECRET`。
 - 2026-12-17 **his-console 条目只读卡 + 评测更正（裸 JSON 计入）**：① `his-console/kinds/info_hub.py` 新增 `info_hub_items`（管理令牌只读 `/api/info/query?limit=&status=`，表格展示来源/kind/标题/摘要/状态/更新/属性，limit≤50，缺令牌 muted，畸形 warn；`adapters.http_get` 增可选 `max_text` 以免 4KB 截断）；示例/生产实例加 resource `info-hub-items`（生产备份 `*.bak-20261217-preItemsCard`），`his-console` **15 资源/0 配置问题/active**，生产实测 `info-hub` 来源 4/正常 4、`info-hub-items` 条目 5/总数 5；测试 **31 passed**。② 修正 `info-hub/scripts/voice_eval.py` 计入生产 `connection.py` 的**裸 JSON 工具调用兜底**并复跑 1 次：L5 由 6/6 下调为 **5/6**（「把客厅电视打开」→ 裸 JSON `query_info(category=空气, keyword=电视)`，只读无写副作用但答非所问），L3 3/4（深圳明天会下雨误调 get_weather，既有模型/提示词问题）；报告 `EVAL-voice-1.7b-2026-12-17.md` 加更正节；提示词仍不改（已记用户拍板项）。③ 生产审计 +1（console items 部署）；部署文档 §11.1 补记录。**未改生产提示词/未切真实展览活动游戏/未纳管 HA。**
 - 2026-12-17 **生产测试追加真实只读源（AirMonitor/schedule-view）+ 语音 query_info 覆盖真实数据**：提交推送 `14e54b85`（connectors+日期格式）、`d94ec804`（keyword==category/时间词过滤 + 描述含空气/待办）。生产（230，备份+审计）：`air_pilot`（10092 `/api/view`，`HIS_AM_TOKEN`）与 `schedule_pilot`（10091 `/api/schedule?scope=pending`，`HIS_VIEW_TOKEN`，`projection:true`）已启用；`/etc/his-info-hub.env` 从受管文件注入两枚 token（备份 `.bak-20261217-preRealSources`），配置/代码备份 `/home/kali/info-hub-backup-20261217-preRealSources.tgz` + `config.json.bak-20261217-preRealSources`。验证：InfoHub sources `air_pilot=ok(1)`（真实读数 CO2 543/PM2.5 8/21.7℃/优/可开窗通风，随测量变）、`schedule_pilot=ok(0)`（生产 pending 暂无）；HB `/panel/feed?kind=空气` 1 条真实读数；语音生产 WS 直连「查一下卧室空气」→ ASR→`query_info`→真实读数回答（`down 313,920B`）。**局限**：1.7B 对「卧室空气怎么样」这类省略式问句仍可能不调工具/答泛化内容（直连模型验证过；本次未改提示词以免回归，试跑请用「查一下…」）；真实展览/活动/游戏源、真实通知、mode=ha 仍未切。离线：info-hub **12 passed / 11 subtests**、plugin **9 passed**；docs `deploy/vip100/README.md` §11.1 与 `info-hub/README.md` 同步；audit log +2。回退仅真实源：恢复 config/env `.bak-20261217-preRealSources` 重启 his-info-hub。

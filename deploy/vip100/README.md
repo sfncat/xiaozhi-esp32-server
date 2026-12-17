@@ -188,15 +188,15 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 
 ## 11. InfoHub 旁路试点（2026-12-17 生产测试，可回退）
 
-> 只上生产做**只读旁路测试**：受控样例（展览 snapshot + RSS rolling_window）**+ 真实只读源**（`air_pilot` 读 10092、`schedule_pilot` 读 10091，均投影）与 shadow 通知；**不改旧 `/dashboard`/`/kiosk`/Pi 路径，不真实推送**；未纳管 mode=ha（只装 230，备机无，unit 单独 enabled 便于测试）；**非正式生产切流**。
-> 来源修订：`homeinfoserver` 提交 `6e8141ed`、`3b8305c9`、`14e54b85`、`d94ec804`、`672a0ceb`、`64974c85`；`HomeBrief` 提交 `580917d`。
-> **当前生产测试状态**：InfoHub 4 源全 ok（`air_pilot` 1 条真实读数、`schedule_pilot` pending 当前 0 条）；HB `/pilot/feed` 200；his-console 15 资源 / 0 问题（`info-hub` 卡来源 4/4，`info-hub-items` 5 条）；语音生产 WS「查一下卧室空气」返回真实读数；「最近有什么展览」仍为样例。1.7B 省略式问句/负样本误触发限制未解决（见 `info-hub/EVAL-voice-1.7b-2026-12-17.md`）。
+> 只上生产做**只读旁路测试**：**2026-12-17 18:5x 起生产测试实例只用真实只读源**（飞书展览/活动速报/游戏全表 + `air_pilot` 10092 + `schedule_pilot` 10091），样例源已下线（旧 DB 备份保留）；仍**不改旧 `/dashboard`/`/kiosk`/Pi 路径，不真实推送**；未纳管 mode=ha（只装 230，备机无，unit 单独 enabled 便于测试）；**非正式生产切流**。
+> 来源修订：`homeinfoserver` 提交 `6e8141ed`、`3b8305c9`、`14e54b85`、`d94ec804`、`672a0ceb`、`64974c85`、`f970f901`；`HomeBrief` 提交 `580917d`。
+> **当前生产测试状态**：InfoHub 5 源全 ok（`expo_feishu` 158 条、`culture_feishu` 21 条/15 未过期、`games_feishu` 173 条、`air_pilot` 1 条真实读数、`schedule_pilot` 0 条）；HB `/panel/feed` 真实展览/游戏可查；his-console 15 资源 / 0 问题；语音生产 WS「查一下卧室空气」返回真实读数、固定 REST 入口展览/活动/游戏/空气均真实；1.7B 省略式问句/负样本误触发限制未解决（见 `info-hub/EVAL-voice-1.7b-2026-12-17.md`，未重新做完整 WS 评测）。
 
 | 项 | 值 |
 |---|---|
 | 服务 | `his-info-hub.service`（230 active；`127.0.0.1:10098`；只本机访问） |
 | 代码/配置/DB | `/home/kali/runspace/homeinfoserver/info-hub`、`instances/info-hub/config.json`、`instances/info-hub/run/info.db` |
-| 凭据 | `/etc/his-info-hub.env`（600 root：`HIS_INFO_HB_TOKEN`/`HIS_INFO_VOICE_TOKEN`/`HIS_INFO_CONSOLE_TOKEN`，随机生成） |
+| 凭据 | `/etc/his-info-hub.env`（600 root：`HIS_INFO_HB_TOKEN`/`HIS_INFO_VOICE_TOKEN`/`HIS_INFO_CONSOLE_TOKEN`，随机生成；另含 `HIS_AM_TOKEN`/`HIS_VIEW_TOKEN` 与 18:5x 追加的 `FEISHU_APP_ID`/`FEISHU_APP_SECRET`，只从受管文件注入不外显） |
 | 端口台账 | `/home/kali/runspace/haServer/etc/ha-ports.registry` 增 `10098|tcp|his-info-hub|127.0.0.1|home-a`（备份 `.bak-20261217-preInfoHub`） |
 | HB 旁路 | `homebrief-panel` 代码更新至 `20261217-580917d`（备份 `/home/kali/hb-backup-20261217-preInfoFeed.tgz`）；drop-in `/etc/systemd/system/homebrief-panel.service.d/40-info-hub.conf`（600 root）配 `HB_INFO_HUB_URL=http://127.0.0.1:10098` + `HB_INFO_HUB_TOKEN`；`/health.upstreams.info_hub` 可观测 |
 | HB 页面 | `https://hb.669915.xyz/pilot/feed`（实际 `https://hb.669915.xyz/pilot/feed`，200；数据接口 `/panel/feed`） |
@@ -212,6 +212,22 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **仅回退真实源**：恢复 `config.json.bak-20261217-preRealSources` 与 `/etc/his-info-hub.env.bak-20261217-preRealSources`（sudo cp + chmod 600），`sudo systemctl restart his-info-hub`；语音插件可保留或按下述全量回退删除。全量回退仍按下面第 1–5 步。
 - **追加（18:2x）his-console「设置 → 修改管理口令」**：`console_server.py` + `static/{index.html,app.js,style.css}`（备份 `*.bak-20261217-prePasswordUI`）；新增登录态 `POST /api/password`（8–128 位，写 `instances/his-console/console_password.json` 600 覆盖 env 初始 hash，审计 `instances/his-console/state/console-audit.log`）；`his-console` active、`--check-config` 15 资源/0 问题、当前口令登录 200、错当前口令返回 400。回退：恢复上述 4 个备份并重启 his-console；若页面改过口令，删除 `console_password.json` 即回退到 `/etc/his-console.env` 的 hash。
 - **追加（17:1x）his-console 条目只读卡**：`info_hub_items` kind + 生产实例 resource `info-hub-items`（备份 `adapters.py/.bak-20261217-preItemsCard`、`kinds/info_hub.py.bak-...`、`config.json.bak-...`）；`his-console` 资源 14→15、0 配置问题、active；`info-hub` 卡来源 4/正常 4，`info-hub-items` 卡条目 5/总数 5（2 展览+2 文章+1 空气）；未写/未推送。
+
+### 11.2 切换全部真实只读源（2026-12-17 18:5x，用户授权直接上线）
+
+- **变更**：`homeinfoserver` 代码 `f970f901`（新增 `feishu_bitable`/`feishu_docx_culture`/`feishu_docx_games` connector、映射支持 ms/枚举/空值/链接字段、服务后台按 `poll_every_s` 周期刷新）；生产配置备份 `instances/info-hub/config.json.bak-20261217-preFeishuSources` 后改为**仅 5 个真实源**（`expo_feishu` 展览多维表全量、`culture_feishu` 活动速报 docx、`games_feishu` 游戏全表 docx、`air_pilot`、`schedule_pilot`；样例源与 `article` kind/preset 移除；新增 `show`/`game` kind、`city` 字段与 `recent_shows`/`recent_games` preset 及消费方白名单）；`/etc/his-info-hub.env` 追加 `FEISHU_APP_ID`/`FEISHU_APP_SECRET`（从 `secrets/feishu.env` 受管复制，备份 `.bak-20261217-preFeishuSources`）；代码备份 `info_hub.py.bak-20261217-preFeishuSources`、`server.py.bak-20261217-preFeishuSources`、`run/info.db.bak-20261217-preFeishuSources`，打包备份 `/home/kali/info-hub-backup-20261217-preFeishuSources.tgz`；停服务后重建空 `run/info.db` 再启动（`--sync-on-start` 全量同步真实源）。
+- **验证**：`--check-config` 通过；`his-info-hub` active；首轮同步 `expo_feishu` 158 条 / `culture_feishu` 21 条（15 未过期）/ `games_feishu` 173 条 / `air_pilot` 1 条 / `schedule_pilot` 0 条，5 源均 `ok`；管理员 `/api/info/sources` 计数一致；HB `http://127.0.0.1:10060/panel/feed?kind=展览` 返回 `ok 20/131`、`?kind=游戏` `ok 20/173`；预设 `upcoming_exhibitions`/`recent_shows`/`recent_games`/`home_air`/`pending_schedule` 与语音固定入口 `展览/活动/游戏/空气/日程` 返回真实数据；`his-info-hub`/`his-console`/`homebrief-panel`/`voiceserver` 均 active；18:53 journal 实测后台调度 `scheduled sync: 2 source(s), ok=2`（air/schedule 120s 到期），飞书三源 3600s 周期。
+- **仅回退飞书真实源（回到 17:0x 样例+air/schedule 状态）**：
+  ```bash
+  ssh linux230 'sudo systemctl stop his-info-hub && cd /home/kali/runspace/homeinfoserver \
+    && cp info-hub/info_hub.py.bak-20261217-preFeishuSources info-hub/info_hub.py \
+    && cp info-hub/server.py.bak-20261217-preFeishuSources info-hub/server.py \
+    && cp instances/info-hub/config.json.bak-20261217-preFeishuSources instances/info-hub/config.json \
+    && cp instances/info-hub/run/info.db.bak-20261217-preFeishuSources instances/info-hub/run/info.db \
+    && sudo cp /etc/his-info-hub.env.bak-20261217-preFeishuSources /etc/his-info-hub.env \
+    && sudo chmod 600 /etc/his-info-hub.env && sudo systemctl start his-info-hub'
+  ```
+- **本轮未做**：真实通知推送接管、mode=ha 纳管/212 同步、1.7B 提示词/完整 WS 评测重跑、摩天轮源接 InfoHub。
 
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
