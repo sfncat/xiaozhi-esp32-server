@@ -18,7 +18,7 @@ updated: 2026-12-17
 
 **目标**：手机上装 APK，按住说话 → 出文字 → 听到回答 → 能打断。开工文档是 `docs/design/client-demo-规划.md`（含状态机、线程模型、四个 Android 坑、6 条验收、降级路径），照它做，不要重新设计。
 
-**进度**：0.1.0 空壳 → 0.2.0 录放音 → 0.3.x 自愈/兜底/打断打磨，**全部真机通过**（平板 `YLP-W00` / Android 17 / API 37 / `192.168.5.130:5555`），当前 **0.3.3**。**验收实测（`规划` §7.1 有表）**：stt **338–534ms**（判据 1.5s）、首音频普通问答 **1159–1762ms**（判据 3s）、打断 15ms 静音且**听感确认无拖尾**、6 轮连做进程零重启零重连、重启服务端 **21s 自愈**、半双工成立。**两条归因要记住**：① 天气类（function_call）首音频 **2726–3112ms 超 3s 门槛**，约 2s 在服务端「大模型收到消息→第一段语音」，不是客户端回归；② 短按（<1s）几乎必然落到「空识别→服务端静默」分支，靠 10s 看门狗脱身。里程碑与开发纪律见 `client/android/README.md`。**下一步**：demo 侧已无阻塞项，转入"合入 control"的两条路评估（规划 §十）或按需补 v1 项。
+**进度**：0.1.0 空壳 → 0.2.0 录放音 → 0.3.x 自愈/兜底/打断打磨，**全部真机通过**（平板 `YLP-W00` / Android 17 / API 37 / `192.168.5.130:5555`），当前 **0.3.3**。**验收实测（`规划` §7.1 有表）**：stt **338–534ms**（判据 1.5s）、首音频普通问答 **1159–1762ms**（判据 3s）、打断 15ms 静音且**听感确认无拖尾**、6 轮连做进程零重启零重连、重启服务端 **21s 自愈**、半双工成立。**两条归因要记住**：① 天气类（function_call）首音频 **2726–3112ms 超 3s 门槛**，约 2s 在服务端「大模型收到消息→第一段语音」，不是客户端回归；② 短按（<1s）几乎必然落到「空识别→服务端静默」分支，靠 10s 看门狗脱身。里程碑与开发纪律见 `client/android/README.md`。**下一步**：demo 侧已无阻塞项；**2026-12-17 已按合一方案把 Android 语音模块合入 `HomeMedia/control/client/android`**（`voice/` 包 + 第 6 页 `VoiceScreen`，构建通过、未真机复测、未 bump/未发版；demo 继续作协议基线），下一步按需做 Harmony 对齐/真机验收或补 v1 项。
 
 开工前先跑一遍探针确认服务端活着（非 0 就先去查 `voiceserver`，别调客户端）：
 
@@ -39,7 +39,7 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 ## 等你决策
 
-- **合一客户端与 HB 多终端方案（2026-12-17）**：规划稿 `docs/design/合一客户端与HB多终端方案-2026-12-17.md` 已出，未改代码、未跑评测。待拍板 §7 共 9 项：保留 control 包名/证书与发版通道、源码归 control client、展示首版走 WebView/Web 组件复用 HB `/kiosk`、终端配置先做「全局默认+稀疏覆盖」、App 终端 HTTP+SSE 不接 MQTT、多终端指令广播+定向、Harmony 语音真机预验、局域网/TLS 范围、`terminals.json` 纳入 HA filesync。
+- **合一客户端与 HB 多终端方案（2026-12-17）**：规划稿 `docs/design/合一客户端与HB多终端方案-2026-12-17.md` 已出，§7 共 9 项待拍板（保留 control 包名/证书与发版通道、源码归 control client、展示首版走 WebView/Web 组件复用 HB `/kiosk`、终端配置先做「全局默认+稀疏覆盖」、App 终端 HTTP+SSE 不接 MQTT、多终端指令广播+定向、Harmony 语音真机预验、局域网/TLS 范围、`terminals.json` 纳入 HA filesync）。**2026-12-17 已先实施 Android 语音模块合入 control Android**（见「最近完成」）；其余仍待拍板/未实施。
 - **DailyStack 的 token 怎么发**（2026-12-14 16:37 更新）：DS 1.9.1 的 `POST /api/auth/token/legacy` **已支持带 scope**（D-5 落地、会回显规范化值），旧 `POST /api/auth/token` 只认会话 Cookie。HIS 可用密码一次换出「只读两库、write=[]」的受限令牌，存 600 env 的 `HIS_DAILYSTACK_TOKEN` 后重启复用；仍缺的是"谁去执行一次换令牌"（入口密码不在 HIS 侧）。对接复核见 `docs/design/需求单/09-DailyStack-订阅scope与SSE对接.md` §八。
 - **拉全量还是请上游加过滤**：DailyStack 的 `/api/db/query` 没有服务端过滤（`pageSize` 上限 200，`startCursor` 即 offset），查"今天的待办"得先拉全量再本地筛。行数还没量（需要 token）。选项：① 先全量 + 本地缓存；② 请 DailyStack 加 `日期`/`状态` 查询参数（要动另一个项目）。
 - **测试环境的三件细节**：`t2/testspace/infoserver` 里 manager-api 已跑（8002），本体没跑。① 端口：config 默认 8000/8003，要不要改成与现网一致（23101/23102）？② 同步方式：给测试仓加本地 remote 指向开发副本 `git pull`，还是 rsync？③ 测试环境的模型从哪读（指现网 `t2/runspace/voiceserver` 的模型目录，还是各自软链）。不决会挡住"原型阶段怎么验证改动"这件事。
@@ -51,7 +51,7 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 | # | 任务 | 状态 | 负责 AI | 备注 |
 | --- | --- | --- | --- | --- |
-| 1 | **Android client demo**（按住说话 → 出文字 → 听回答 → 能打断） | 进行中 · 0.3.3 验收已过 | | 规划 `docs/design/client-demo-规划.md` §7.1 有实测表；剩"合入 control 走哪条路"（§十）待评 |
+| 1 | **Android client demo**（按住说话 → 出文字 → 听回答 → 能打断） | 进行中 · 0.3.3 验收已过 · 语音已合入 control Android（2026-12-17，构建过未真机） | | 规划 `docs/design/client-demo-规划.md` §7.1 有实测表；语音模块已按合一方案迁进 `HomeMedia/control/client/android`（`voice/` 包 + 第 6 页），demo 保留为协议基线；Harmony 语音与真机验收待做（见「等你决策」） |
 | 2 | `uv sync` 建 3.10 环境（torch CPU 版），跑 `uv run pytest -x -q` 留基线 | 已完成 | | 2026-12-12：383 passed / 5 skipped，13.4s；见 `docs/uv-迁移说明.md` |
 | 3 | 写 `get_schedule` 只读插件（接线 DailyStack） | **可开工**（阻塞已解） | | 契约已就绪；2026-12-14 22:35 DS 令牌已换发、订阅器已上线（TOP #9 完成），「谁去换 token」这条不再是阻塞。消费端读 `run/events.jsonl`（已沉淀 96 条），按规范 §3.0 定路径（只读插件） |
 | 4 | `build_airmonitor_report()` 补 `aqi`/`humidity`（实测被丢弃 → 问答编造） | 待开始 | | 一行级改动；接口已有 `aqi:28`，见实测 §5 |
@@ -67,6 +67,7 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 ## 最近完成
 
+- 2026-12-17 **合一客户端第一段：HIS Android 语音入口合入 control Android**：按规划稿先做「HIS 的 android 端合入 control」——在 `HomeMedia/control/client/android` 新增 `voice/` 包（`VoiceProtocol` 默认 `ws://192.168.5.230:10095/xiaozhi/v1/`、`VoiceSession` 状态机/10s 看门狗/1-2-4-8-15s 自愈/半双工、`VoiceAudioEngine` 16k 上行/24k 下行/preroll 3 帧、`VoiceFileLog`→`files/voice.log`、`VoicePrefs` 新键 `voice_url`/`voice_device_id`、`VoiceProbe`）+ `VoiceScreen.kt`（最右第 6 页按住说话，进入页面才连、按下才申请 `RECORD_AUDIO`）；设置页加语音地址保存/WS 测试；`AndroidManifest.xml` 全局明文改为只放行 `192.168.5.230/231` 的 `network_security_config`；`build.gradle.kts` 仅语音模块引 OkHttp 4.12.0。保留包名 `com.stackof.scenecontrol`/统一证书/旧 prefs 键；版本未 bump（仍 1.0.020）、未发 dl；**Android 构建通过（31s）、未真机复测**；Harmony 语音/展示与 HB 多终端未做。`client/android/` demo 保留为协议基线（未退役）。**本轮未跑 HIS 侧 pytest（HIS 仅改文档）。**
 - 2026-12-17 **出《合一客户端与 HB 多终端方案》规划稿**：回答「语音 demo + control + HB 展示端合成一个 Android/HarmonyOS 双端 App + HB 多终端管理」。结论：一个 App、两套原生端、三模块（控制只连 control 服务 / 语音只连 HIS WS / 展示经 HB 且只认 HB 契约，客户端不直连 DS/AM/FS/HM）；保留 control 的包名/证书/同版本配对发版/源码归属，旧 Pi 的 MQTT+全局 `panel.json` 零改动；HB 新增终端配对 token、全局默认+终端稀疏覆盖（每终端独立 `config_rev`）、心跳/在线/终端列表、HTTP+SSE 下发、定向通知/指令扩展点、`terminals.json` 走 filesync；五阶段路线与每阶段验收；9 项待拍板见 §7。本轮只写文档（新增 `docs/design/合一客户端与HB多终端方案-2026-12-17.md`、索引/状态/`client-demo-规划` 指针），**未改代码、未跑评测**。
 
 - 2026-12-15 19:0x **整族纳管 mode=ha 双机**：HIS 四件 + 语音三件 + 订阅器进 registry（`his.669915.xyz` 给控制台），保存链全绿；8 份同步清单 + timer 挂靠 drop-in 收录 `deploy/vip100/`；cron→timer、配置收口指 VIP、212 全量种子、unit 双机 disabled；验收 MASTER/BACKUP 七对、https 200、失败注入通过。详见「当前进展」首条与 `deploy/vip100/README.md` §10。

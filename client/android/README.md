@@ -7,6 +7,7 @@
 
 与 `HomeMedia/control` 的 Android 客户端（`com.stackof.scenecontrol`）的关系见规划文档 §十：
 **demo 独立建，验收通过后再合入 control**，本目录不参与 control 的发版流程。
+**2026-12-17 已把本 demo 的语音模块（0.3.3 的协议/状态机/音频/看门狗/自愈）合入 `HomeMedia/control/client/android`**（`voice/` 包 + 第 6 页 `VoiceScreen`，按 `docs/design/合一客户端与HB多终端方案-2026-12-17.md` 先做 Android 一段）；本目录继续作协议与回归基线，暂不退役、不再新增功能。
 
 ## 里程碑
 
