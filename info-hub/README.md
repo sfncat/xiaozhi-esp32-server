@@ -38,9 +38,9 @@ bash info-hub/scripts/pilot-up.sh
 
 同一份数据已在两个通用消费端跑通（均为旁路试点、互不改旧契约）：
 
-- **语音固定只读入口**：`main/xiaozhi-server/plugins_func/functions/query_info.py`（`query_info(category?, keyword?)` → InfoHub `/api/info/voice/answer`，Bearer 令牌从 `HIS_INFO_VOICE_TOKEN` 读，≤500 字 `RESPONSE`；不写业务字段/kind 逻辑）。本地已实调通返回「城市摄影年展；2026 深圳国际艺术展」；**现网生产配置未启用、1.7B 真机自然问句/同义词/歧义/负例评测待做**。
+- **语音固定只读入口**：`main/xiaozhi-server/plugins_func/functions/query_info.py`（`query_info(category?, keyword?)` → InfoHub `/api/info/voice/answer`，Bearer 令牌从 `HIS_INFO_VOICE_TOKEN` 读，≤500 字 `RESPONSE`；不写业务字段/kind 逻辑）。本地已实调通返回「城市摄影年展；2026 深圳国际艺术展」；**230 生产测试已启用**（drop-in 注入 `HIS_INFO_VOICE_TOKEN`，`get_weather` + `query_info`）；1.7B 路由评测未达准入（见下），已做生产 WS 直连实测（样例展览/真实空气），仍待真人 134 语音回归。
 - **HB 通用列表**：`HomeBrief/panel/app/info_feed.py` + `GET /panel/feed` + `GET /pilot/feed`（HB 只接一次 `/api/info/query`/`preset`/`kinds`，按 kind 字段提示/`card_fields` 通用渲染；Bearer 只用 `HB_INFO_HUB_TOKEN`，不让 console 令牌进 HB；**不改旧 `/dashboard`、`/kiosk` 与 Pi 路径**）。本地在 `http://127.0.0.1:10099/pilot/feed` 可看到同一个展览/文章条目。
-- **his-console 只读卡**：`his-console/kinds/info_hub.py`（示例配置 resource `info-hub`）+ `GET /api/info/sources` 管理视图的 `counts{active,total}`；只读展示健康/来源 freshness/条目数，令牌走 `HIS_INFO_CONSOLE_TOKEN` 且不回显（不改生产实例配置）。
+- **his-console 只读卡**：`his-console/kinds/info_hub.py` 含 `info_hub`（健康/来源 freshness/条目数）与 `info_hub_items`（通用条目只读表，limit≤50；令牌走 `HIS_INFO_CONSOLE_TOKEN`、不回显）；生产测试实例 15 资源，两张卡均 `ok`。
 
 ## 3. 运行与测试
 
@@ -64,7 +64,8 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 ### 1.7B 语音路由评测（2026-12-17）
 
 - 脚本：`info-hub/scripts/voice_eval.py`（文本直连 222:20001，不改生产配置）；报告见 `info-hub/EVAL-voice-1.7b-2026-12-17.md`。
-- 结论：`query_info` 直述展览/文章路由可用、L5 负样本 0 误调用、JSON 100% 合法、P50 774ms；但组合 L2+L3+L6 78.6% < 85% 门槛（L4 多轮 0%、部分既有工具词与 ASR 错字未命中），**不达生产准入、暂不启用现网**。追加提示词规则 4 的对照更差，**不修改 `airmonitor-base-prompt.txt`**；工具描述保留「展览、文章、资讯」。
+- 初次结论：`query_info` 直述展览/文章路由可用、JSON 100% 合法、P50 774ms；但组合 L2+L3+L6 78.6% < 85% 门槛（L4 多轮 0%、部分既有工具词与 ASR 错字未命中）。追加提示词规则 4 的对照更差，**不修改 `airmonitor-base-prompt.txt`**；工具描述保留「展览、文章、资讯」。
+- **口径更正**：生产 `connection.py` 有裸 JSON 工具调用兜底，评测已计入（2026-12-17 17:1x 复跑）：L5 5/6（「把客厅电视打开」→ 只读 `query_info(category=空气, keyword=电视)`，无写副作用但答非所问），L3 3/4。**仍不达生产准入**；生产测试按「查一下…」显式说法使用，未切正式生产/未改提示词。详见 `EVAL-voice-1.7b-2026-12-17.md`。
 
 ### 接口（仅 GET）
 
@@ -81,9 +82,9 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 `POST/PUT/DELETE` 一律 405 `READ_ONLY`；模式 C ingest 不存在。
 
-## 3.1 真实只读源适配（代码/离线验证完成；生产测试尚未启用）
+## 3.1 真实只读源适配（代码/离线验证 + 230 生产测试已启用）
 
-在受控样例之外，新增两个 **只读投影 connector**（`info-hub/config.real-sources.example.json`，默认 `enabled:false`，未切生产）：
+在受控样例之外，新增两个 **只读投影 connector**（示例模板 `info-hub/config.real-sources.example.json` 默认 `enabled:false`；**230 生产测试配置已启用**）：
 
 | connector | 上游 | 保留语义 |
 |---|---|---|
@@ -94,7 +95,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 - **语音日期格式化**：`voice_template` 渲染把 ISO 时间转成「12月18日 / 12月18日 10:00」（不再直接念 `2026-12-18T10:00:00+08:00`）。
 - **生产测试状态**：`air_pilot`/`schedule_pilot` 已启用（`projection:true`；schedule pending 当前空）；`query_info` 描述含「空气/待办」，并丢弃 `keyword == category` 与时间填充词（commit `d94ec804`）；语音「查一下卧室空气」实测返回真实 CO2/PM2.5/温度/等级/建议。
 - 离线用例：`info-hub/tests/test_info_hub.py::RealSourceConnectorTests`（Air 投影/不编造字段/故障保旧 stale；Schedule `latest_seq`/`view_exit`/畸形保旧/语音日期格式）——全量 **12 passed / 11 subtests**。
-- 要部署到生产前需另批：给 InfoHub env 注入 `HIS_AM_TOKEN`/`HIS_VIEW_TOKEN`、在生产配置新增 kind/source/presets/consumer 字段并启用；当前生产实例仍只有受控展览/RSS 样例。
+- **生产测试落地（2026-12-17 17:0x，230，可回退）**：`/etc/his-info-hub.env` 已注入 `HIS_AM_TOKEN`/`HIS_VIEW_TOKEN`（备份 `.bak-20261217-preRealSources`），生产 `config.json` 已加 `air`/`schedule` kinds、`air_pilot`/`schedule_pilot`（`enabled:true`、`projection:true`）、presets 与消费方白名单（备份 `config.json.bak-20261217-preRealSources`，代码/配置打包备份 `/home/kali/info-hub-backup-20261217-preRealSources.tgz`）；`his-info-hub` active，sources `air_pilot=ok(1)`、`schedule_pilot=ok(0)`，4/4 ok。仅真实只读源回退：恢复上述 config/env 备份并重启 `his-info-hub`；全量回退见 `deploy/vip100/README.md` §11。**未纳管 mode=ha / 212 无副本 / 非生产切流。**
 
 ## 4. 配置与样例
 

@@ -1,6 +1,6 @@
 {
   "config_version": 1,
-  "description": "InfoHub 真实只读源样例（airmonitor-view / schedule-view；默认 enabled=false，未切生产）",
+  "description": "InfoHub 真实只读源样例（airmonitor-view / schedule-view；模板默认 enabled=false；生产测试启用见 deploy/vip100/README.md §11.1）",
   "timezone": "+08:00",
   "db_path": "run/info.db",
   "server": {

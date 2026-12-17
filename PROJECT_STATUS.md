@@ -6,6 +6,50 @@ owner_ai:
 updated: 2026-12-17
 ---
 
+## 下个会话开工（2026-12-17 交接）
+
+**先看这里，再看历史。**
+
+### 当前线上状态（230 / vip100；旁路只读测试，可回退，非正式切流）
+
+- **工作副本**：`workspace/homeinfoserver`（分支 `my_version`）与 `workspace/HomeBrief`（`main`）都已提交推送、工作区应干净；生产测试改动均有备份 + 审计。本地试点进程已停，生产在 230。
+- **InfoHub**：`his-info-hub.service` active，`127.0.0.1:10098`；sources = `expo_pilot`（样例展览）、`engineering_news`（样例 RSS）、`air_pilot`（真实 AirMonitor 只读投影）、`schedule_pilot`（真实 schedule-view pending 投影）4/4 ok；当前 5 条（2 样例展览 + 2 样例文章 + 1 真实空气；待办 pending 当前 0）；**未纳管 mode=ha，212 无副本**。
+- **HB**：`https://hb.669915.xyz/pilot/feed`（数据 `/panel/feed`）通用只读列表，`/health` 含 `info_hub=ok`；旧 `/dashboard`、`/kiosk`、Pi 路径未改。
+- **his-console**：`https://his.669915.xyz/`，15 资源 / 0 配置问题 active；InfoHub 健康卡（来源 4/4）+ 条目卡（5 条）；侧栏「设置 → 修改管理口令」已上线。**登录口令已由用户要求重置并验证；口令不写仓库**，凭据在 `/etc/his-console.env`（初始 hash）与页面改密后的 `instances/his-console/console_password.json`（600 override）；改密审计 `instances/his-console/state/console-audit.log`。
+- **语音**：230 voiceserver 已启用 `get_weather` + `query_info`；生产 WS 实测「查一下卧室空气」→ ASR→`query_info`→真实读数（CO2/PM2.5/温度/等级/建议）；「最近有什么展览」→ 两条样例展览。**未改 `airmonitor-base-prompt.txt`**。
+- **备份/回退/审计**：`deploy/vip100/README.md` §11/§11.1 有每层备份名与回退命令；总审计 `/home/kali/runspace/homeinfoserver/audit/deploy-audit.log`。关键备份：InfoHub `/home/kali/info-hub-backup-20261217-preRealSources.tgz` + `config.json.bak-20261217-preRealSources` + `/etc/his-info-hub.env.bak-20261217-preRealSources`；console `*.bak-20261217-pre{InfoHub,ItemsCard,PasswordUI}`；HB `/home/kali/hb-backup-20261217-preInfoFeed.tgz`；voice `.config.yaml.bak-20261217-preInfoHub`。
+
+### 已定边界 / 已知限制（下个会话别踩）
+
+- InfoHub 仍为**旁路只读试点**：不接真实通知推送、不切旧链、无事件流/游标分页/模式 C/`delta`；所有查询/权限/新鲜度过滤在服务端；凭据只走 600 env/drop-in，不打印/不入库。
+- **1.7B 语音路由未达 §5.1 准入门槛**：计入裸 JSON 兜底后 L5 5/6（「把客厅电视打开」→ 只读 `query_info(category=空气)`，无写副作用但答非所问）、L3 3/4；省略式「卧室空气怎么样」仍可能不调工具。生产测试用显式「查一下…」；**不改提示词前先复测**。
+- 样例数据与真实数据混在同一实例：展览/文章是样例，空气是真实，待办当前空；向用户说明时别混淆。
+- `query_info` 部署在 230 语音 drop-in 的 `HIS_INFO_VOICE_TOKEN`；`Intent.function_call.functions` 是整体替换不是追加。
+- his-console 改密后旧会话不强制失效（同 session secret）；需强制退出时重启 `his-console` 或轮换 `HIS_CONSOLE_SESSION_SECRET`；页面改密写 `console_password.json` 覆盖 env hash，回退时删该文件。
+
+### 需要用户拍板 / 提供（挡后续）
+
+1. **1.7B 路由方案**：保持显式「查一下…」/ 改提示词再评 / 换模型或加服务端判路。
+2. **真实展览/活动/游戏源**：飞书全量分页口径、游戏「当前目录」是否有稳定口径、源 owner 配合。
+3. **InfoHub 生产化**：是否纳管 mode=ha + 212 备机同步；
+4. **通知切流前置**：单发送者/去重账本、SQLite 恢复演练；1.7B L4 多轮门槛是否放宽。
+5. 仍然挂着的旧决策：DailyStack 令牌范围/拉全量过滤、测试环境细节、汇总层落点、HTTP 文本入口鉴权、v1 TLS 反代；以及「合一客户端与 HB 多终端方案」§7 的 9 项待拍板（Android 语音模块已先合入 control，未真机/未发版）。
+
+### 下个会话建议顺序
+
+1. 先做只读体检：`ssh linux230` 看 `systemctl is-active his-info-hub his-console homebrief-panel voiceserver`、InfoHub `/health` 与 sources、HB `/pilot/feed`、console `--check-config`；不要先动生产。
+2. 若继续 InfoHub：按用户拍板接真实展览/活动/游戏只读源（先确认源口径，再改 connector/配置/离线用例/文档，最后按“备份→部署→验证→审计”上 230 测试）。
+3. 若继续语音：先复跑 `info-hub/scripts/voice_eval.py` 做基线，再决定是否改描述/提示词或服务端判路；改完复测 L2+L3+L6 + L5 误调用，仍建议显式说法兜底。
+4. 生产化前置（等用户拍板后再动）：mode=ha 纳管、通知单发送者/去重账本、SQLite 恢复演练。
+5. 收尾纪律：改代码必跑 `main/xiaozhi-server/.venv/bin/python -m pytest ...`、`info-hub/tests`、`his-console`（在 `his-console/` 目录跑，借主仓 venv）；生产动作一律备份 + 持久审计 + 回退说明，凭据不落盘。
+
+### 测试基线（最近一次）
+
+- 根仓 `cd main/xiaozhi-server && uv run pytest -x -q`：**396 passed / 5 skipped**
+- `info-hub/tests`：**12 passed / 11 subtests**（12-17 改动后未再动 info-hub 代码）
+- `his-console/tests`：**33 passed**
+- HomeBrief panel：**158 passed**（`580917d` 时；本轮未改 HB 代码）
+
 ## 当前进展
 
 **2026-12-15 19:0x 整族纳管 mode=ha 双机（用户拍板「全部双机部署」，纳管层由 network 仓执行）**：HIS 四件（10090-10093）+ 语音三件（10095-10097，原 single/upstream=230）+ DailyStack 订阅器翻/进 `ha-business.registry` mode=ha，域名 `his.669915.xyz` 只给控制台（wan=on 进 tailnet 控面），其余无域名行（xh-proxy/mqtt 先例）。保存链全绿（route50 DNS 18 域名、控面 extra_records 12 条）；`deploy/vip100/` 新增 `sync/`（8 份同步清单，无库全 `SYNC_NO_DATA=on`，voice 的 `.venv`/`models` 排除通道种子手工）与 `systemd/dropins/`（订阅器照 netinv 采集器先例 PartOf/Wants 挂靠 console——**查实 systemd 语义：`PartOf=` 不传播 start，锚点必须补 `Wants=`**）；4 条推送 crontab 改 4 对 systemd timer（PartOf 网关，212 备机不跑）；`airmonitor-web.env` `VOICE_CTL_URL`、`.config.yaml` `websocket`、控制台卡片 spec 全部 .230→VIP 并重启；212 备机全量种子（代码/secrets/voiceserver 含 venv+模型/uv cpython-3.10.22/`/opt/airmonitor-voice-ctl`/workspace symlink/端口台账），8 unit 双机 disabled。验收：230 七行 `MASTER·running` / 212 七行 `BACKUP·standby`、`https://his.669915.xyz/` 200（生成器对有通配符证书域自动 80→301+https，与 iptv 12-03 同款）、tailnet DNS OK、`HA_PEER=invalid` 失败注入通过。审计 `audit/onboard-modeha-20261215.log` 双机落盘；`deploy/vip100/README.md` §5/§7/§9/§10 同步。**遗留**：① ~~部署无 `VERSION`~~（19:3x 已补三处版本戳，sync version 全填充，`deploy/vip100/README.md` §4/§7 补了写入步骤）；② E1/E2 VIP 切换演练待用户批准（需覆盖这 7 行）；③ `feishu/culture_push.py` sys.path 写死 `/home/kali/workspace/homeinfoserver`（deploy README §2 点名的债，现靠两机兼容 symlink 兜底，待消）；④ `daily_game_check.sh`（游戏项目，非 HIS）用户拍板**留 231**——20:1x 已全量回滚误迁（详见 network 仓 audit 回滚行）；⑤ HB 的 `30-his-view-local.conf` 指 127.0.0.1:10091/10092，与视图同持 VIP 节点共存，漂移后自动跟随，无需改。
@@ -42,7 +86,7 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 - **（2026-12-17 17:1x）1.7B 自然问句/负面误触发**：计入裸 JSON 兜底后 L5 5/6（「把客厅电视打开」→ 只读 `query_info(category=空气)`），L3 3/4（本地天气误调 `get_weather`）；生产测试目前用「查一下…」显式问法可用。需你定：保持显式说法 / 改提示词并复测 / 换模型或加服务端判路（query_info 只读，无写副作用）。
 - **（2026-12-17 17:1x）生产测试后续需你拍板/提供**：真实展览/活动/游戏源接入（飞书全量分页与游戏当前目录口径/源 owner 配合）、`his-info-hub` 是否纳管 mode=ha 与 212 备机同步、真实通知单发送者切换、1.7B L4 多轮用例/门槛是否放宽。
 - **合一客户端与 HB 多终端方案（2026-12-17）**：规划稿 `docs/design/合一客户端与HB多终端方案-2026-12-17.md` 已出，§7 共 9 项待拍板（保留 control 包名/证书与发版通道、源码归 control client、展示首版走 WebView/Web 组件复用 HB `/kiosk`、终端配置先做「全局默认+稀疏覆盖」、App 终端 HTTP+SSE 不接 MQTT、多终端指令广播+定向、Harmony 语音真机预验、局域网/TLS 范围、`terminals.json` 纳入 HA filesync）。**2026-12-17 已先实施 Android 语音模块合入 control Android**（见「最近完成」）；其余仍待拍板/未实施。
-- **HIS 信息中心统一接入与多消费方案（2026-12-17；已按评审修订 v2；旁路试点 MVP + 固定语音入口 + HB 通用列表 + his-console 只读卡已落地，未接生产）**：规划稿 `docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md` 已按评审 `HIS信息中心统一接入与多消费方案-评审-2026-12-17.md` 修订，未改代码、未跑评测。评审结论采纳：**先批准不影响生产的旁路试点，不直接切生产**；统一的是写入后事实契约/查询契约/通知决策边界，不强制同传输、不让所有消费端读同样信息。v2 要点：三维度分开（A/B/C 接入 / `snapshot`·`delta`·`rolling_window` / L0-L1-L2）、统一写入事务（item+event+水位，完整快照才可差集，分页失败保旧不误删）、通知影子试算+单发送者切换+重试归属、可见性白名单（HB/语音/console 分凭据）、SQLite 仅局部物化/不把 filesync 当 DB 容灾、首期只读有上限列表/不做游标分页、`show` 领域 kind 与 `event` 变更对象分开、RSS/服务 API 通用 connector 规范与验收、现有源语义约束（日程/空气/展览游戏/活动摩天轮）。待拍板 §9 共 10 项（契约先行与试点边界、可见性矩阵、配置白名单/样例、kind 命名、HB 通用列表路径、通知/存储生产化、汇总层后定、RSS 是否同批、10095/VIP 口径核实、保留期与隐私）。
+- **HIS 信息中心统一接入与多消费方案（2026-12-17；已按评审修订 v2；旁路试点 MVP + 固定语音入口 + HB 通用列表 + his-console 只读卡/条目卡/设置菜单已落地；230 生产测试实例已部署，旁路只读可回退，未达生产准入）**：规划稿 `docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md` 已按评审 `HIS信息中心统一接入与多消费方案-评审-2026-12-17.md` 修订，未改代码、未跑评测。评审结论采纳：**先批准不影响生产的旁路试点，不直接切生产**；统一的是写入后事实契约/查询契约/通知决策边界，不强制同传输、不让所有消费端读同样信息。v2 要点：三维度分开（A/B/C 接入 / `snapshot`·`delta`·`rolling_window` / L0-L1-L2）、统一写入事务（item+event+水位，完整快照才可差集，分页失败保旧不误删）、通知影子试算+单发送者切换+重试归属、可见性白名单（HB/语音/console 分凭据）、SQLite 仅局部物化/不把 filesync 当 DB 容灾、首期只读有上限列表/不做游标分页、`show` 领域 kind 与 `event` 变更对象分开、RSS/服务 API 通用 connector 规范与验收、现有源语义约束（日程/空气/展览游戏/活动摩天轮）。待拍板 §9 共 10 项（契约先行与试点边界、可见性矩阵、配置白名单/样例、kind 命名、HB 通用列表路径、通知/存储生产化、汇总层后定、RSS 是否同批、10095/VIP 口径核实、保留期与隐私）。
 - **DailyStack 的 token 怎么发**（2026-12-14 16:37 更新）：DS 1.9.1 的 `POST /api/auth/token/legacy` **已支持带 scope**（D-5 落地、会回显规范化值），旧 `POST /api/auth/token` 只认会话 Cookie。HIS 可用密码一次换出「只读两库、write=[]」的受限令牌，存 600 env 的 `HIS_DAILYSTACK_TOKEN` 后重启复用；仍缺的是"谁去执行一次换令牌"（入口密码不在 HIS 侧）。对接复核见 `docs/design/需求单/09-DailyStack-订阅scope与SSE对接.md` §八。
 - **拉全量还是请上游加过滤**：DailyStack 的 `/api/db/query` 没有服务端过滤（`pageSize` 上限 200，`startCursor` 即 offset），查"今天的待办"得先拉全量再本地筛。行数还没量（需要 token）。选项：① 先全量 + 本地缓存；② 请 DailyStack 加 `日期`/`状态` 查询参数（要动另一个项目）。
 - **测试环境的三件细节**：`t2/testspace/infoserver` 里 manager-api 已跑（8002），本体没跑。① 端口：config 默认 8000/8003，要不要改成与现网一致（23101/23102）？② 同步方式：给测试仓加本地 remote 指向开发副本 `git pull`，还是 rsync？③ 测试环境的模型从哪读（指现网 `t2/runspace/voiceserver` 的模型目录，还是各自软链）。不决会挡住"原型阶段怎么验证改动"这件事。

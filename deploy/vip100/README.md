@@ -188,8 +188,9 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 
 ## 11. InfoHub 旁路试点（2026-12-17 生产测试，可回退）
 
-> 只上生产做**只读旁路测试**：本地受控样例（展览 snapshot + RSS rolling_window）与 shadow 通知；不接生产真值/旧 `/dashboard`/`/kiosk`/Pi 路径，不真实推送；未纳管 mode=ha（只装 230，备机无，unit 单独 enabled 便于测试）。
-> 来源修订：`homeinfoserver` 提交 `6e8141ed`（含 `3b8305c9` query_info 修正）、`HomeBrief` 提交 `580917d`。
+> 只上生产做**只读旁路测试**：受控样例（展览 snapshot + RSS rolling_window）**+ 真实只读源**（`air_pilot` 读 10092、`schedule_pilot` 读 10091，均投影）与 shadow 通知；**不改旧 `/dashboard`/`/kiosk`/Pi 路径，不真实推送**；未纳管 mode=ha（只装 230，备机无，unit 单独 enabled 便于测试）；**非正式生产切流**。
+> 来源修订：`homeinfoserver` 提交 `6e8141ed`、`3b8305c9`、`14e54b85`、`d94ec804`、`672a0ceb`、`64974c85`；`HomeBrief` 提交 `580917d`。
+> **当前生产测试状态**：InfoHub 4 源全 ok（`air_pilot` 1 条真实读数、`schedule_pilot` pending 当前 0 条）；HB `/pilot/feed` 200；his-console 15 资源 / 0 问题（`info-hub` 卡来源 4/4，`info-hub-items` 5 条）；语音生产 WS「查一下卧室空气」返回真实读数；「最近有什么展览」仍为样例。1.7B 省略式问句/负样本误触发限制未解决（见 `info-hub/EVAL-voice-1.7b-2026-12-17.md`）。
 
 | 项 | 值 |
 |---|---|
@@ -199,9 +200,9 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 | 端口台账 | `/home/kali/runspace/haServer/etc/ha-ports.registry` 增 `10098|tcp|his-info-hub|127.0.0.1|home-a`（备份 `.bak-20261217-preInfoHub`） |
 | HB 旁路 | `homebrief-panel` 代码更新至 `20261217-580917d`（备份 `/home/kali/hb-backup-20261217-preInfoFeed.tgz`）；drop-in `/etc/systemd/system/homebrief-panel.service.d/40-info-hub.conf`（600 root）配 `HB_INFO_HUB_URL=http://127.0.0.1:10098` + `HB_INFO_HUB_TOKEN`；`/health.upstreams.info_hub` 可观测 |
 | HB 页面 | `https://hb.669915.xyz/pilot/feed`（实际 `https://hb.669915.xyz/pilot/feed`，200；数据接口 `/panel/feed`） |
-| console | 代码更新 `his-console/kinds/{info_hub.py,registry.py}`；实例 `config.json` 增 `info-hub` resource 与 `HIS_INFO_CONSOLE_TOKEN`；`/etc/his-console.env` 增令牌（备份 `*.bak-20261217-preInfoHub`）；14 资源 0 配置问题 |
+| console | 代码更新 `his-console/kinds/{info_hub.py,registry.py}` + `info_hub_items` + 设置改密菜单；实例 `config.json` 增 `info-hub`、`info-hub-items` resource 与 `HIS_INFO_CONSOLE_TOKEN`（`/etc/his-console.env` 备份 `*.bak-20261217-preInfoHub`）；当前 15 资源 0 配置问题、两张 InfoHub 卡 `ok`；改密 override 写 `instances/his-console/console_password.json`（600）+ `state/console-audit.log` |
 | voice | 230 语音部署副本增 `plugins_func/functions/query_info.py`；`.config.yaml`（备份 `.bak-20261217-preInfoHub`）functions=`[get_weather, query_info]` + `plugins.query_info`（base_url `http://127.0.0.1:10098`、env `HIS_INFO_VOICE_TOKEN`）；drop-in `voiceserver.service.d/40-info-hub-token.conf`（600 root）；生产 WS 直连实测 `最近有什么展览` → ASR→`query_info`→两条展览 |
-| 审计 | `/home/kali/runspace/homeinfoserver/audit/deploy-audit.log`（4 行，时间/来源/动作/结果） |
+| 审计 | `/home/kali/runspace/homeinfoserver/audit/deploy-audit.log`（持续追加：时间/来源/动作/结果）；console 改密另记 `instances/his-console/state/console-audit.log` |
 
 ### 11.1 追加真实只读源（2026-12-17 17:0x，同一生产测试实例）
 

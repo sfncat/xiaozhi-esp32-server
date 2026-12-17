@@ -123,7 +123,7 @@ bash his-console/scripts/local-up.sh
 | `HIS_CONSOLE_EXTRA_ENV` | 追加一个 env 文件（如网关 `secrets/hb-notice.env`），本机试跑真实凭据时用 |
 | `HIS_CONSOLE_PASSWORD` | 非交互引导口令，仅首次生成 hash 用 |
 
-- 重置口令：删掉环境文件后重启脚本。
+- 重置口令：删掉环境文件后重启脚本；若曾用页面「设置 → 修改管理口令」改过，还需删掉实例目录的 `console_password.json`（页面改密后它以 600 覆盖 env 初始 hash）。
 - **env 值必须带引号**：`pbkdf2_sha256$200000$…` 里的 `$` 会被 shell 当变量展开（本地首次踩过；脚本已按单引号写入，systemd `EnvironmentFile=` 同样会剥引号）。
 - 本地缺凭据不是页面故障：`HIS_DAILYSTACK_TOKEN` 在 `/etc/his-dailystack.env`（root 600），普通用户进程读不到 —— 订阅卡片仍正常，只有「试跑」会返回缺 token；`XIAOZHI_MANAGER_SECRET` 缺失时共享 MCP 目录显示「未知 · 未探测」，不判成故障。
 
@@ -141,7 +141,7 @@ bash his-console/scripts/local-up.sh
 | 凭据 | `/etc/his-console.env`（600 root:root）：口令 hash、会话密钥、`HIS_DAILYSTACK_TOKEN`、`HB_NOTICE_TOKEN`、`FEISHU_APP_*`；页面「设置 → 修改管理口令」写 `instances/his-console/console_password.json`（600，kali），存在时覆盖 env 里的初始 hash |
 | 端口台账 | `10090|tcp|his-console|0.0.0.0|home-a`（已登记 230 的 registry） |
 | 数据源 | 同机的 `dailystack-bridge`（`instances/his-dailystack/run`）与 `feishu-gateway`（`instances/feishu-gateway/run`） |
-| 状态 | 13 资源 → 正常 10 / 告警 1（缺 `XIAOZHI_MANAGER_SECRET`）/ 未知 2 / 异常 0 |
+| 状态 | 15 资源 / 0 配置问题（2026-12-15 初版 13 资源正常 10 / 告警 1 / 未知 2；12-17 增 `info-hub` 健康卡与 `info-hub-items` 条目卡，生产测试实测均 `ok`） |
 
 ```bash
 # 运维
@@ -154,19 +154,20 @@ curl -s -o /dev/null -w "%{http_code}\n" http://192.168.5.100:10090/api/schema
 
 - **凭据只走受管位置**（unit `Environment=` 或 `/etc/his-console.env` 600），不写进 `config.json`、不入库。
 - **env 值必须加引号**：`pbkdf2_sha256$…` 里的 `$` 会被 shell 当变量展开（systemd `EnvironmentFile=` 同样剥引号）。
-- 口令轮换：改 `/etc/his-console.env` 的 `HIS_CONSOLE_PASSWORD_HASH` 后重启 unit；旧的本地实例凭据在 `~/.config/his-console/env`（231 保留作回退）。
+- 口令轮换：页面「设置 → 修改管理口令」（写 `instances/his-console/console_password.json` 600 + 审计 `instances/his-console/state/console-audit.log`）；或改 `/etc/his-console.env` 的 `HIS_CONSOLE_PASSWORD_HASH` 后重启 unit（若存在 override 文件则先删）。旧的本地实例凭据在 `~/.config/his-console/env`（231 保留作回退）。
 - **裸 HTTP 只适合可信内网**：本页绑定 `0.0.0.0` 没有前置 HTTPS；上公网前必须加反代 TLS。
 - 小智语音在 vip100：**WS 10095 / piper 10096**（**OTA 10094 已关**，无 P4/C5；回用再启）。控制台的 `xiaozhi-http` 与 `mcp-catalog` 卡片已停用；插件目录用发布副本；`data/.mcp_server_settings.json` 未复制 → 卡片「未知（文件不存在）」，按 `muted` 处理，不算故障。
-- **InfoHub 旁路试点卡（2026-12-17）**：示例配置新增 `info-hub` 资源（`kind: info_hub`，`base_url http://127.0.0.1:10098`、`token_env HIS_INFO_CONSOLE_TOKEN`），只读展示 InfoHub 健康/来源 freshness/有效与总条目数；令牌只从 env 读、不回显，缺失为 `muted`（不算故障）；不改生产配置/不推送/不启停。生产部署若要显示该卡，需在受管 env 加 `HIS_INFO_CONSOLE_TOKEN`（console 管理令牌）并在实例 config 加资源。
+- **InfoHub 旁路试点卡（2026-12-17）**：`info-hub` 健康/来源卡 + `info-hub-items` 条目只读卡（均只读，令牌走 `HIS_INFO_CONSOLE_TOKEN`，env 缺失为 `muted`、不回显）；生产测试实例（230）已加 `HIS_INFO_CONSOLE_TOKEN` 与两个 resource，15 资源 / 0 问题；不改生产旧链路/不推送/不启停。
+- **设置菜单（2026-12-17）**：侧栏底部「设置」→ 修改管理口令；登录态 `POST /api/password`，8–128 位，写 `instances/his-console/console_password.json` 600 优先于 env hash，成功/失败均审计到 `instances/his-console/state/console-audit.log`（不记口令/hash）；改后旧会话不强制失效。生产备份 `*.bak-20261217-prePasswordUI`。
 
 ## 6. 测试
 
 ```bash
 cd his-console
-../main/xiaozhi-server/.venv/bin/python -m pytest tests -q     # 31 passed
+../main/xiaozhi-server/.venv/bin/python -m pytest tests -q     # 33 passed
 ```
 
-覆盖：口令/会话签名；脱敏与 `--push` 剥离与路径表达式；配置校验（未知 kind / 分组 / 重复 id / 缺 spec / 未知字段）；示例配置 0 问题；`fields` 覆盖指标；单资源异常不影响整页；动作白名单；`script_dryrun` 剥 push；`dailystack` 只走 `--dry-run --once`；`notice_gateway` outbox 积压；`info_hub` 健康/来源表格/Bearer 头/令牌不回显/缺令牌 muted/401 warn；kind 重名检查；服务端动作越权拒绝；**缺凭据不算故障**（MCP 配置不存在 / 共享目录缺 secret → `muted`，不报 `bad`）。
+覆盖：口令/会话签名；脱敏与 `--push` 剥离与路径表达式；配置校验（未知 kind / 分组 / 重复 id / 缺 spec / 未知字段）；示例配置 0 问题；`fields` 覆盖指标；单资源异常不影响整页；动作白名单；`script_dryrun` 剥 push；`dailystack` 只走 `--dry-run --once`；`notice_gateway` outbox 积压；`info_hub` 健康/来源表格/Bearer 头/令牌不回显/缺令牌 muted/401 warn；`info_hub_items` 列表/截断/缺令牌 muted/畸形 warn；改密覆盖优先级 + 全流程（错当前口令 400 / 旧口令 401 / 新口令 200 / override 600 / 审计脱敏）；kind 重名检查；服务端动作越权拒绝；**缺凭据不算故障**（MCP 配置不存在 / 共享目录缺 secret → `muted`，不报 `bad`）。
 
 ## 7. 开发纪律
 
