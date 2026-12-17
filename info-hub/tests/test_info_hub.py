@@ -567,3 +567,192 @@ class ServerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RealSourceConnectorTests(unittest.TestCase):
+    AIR_VIEW = {
+        "ok": True, "version": "1", "name": "his-airmonitor-view",
+        "air": {
+            "bedroom": {"co2": 555, "pm25": 9, "temp": 21.7, "level": "优"},
+            "source": "airmonitor", "source_ts": 1797497482,
+            "linkage": {"advice": "可开窗通风", "ventilation": "optional",
+                        "reasons": ["室外 17.0℃ 低于室内 22.1℃，可开窗降温"]},
+        },
+    }
+    SCHEDULE = {
+        "ok": True, "scope": "pending", "latest_seq": 219,
+        "items": [
+            {"id": "s1", "title": "交电费", "date": "2026-12-18", "list": "生活",
+             "status": "待完成", "item_kind": "todo", "done": False,
+             "updated_at": "2026-12-17T08:30:00+08:00"},
+            {"id": "s2", "title": "预约体检", "date": "2026-12-20", "list": "健康",
+             "status": "待完成", "item_kind": "todo", "done": False,
+             "updated_at": "2026-12-17T08:20:00+08:00"},
+        ],
+    }
+
+    def _cfg(self, tmp):
+        def mutate(raw):
+            raw["kinds"]["air"] = {
+                "display_name": "空气", "aliases": ["空气", "空气质量"],
+                "required": ["title", "summary"],
+                "fields": {
+                    "co2": {"label": "CO2", "type": "number", "unit": "ppm"},
+                    "pm25": {"label": "PM2.5", "type": "number"},
+                    "temp": {"label": "温度", "type": "number", "unit": "℃"},
+                    "level": {"label": "等级", "type": "string"},
+                    "advice": {"label": "通风建议", "type": "string"},
+                },
+                "time": {"mode": "point", "field": "updated_at"},
+                "default_query": {"window": "all", "sort": "updated_at", "order": "desc",
+                                  "limit": 5, "status": "active"},
+                "voice_template": "{title}，{summary}",
+                "card_fields": ["title", "summary", "attributes.level", "attributes.advice"],
+            }
+            raw["kinds"]["schedule"] = {
+                "display_name": "待办", "aliases": ["日程", "待办", "计划", "任务"],
+                "required": ["title", "summary"],
+                "fields": {
+                    "date": {"label": "日期", "type": "string"},
+                    "list": {"label": "清单", "type": "string"},
+                    "status": {"label": "状态", "type": "string"},
+                    "done": {"label": "完成", "type": "bool"},
+                },
+                "time": {"mode": "point", "field": "updated_at"},
+                "default_query": {"window": "all", "sort": "updated_at", "order": "desc",
+                                  "limit": 20, "status": "active"},
+                "voice_template": "{title}（{attributes.date}，{attributes.list}）",
+                "card_fields": ["title", "attributes.date", "attributes.list", "attributes.status"],
+            }
+            raw["sources"]["air_view"] = {
+                "kind": "air", "connector": "his_air_view", "sync_mode": "snapshot",
+                "enabled": True, "url": "http://unit-air/api/view",
+                "scope": "airmonitor_view:rooms", "token_env": "TEST_HIS_AM_TOKEN",
+                "projection": True, "timeout_s": 2,
+            }
+            raw["sources"]["schedule_view"] = {
+                "kind": "schedule", "connector": "his_schedule_view", "sync_mode": "snapshot",
+                "enabled": True, "url": "http://unit-sched/api/schedule?scope=pending",
+                "scope": "schedule_view:pending", "token_env": "TEST_HIS_VIEW_TOKEN",
+                "projection": True, "timeout_s": 2,
+            }
+            for c in raw["consumers"]:
+                if not c.get("admin"):
+                    c["kinds"].extend(["air", "schedule"])
+                    c["sources"].extend(["air_view", "schedule_view"])
+                    c["fields"].extend([
+                        "attributes.roon" if False else "attributes.date",
+                        "attributes.list", "attributes.status", "attributes.done",
+                        "attributes.co2", "attributes.pm25", "attributes.temp",
+                        "attributes.level", "attributes.advice",
+                    ])
+        return make_cfg(tmp, mutate)
+
+    def test_air_view_projection_freshness_and_failure_preserve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(tmp)
+            store = info_hub.InfoStore(cfg["db_path"])
+            calls = []
+            env = {"TEST_HIS_AM_TOKEN": "am-secret", "TEST_HIS_VIEW_TOKEN": "view-secret", **TOKENS}
+            patcher = mock.patch.dict(os.environ, env)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+            def fake_get(url, timeout=8, headers=None):
+                calls.append((url, headers))
+                return 200, json.dumps(self.AIR_VIEW, ensure_ascii=False).encode(), {}
+
+            with mock.patch.dict(os.environ, env):
+                with mock.patch.object(info_hub, "_http_get", side_effect=fake_get):
+                    res = info_hub.sync_source(store, cfg, "air_view", now=NOW)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["inserted"], 1)
+            self.assertEqual(calls[0][0], "http://unit-air/api/view")
+            self.assertEqual(calls[0][1]["Authorization"], "Bearer am-secret")
+            hb = info_hub.consumer_from_token(cfg, TOKENS["HIS_INFO_HB_TOKEN"])
+            r = info_hub.query_items(store, cfg, hb, raw_params={"kind": "空气质量"}, now=NOW)
+            self.assertEqual(r["count"], 1)
+            it = r["items"][0]
+            self.assertEqual(it["title"], "卧室空气")
+            self.assertIn("CO2 555", it["summary"])
+            self.assertIn("PM2.5 9", it["summary"])
+            self.assertEqual(it["attributes"]["level"], "优")
+            self.assertEqual(it["attributes"]["advice"], "可开窗通风")
+            # 不编造缺失字段（如 aqi/humidity）
+            self.assertNotIn("aqi", it["attributes"])
+            self.assertNotIn("humidity", it["attributes"])
+            # 同内容重复拉取不新建事件
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(info_hub, "_http_get", side_effect=fake_get):
+                res2 = info_hub.sync_source(store, cfg, "air_view", now="2026-12-17T09:10:00+08:00")
+            self.assertTrue(res2["ok"], res2)
+            self.assertEqual(res2["unchanged"], 1)
+            self.assertEqual(res2["events"], 0)
+            # 上游故障：保留最后成功值，标 stale
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(info_hub, "_http_get",
+                                   side_effect=info_hub.IngestError("HTTP_ERROR", "down")):
+                bad = info_hub.sync_source(store, cfg, "air_view", now="2026-12-17T09:20:00+08:00")
+            self.assertFalse(bad["ok"])
+            r2 = info_hub.query_items(store, cfg, hb, raw_params={"kind": "air"},
+                                      now="2026-12-17T09:20:00+08:00")
+            self.assertEqual(r2["count"], 1)
+            self.assertEqual(r2["sources"]["air_view"]["state"], "stale")
+
+    def test_schedule_view_projection_view_exit_latest_seq_and_voice_date_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(tmp)
+            store = info_hub.InfoStore(cfg["db_path"])
+            env = {"TEST_HIS_AM_TOKEN": "am-secret", "TEST_HIS_VIEW_TOKEN": "view-secret", **TOKENS}
+            patcher = mock.patch.dict(os.environ, env)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+            def fake_get(url, timeout=8, headers=None):
+                return 200, json.dumps(self.SCHEDULE, ensure_ascii=False).encode(), {}
+
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(info_hub, "_http_get", side_effect=fake_get):
+                res = info_hub.sync_source(store, cfg, "schedule_view", now=NOW)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["inserted"], 2)
+            st = store.get_source_state("schedule_view")
+            self.assertEqual(json.loads(st["cursor_json"])["latest_seq"], 219)
+            hb = info_hub.consumer_from_token(cfg, TOKENS["HIS_INFO_HB_TOKEN"])
+            r = info_hub.query_items(store, cfg, hb, raw_params={"kind": "待办"}, now=NOW)
+            self.assertEqual([i["title"] for i in r["items"]], ["交电费", "预约体检"])
+            voice = info_hub.consumer_from_token(cfg, TOKENS["HIS_INFO_VOICE_TOKEN"])
+            ans = info_hub.render_voice_answer(store, cfg, voice, raw_params={"kind": "日程"}, now=NOW)
+            self.assertIn("交电费", ans["answer"])
+            self.assertIn("12月18日", ans["answer"])
+            self.assertNotIn("2026-12-18", ans["answer"])
+            # 下一轮视图为空：移出视图用 view_exit 事件，不冒充 DS 删除
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(info_hub, "_http_get",
+                                   side_effect=lambda *a, **kw: (200, b'{"ok": true, "latest_seq": 220, "items": []}', {})):
+                res2 = info_hub.sync_source(store, cfg, "schedule_view", now="2026-12-17T09:30:00+08:00")
+            self.assertTrue(res2["ok"], res2)
+            self.assertEqual(res2["tombstoned"], 2)
+            r2 = info_hub.query_items(store, cfg, hb, raw_params={"kind": "schedule"},
+                                      now="2026-12-17T09:30:00+08:00")
+            self.assertEqual(r2["count"], 0)
+            import sqlite3
+            conn = sqlite3.connect(cfg["db_path"])
+            try:
+                ops = [row[0] for row in conn.execute(
+                    "SELECT op FROM events WHERE source='schedule_view' ORDER BY seq").fetchall()]
+            finally:
+                conn.close()
+            self.assertIn("view_exit", ops)
+            # 畸形/部分响应拒收并保旧
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(info_hub, "_http_get", side_effect=fake_get):
+                info_hub.sync_source(store, cfg, "schedule_view", now="2026-12-17T09:40:00+08:00")
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(info_hub, "_http_get",
+                                   side_effect=lambda *a, **kw: (200, b'{"items": [{"id": "bad"}]}', {})):
+                bad = info_hub.sync_source(store, cfg, "schedule_view", now="2026-12-17T09:50:00+08:00")
+            self.assertFalse(bad["ok"])
+            r3 = info_hub.query_items(store, cfg, hb, raw_params={"kind": "schedule"},
+                                      now="2026-12-17T09:50:00+08:00")
+            self.assertEqual(r3["count"], 2)

@@ -68,6 +68,8 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 ## 最近完成
 
+- 2026-12-17 **InfoHub 真实只读源 connector + 语音日期格式化（开发完成，未切生产）**：① `info-hub/info_hub.py` 新增 `his_air_view`（读 AirMonitor 视图 `/api/view`，只输出已有 CO2/PM2.5/温度/等级/advice，不编造 AQI/湿度、不重算阈值；`source_ts` 为更新时间；缺数据/失败保旧 stale）与 `his_schedule_view`（读 schedule-view `/api/schedule?scope=pending`，`latest_seq` 入 source cursor；`projection:true` 移出视图记 `view_exit` 不冒充 DS 删除；畸形拒收保旧）；支持 `token_env`（env 名，不存 secret）与通用 date/time 语音模板格式化（ISO → `12月18日`/`12月18日 10:00`）。② 新增 `info-hub/config.real-sources.example.json`（air/schedule kinds+presets+sources **enabled:false**，消费方白名单扩展；`--check-config` 过）。③ 测试新增 `RealSourceConnectorTests`（Air/日程投影、`view_exit`/`latest_seq`、失败保旧 stale、日期格式）→ info-hub **12 passed / 11 subtests**。**未 commit/未部署生产、生产仍跑样例源**（切换需另批：注入 `HIS_AM_TOKEN`/`HIS_VIEW_TOKEN`、生产配置启用源并重部署 InfoHub）。
+
 - 2026-12-17 **InfoHub 旁路试点上生产测试（可回退，用户授权「可以回退就直接上生产测试」）**：先提交推送 `homeinfoserver` `6e8141ed` / `HomeBrief` `580917d`（HomeBrief 远端有并发提交，rebase 后 158 passed 再推）。生产部署（vip100/230，均备份+审计；只读旁路、样例数据、不真实推送、未纳管 mode=ha）：
   ① **InfoHub**：`his-info-hub.service` active（127.0.0.1:10098）；代码/配置/DB 在 `runspace/homeinfoserver/info-hub` & `instances/info-hub/{config.json,run/info.db}`；env `/etc/his-info-hub.env`（600，随机三消费方令牌）；端口台账 10098 登记（`.bak-20261217-preInfoHub`）；生产 curl `/health`、HB preset 2 展览、admin sources counts（2/3、2/2）通过。
   ② **HB**：`panel/app` 全量更新至 `20261217-580917d`（含 rebase 上来的远端 screen_power 代码，备份 `/home/kali/hb-backup-20261217-preInfoFeed.tgz`；VERSION 备份）；drop-in `40-info-hub.conf`（600）配 `HB_INFO_HUB_URL/TOKEN`；生产 `/pilot/feed` 200（外网 https 200）、`/panel/feed?kind=展览` 2 条、`/dashboard`/`/kiosk` 200、health `upstreams={his_view:ok, info_hub:ok}`。

@@ -81,6 +81,20 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 `POST/PUT/DELETE` 一律 405 `READ_ONLY`；模式 C ingest 不存在。
 
+## 3.1 真实只读源适配（代码/离线验证完成；生产测试尚未启用）
+
+在受控样例之外，新增两个 **只读投影 connector**（`info-hub/config.real-sources.example.json`，默认 `enabled:false`，未切生产）：
+
+| connector | 上游 | 保留语义 |
+|---|---|---|
+| `his_air_view` | `GET /api/view`（AirMonitor 只读视图；Bearer `token_env`，默认 `HIS_AM_TOKEN`） | 房间读数转 `kind=air` item：只输出上游已给的 CO2/PM2.5/温度/等级/advice（**不编造 AQI/湿度、不重算阈值**）；`source_ts` 作 measurement/updated 时间；上游缺 `air`/失败保留最后成功快照标 stale |
+| `his_schedule_view` | `GET /api/schedule?scope=pending`（只读投影；Bearer `HIS_VIEW_TOKEN`） | 转 `kind=schedule`；`latest_seq` 存 source cursor 供对账；`projection:true` 时条目移出 pending 视图记 **`view_exit`**（不冒充 DS 删除）；沿用 schedule-view 既有「什么算待办」口径，不抓 SSE 帧 |
+
+- 支持 `http_json`（既有）与这两个 connector 的通用 `token_env`（只写 env 名，不写 secret）与 `projection` 开关；配置白名单校验通过 `info-hub/config.real-sources.example.json --check-config`。
+- **语音日期格式化**：`voice_template` 渲染把 ISO 时间转成「12月18日 / 12月18日 10:00」（不再直接念 `2026-12-18T10:00:00+08:00`）。
+- 离线用例：`info-hub/tests/test_info_hub.py::RealSourceConnectorTests`（Air 投影/不编造字段/故障保旧 stale；Schedule `latest_seq`/`view_exit`/畸形保旧/语音日期格式）——全量 **12 passed / 11 subtests**。
+- 要部署到生产前需另批：给 InfoHub env 注入 `HIS_AM_TOKEN`/`HIS_VIEW_TOKEN`、在生产配置新增 kind/source/presets/consumer 字段并启用；当前生产实例仍只有受控展览/RSS 样例。
+
 ## 4. 配置与样例
 
 - `config.example.json`：声明 `exhibition`/`article` kinds、`expo_pilot`（受控展览 JSON snapshot，字段名/时间格式与契约不同，验证声明式映射）与 `engineering_news`（受控 RSS rolling_window）、3 个预设、3 个消费方（`hb`/`voice`/`console`，令牌只写环境变量名）。
@@ -107,4 +121,5 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 - SQLite 生产化/HA 恢复点演练、端口台账登记、生产部署件；
 - 固定语音入口的 1.7B 真机评测/现网配置启用（插件 `query_info` 与本地 REST 联调已做）；
 - HB 通用列表的正式展示区/终端级路由（目前是旁路 `/pilot/feed` 与 `/panel/feed`，未进 `/dashboard`/`/kiosk`，Pi 旧路径不动）；
-- `his-console` 的 InfoHub 源健康/条目只读卡已接入示例配置（`kind: info_hub`，生产实例配置未改/需另加资源与 `HIS_INFO_CONSOLE_TOKEN`）。
+- `his-console` 的 InfoHub 源健康/条目只读卡已接入示例配置（`kind: info_hub`，生产测试已接 230 实例；条目浏览卡待做）。
+- 真实 `his_air_view` / `his_schedule_view` 生产切换（代码与离线验证已就绪，需批准后配置 token 并启用；当前生产仍为样例源）。

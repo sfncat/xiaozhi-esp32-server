@@ -1,0 +1,439 @@
+{
+  "config_version": 1,
+  "description": "InfoHub 真实只读源样例（airmonitor-view / schedule-view；默认 enabled=false，未切生产）",
+  "timezone": "+08:00",
+  "db_path": "run/info.db",
+  "server": {
+    "bind": "127.0.0.1",
+    "port": 10098
+  },
+  "kinds": {
+    "exhibition": {
+      "display_name": "展览",
+      "aliases": [
+        "展览",
+        "展会"
+      ],
+      "required": [
+        "title",
+        "summary",
+        "start_at",
+        "end_at",
+        "attributes.venue"
+      ],
+      "fields": {
+        "venue": {
+          "label": "场馆",
+          "type": "string"
+        },
+        "price": {
+          "label": "票价",
+          "type": "money",
+          "unit": "元"
+        },
+        "price_currency": {
+          "label": "币种",
+          "type": "string"
+        }
+      },
+      "time": {
+        "mode": "overlap",
+        "start_field": "start_at",
+        "end_field": "end_at"
+      },
+      "default_query": {
+        "window": "upcoming_14d",
+        "sort": "start_at",
+        "order": "asc",
+        "limit": 20,
+        "status": "active"
+      },
+      "voice_template": "{title}（{start_at} 至 {end_at}，{attributes.venue}）",
+      "card_fields": [
+        "title",
+        "start_at",
+        "end_at",
+        "attributes.venue",
+        "attributes.price"
+      ],
+      "shadow_rule": {
+        "trigger": "new_item",
+        "level": "info",
+        "ttl_seconds": 604800
+      }
+    },
+    "article": {
+      "display_name": "文章",
+      "aliases": [
+        "文章",
+        "资讯"
+      ],
+      "required": [
+        "title",
+        "summary"
+      ],
+      "fields": {
+        "site": {
+          "label": "来源站点",
+          "type": "string"
+        }
+      },
+      "time": {
+        "mode": "point",
+        "field": "published_at",
+        "alternate_fields": [
+          "observed_at"
+        ]
+      },
+      "default_query": {
+        "window": "all",
+        "sort": "observed_at",
+        "order": "desc",
+        "limit": 20,
+        "status": "active"
+      },
+      "voice_template": "{title}（{published_at}）：{summary}",
+      "card_fields": [
+        "title",
+        "published_at",
+        "source",
+        "summary"
+      ]
+    },
+    "air": {
+      "display_name": "空气",
+      "aliases": [
+        "空气",
+        "空气质量"
+      ],
+      "required": [
+        "title",
+        "summary"
+      ],
+      "fields": {
+        "co2": {
+          "label": "CO2",
+          "type": "number",
+          "unit": "ppm"
+        },
+        "pm25": {
+          "label": "PM2.5",
+          "type": "number"
+        },
+        "temp": {
+          "label": "温度",
+          "type": "number",
+          "unit": "℃"
+        },
+        "level": {
+          "label": "等级",
+          "type": "string"
+        },
+        "advice": {
+          "label": "通风建议",
+          "type": "string"
+        }
+      },
+      "time": {
+        "mode": "point",
+        "field": "updated_at"
+      },
+      "default_query": {
+        "window": "all",
+        "sort": "updated_at",
+        "order": "desc",
+        "limit": 5,
+        "status": "active"
+      },
+      "voice_template": "{title}，{summary}",
+      "card_fields": [
+        "title",
+        "summary",
+        "attributes.level",
+        "attributes.advice"
+      ]
+    },
+    "schedule": {
+      "display_name": "待办",
+      "aliases": [
+        "日程",
+        "待办",
+        "计划",
+        "任务"
+      ],
+      "required": [
+        "title",
+        "summary"
+      ],
+      "fields": {
+        "date": {
+          "label": "日期",
+          "type": "string"
+        },
+        "list": {
+          "label": "清单",
+          "type": "string"
+        },
+        "status": {
+          "label": "状态",
+          "type": "string"
+        },
+        "done": {
+          "label": "完成",
+          "type": "bool"
+        }
+      },
+      "time": {
+        "mode": "point",
+        "field": "updated_at"
+      },
+      "default_query": {
+        "window": "all",
+        "sort": "updated_at",
+        "order": "desc",
+        "limit": 20,
+        "status": "active"
+      },
+      "voice_template": "{title}（{attributes.date}，{attributes.list}）",
+      "card_fields": [
+        "title",
+        "attributes.date",
+        "attributes.list",
+        "attributes.status"
+      ]
+    }
+  },
+  "sources": {
+    "expo_pilot": {
+      "kind": "exhibition",
+      "connector": "http_json",
+      "sync_mode": "snapshot",
+      "enabled": true,
+      "path": "samples/exhibitions.json",
+      "scope": "expo_pilot:all_exhibitions",
+      "shadow_notice": true,
+      "timeout_s": 4,
+      "retention_days": 30,
+      "mapping": {
+        "items_path": "records",
+        "id": "rec_id",
+        "title": "name",
+        "summary": "digest",
+        "updated_at": {
+          "path": "updated",
+          "type": "datetime",
+          "format": "%Y-%m-%d %H:%M"
+        },
+        "status": {
+          "path": "state",
+          "default": "active"
+        },
+        "start_at": {
+          "path": "open",
+          "type": "datetime",
+          "format": "%Y-%m-%d %H:%M"
+        },
+        "end_at": {
+          "path": "close",
+          "type": "datetime",
+          "format": "%Y-%m-%d %H:%M"
+        },
+        "expires_at": {
+          "path": "close",
+          "type": "datetime",
+          "format": "%Y-%m-%d %H:%M"
+        },
+        "tags": {
+          "path": "tags"
+        },
+        "url": {
+          "path": "link"
+        },
+        "attributes": {
+          "venue": {
+            "path": "place"
+          },
+          "price": {
+            "path": "ticket",
+            "type": "money"
+          },
+          "price_currency": {
+            "path": "currency",
+            "default": "CNY"
+          }
+        },
+        "pagination": {
+          "type": "none"
+        }
+      }
+    },
+    "engineering_news": {
+      "kind": "article",
+      "connector": "rss_atom",
+      "sync_mode": "rolling_window",
+      "enabled": true,
+      "path": "samples/engineering_news.xml",
+      "identity": "feed_id_then_stable_link",
+      "shadow_notice": false,
+      "timeout_s": 4,
+      "poll_every_s": 900,
+      "retention_days": 30
+    },
+    "air_pilot": {
+      "kind": "air",
+      "connector": "his_air_view",
+      "sync_mode": "snapshot",
+      "enabled": false,
+      "url": "http://127.0.0.1:10092/api/view",
+      "scope": "airmonitor_view:rooms",
+      "token_env": "HIS_AM_TOKEN",
+      "projection": true,
+      "timeout_s": 5
+    },
+    "schedule_pilot": {
+      "kind": "schedule",
+      "connector": "his_schedule_view",
+      "sync_mode": "snapshot",
+      "enabled": false,
+      "url": "http://127.0.0.1:10091/api/schedule?scope=pending",
+      "scope": "schedule_view:pending",
+      "token_env": "HIS_VIEW_TOKEN",
+      "projection": true,
+      "timeout_s": 5
+    }
+  },
+  "presets": {
+    "upcoming_exhibitions": {
+      "kind": "exhibition",
+      "window": "upcoming_14d",
+      "sort": "start_at",
+      "order": "asc",
+      "limit": 20,
+      "status": "active"
+    },
+    "recent_articles": {
+      "kind": "article",
+      "window": "recent_7d",
+      "time_field": "published_at",
+      "sort": "published_at",
+      "order": "desc",
+      "limit": 20,
+      "status": "active"
+    },
+    "recent_collected": {
+      "kind": "article",
+      "window": "recent_7d",
+      "time_field": "observed_at",
+      "sort": "observed_at",
+      "order": "desc",
+      "limit": 20,
+      "status": "active"
+    },
+    "home_air": {
+      "kind": "air",
+      "window": "all",
+      "sort": "updated_at",
+      "order": "desc",
+      "limit": 5,
+      "status": "active"
+    },
+    "pending_schedule": {
+      "kind": "schedule",
+      "window": "all",
+      "sort": "updated_at",
+      "order": "desc",
+      "limit": 20,
+      "status": "active"
+    }
+  },
+  "consumers": [
+    {
+      "name": "hb",
+      "token_env": "HIS_INFO_HB_TOKEN",
+      "admin": false,
+      "kinds": [
+        "exhibition",
+        "article",
+        "air",
+        "schedule"
+      ],
+      "sources": [
+        "expo_pilot",
+        "engineering_news",
+        "air_pilot",
+        "schedule_pilot"
+      ],
+      "fields": [
+        "source",
+        "kind",
+        "id",
+        "title",
+        "summary",
+        "status",
+        "start_at",
+        "end_at",
+        "published_at",
+        "updated_at",
+        "observed_at",
+        "expires_at",
+        "tags",
+        "attributes",
+        "url",
+        "attributes.co2",
+        "attributes.pm25",
+        "attributes.temp",
+        "attributes.level",
+        "attributes.advice",
+        "attributes.date",
+        "attributes.list",
+        "attributes.status",
+        "attributes.done"
+      ]
+    },
+    {
+      "name": "voice",
+      "token_env": "HIS_INFO_VOICE_TOKEN",
+      "admin": false,
+      "kinds": [
+        "exhibition",
+        "article",
+        "air",
+        "schedule"
+      ],
+      "sources": [
+        "expo_pilot",
+        "engineering_news",
+        "air_pilot",
+        "schedule_pilot"
+      ],
+      "fields": [
+        "source",
+        "kind",
+        "id",
+        "title",
+        "summary",
+        "start_at",
+        "end_at",
+        "published_at",
+        "observed_at",
+        "attributes.venue",
+        "attributes.price",
+        "attributes.price_currency",
+        "attributes.co2",
+        "attributes.pm25",
+        "attributes.temp",
+        "attributes.level",
+        "attributes.advice",
+        "attributes.date",
+        "attributes.list",
+        "attributes.status",
+        "attributes.done"
+      ]
+    },
+    {
+      "name": "console",
+      "token_env": "HIS_INFO_CONSOLE_TOKEN",
+      "admin": true
+    }
+  ]
+}

@@ -30,7 +30,7 @@ HUB_VERSION = "0.1.0-pilot"
 
 CST = timezone(timedelta(hours=8))
 
-CONNECTORS = ("http_json", "rss_atom")
+CONNECTORS = ("http_json", "rss_atom", "his_air_view", "his_schedule_view")
 SYNC_MODES = ("snapshot", "delta", "rolling_window")
 STATUSES = ("active", "expired", "cancelled", "tombstone")
 CORE_ITEM_FIELDS = (
@@ -61,7 +61,7 @@ ALLOWED_SHADOW_KEYS = {"trigger", "level", "ttl_seconds", "body_template"}
 ALLOWED_SOURCE_KEYS = {
     "kind", "connector", "sync_mode", "enabled", "path", "url", "scope",
     "mapping", "identity", "poll_every_s", "retention_days", "timeout_s",
-    "shadow_notice",
+    "shadow_notice", "token_env", "projection",
 }
 ALLOWED_MAPPING_KEYS = {
     "items_path", "id", "title", "summary", "updated_at", "status",
@@ -330,6 +330,17 @@ def validate_config(raw, base_dir):
                 errors.append("%s.identity 只支持 feed_id_then_stable_link" % where)
         if conn == "http_json" and mode != "snapshot":
             errors.append("%s http_json 首期只支持 snapshot" % where)
+        if conn in ("his_air_view", "his_schedule_view"):
+            if mode != "snapshot":
+                errors.append("%s %s 只支持 snapshot" % (where, conn))
+            if not isinstance(s.get("url"), str) or not s.get("url"):
+                errors.append("%s %s 需要 url" % (where, conn))
+            if s.get("path"):
+                errors.append("%s %s 不支持 path，只支持 url" % (where, conn))
+            if "token_env" in s and (not isinstance(s.get("token_env"), str) or not s.get("token_env")):
+                errors.append("%s.token_env 必须是非空环境变量名" % where)
+            if "projection" in s and not isinstance(s.get("projection"), bool):
+                errors.append("%s.projection 必须是布尔值" % where)
         if not isinstance(s.get("path"), str) and not isinstance(s.get("url"), str):
             errors.append("%s 需要 path 或 url 之一" % where)
         if s.get("path") and s.get("url"):
@@ -895,7 +906,7 @@ class InfoStore:
         )
         return notice_id
 
-    def _upsert_item(self, conn, source, kind, item, observed_at, shadow_rule):
+    def _upsert_item(self, conn, source, kind, item, observed_at, shadow_rule, op_override=None):
         old = conn.execute(
             "SELECT * FROM items WHERE source=? AND kind=? AND id=?",
             (source, kind, item["id"]),
@@ -915,7 +926,8 @@ class InfoStore:
                  attrs_json, item.get("url"), sig, deleted),
             )
             if deleted:
-                self._insert_event(conn, source, kind, item["id"], "tombstone", observed_at,
+                self._insert_event(conn, source, kind, item["id"],
+                                   op_override or "tombstone", observed_at,
                                    {"status": "tombstone"})
                 return "tombstoned", False
             self._insert_event(conn, source, kind, item["id"], "created", observed_at,
@@ -935,12 +947,13 @@ class InfoStore:
              item.get("expires_at"), tags_json, attrs_json, item.get("url"), sig, deleted,
              source, kind, item["id"]),
         )
-        op = "tombstone" if item["status"] == "tombstone" else "updated"
+        op = op_override or ("tombstone" if item["status"] == "tombstone" else "updated")
         self._insert_event(conn, source, kind, item["id"], op, observed_at,
                            {"title": item["title"], "status": item["status"]})
         return ("tombstoned" if deleted else "updated"), False
 
-    def ingest_snapshot(self, cfg, source_id, mapped_items, observed_at=None, complete=True):
+    def ingest_snapshot(self, cfg, source_id, mapped_items, observed_at=None, complete=True,
+                        exit_op=None, source_meta=None):
         """统一写入路径：同一事务写入 item + event + 源水位/提交序号；失败保留旧快照。"""
         source_cfg = cfg["sources"][source_id]
         kind_id = source_cfg["kind"]
@@ -995,7 +1008,7 @@ class InfoStore:
                     tomb["status"] = "tombstone"
                     tomb["updated_at"] = attempted_at
                     res, _ = self._upsert_item(conn, source_id, kind_id, tomb,
-                                               attempted_at, None)
+                                               attempted_at, None, op_override=exit_op)
                     if res in summary:
                         summary[res] += 1
                 after_events = conn.execute("SELECT COUNT(*) AS n FROM events").fetchone()["n"]
@@ -1008,6 +1021,8 @@ class InfoStore:
                 ]
                 commit_seq = (state["commit_seq"] if state else 0) + 1
                 cursor = {"scope": scope_key, "count": len(by_id), "complete": True}
+                if isinstance(source_meta, dict):
+                    cursor.update(source_meta)
                 conn.execute(
                     "UPDATE sources SET scope_key=?, last_attempt_at=?, last_success_at=?, "
                     "last_error=NULL, health_note=NULL, cursor_json=?, commit_seq=? WHERE id=?",
@@ -1276,6 +1291,133 @@ def sync_json_source(store, cfg, source_id, now=None):
         return {"ok": False, "source": source_id, "error": "%s: %s" % (exc.code, exc.message)}
 
 
+def _fetch_his_view_json(source_cfg, default_token_env, timeout=8):
+    token_env = source_cfg.get("token_env") or default_token_env
+    token = os.environ.get(token_env, "")
+    if not token:
+        raise IngestError("NO_TOKEN", "缺少令牌环境变量 %s" % token_env)
+    status, body, _ = _http_get(
+        source_cfg["url"], timeout=timeout,
+        headers={"Authorization": "Bearer " + token},
+    )
+    if status != 200:
+        raise IngestError("HTTP_ERROR", "HTTP %s" % status)
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise IngestError("PARSE_ERROR", "JSON 解析失败: %s" % exc)
+    if not isinstance(data, dict):
+        raise IngestError("PARSE_ERROR", "响应不是 JSON 对象")
+    return data
+
+
+def sync_his_air_view(store, cfg, source_id, now=None, payload=None):
+    """Read-only projection from his-airmonitor-view `/api/view` (uses upstream level/advice only)."""
+    s = cfg["sources"][source_id]
+    attempted_at = now or now_iso()
+    store.ensure_source(cfg, source_id)
+    try:
+        data = payload if payload is not None else _fetch_his_view_json(
+            s, "HIS_AM_TOKEN", timeout=int(s.get("timeout_s", 8)))
+        if not isinstance(data, dict):
+            raise IngestError("PARSE_ERROR", "air 视图响应不是对象")
+        air = data.get("air")
+        if not isinstance(air, dict):
+            raise IngestError("NO_DATA", "air 视图缺少 air（不编造快照）")
+        linkage = air.get("linkage") if isinstance(air.get("linkage"), dict) else {}
+        updated = attempted_at
+        if isinstance(air.get("source_ts"), (int, float)):
+            try:
+                updated = parse_dt(air.get("source_ts"))
+            except IngestError:
+                updated = attempted_at
+        items = []
+        for room, vals in air.items():
+            if room in ("source", "source_ts", "linkage") or not isinstance(vals, dict):
+                continue
+            metrics = {k: vals[k] for k in ("co2", "pm25", "temp", "level") if vals.get(k) is not None}
+            if not metrics:
+                continue
+            label = {"bedroom": "卧室"}.get(room, room)
+            parts = []
+            if "co2" in metrics: parts.append("CO2 %s" % metrics["co2"])
+            if "pm25" in metrics: parts.append("PM2.5 %s" % metrics["pm25"])
+            if "temp" in metrics: parts.append("温度 %s℃" % metrics["temp"])
+            if "level" in metrics: parts.append("等级 %s" % metrics["level"])
+            advice = linkage.get("advice")
+            if isinstance(advice, str) and advice.strip():
+                parts.append(advice.strip())
+            attrs = {"room": room, **metrics}
+            if isinstance(advice, str) and advice.strip():
+                attrs["advice"] = advice.strip()
+            items.append({
+                "source": source_id, "kind": s["kind"], "id": str(room),
+                "title": "%s空气" % label, "summary": "，".join(parts)[:120],
+                "status": "active", "start_at": None, "end_at": None,
+                "published_at": None, "updated_at": updated, "observed_at": attempted_at,
+                "expires_at": None, "tags": [], "attributes": attrs, "url": None,
+            })
+        if not items:
+            raise IngestError("NO_DATA", "air 视图无可用房间读数")
+        return store.ingest_snapshot(cfg, source_id, items, observed_at=attempted_at,
+                                     complete=True, exit_op="view_exit" if s.get("projection") else None)
+    except IngestError as exc:
+        store.record_source_failure(source_id, "%s: %s" % (exc.code, exc.message), attempted_at)
+        return {"ok": False, "source": source_id, "error": "%s: %s" % (exc.code, exc.message)}
+
+
+def sync_his_schedule_view(store, cfg, source_id, now=None, payload=None):
+    """Read-only projection from schedule-view `/api/schedule` (preserves view scope/semantics)."""
+    s = cfg["sources"][source_id]
+    attempted_at = now or now_iso()
+    store.ensure_source(cfg, source_id)
+    try:
+        data = payload if payload is not None else _fetch_his_view_json(
+            s, "HIS_VIEW_TOKEN", timeout=int(s.get("timeout_s", 8)))
+        raw_items = data.get("items")
+        if not isinstance(raw_items, list):
+            raise IngestError("PARSE_ERROR", "schedule 视图缺少 items 列表")
+        items = []
+        seen = set()
+        for raw in raw_items:
+            if not isinstance(raw, dict):
+                raise IngestError("INVALID_ITEM", "schedule 条目不是对象")
+            iid = str(raw.get("id") or "").strip()
+            title = str(raw.get("title") or "").strip()
+            if not iid or not title:
+                raise IngestError("INVALID_ITEM", "schedule 条目缺少 id/title")
+            if iid in seen:
+                raise IngestError("DUPLICATE_ID", "schedule 重复 id: %s" % iid)
+            seen.add(iid)
+            date_s = str(raw.get("date") or "").strip()
+            updated = attempted_at
+            if raw.get("updated_at"):
+                try:
+                    updated = parse_dt(raw.get("updated_at"))
+                except IngestError:
+                    updated = attempted_at
+            attrs = {k: raw[k] for k in ("date", "list", "status", "item_kind", "done")
+                     if raw.get(k) is not None}
+            summary = ("%s %s" % (date_s, title)).strip()[:120]
+            items.append({
+                "source": source_id, "kind": s["kind"], "id": iid,
+                "title": title, "summary": summary, "status": "active",
+                "start_at": None, "end_at": None, "published_at": None,
+                "updated_at": updated, "observed_at": attempted_at,
+                "expires_at": None, "tags": [], "attributes": attrs, "url": None,
+            })
+        meta = {}
+        if data.get("latest_seq") is not None:
+            meta["latest_seq"] = data.get("latest_seq")
+        return store.ingest_snapshot(cfg, source_id, items, observed_at=attempted_at,
+                                     complete=True,
+                                     exit_op="view_exit" if s.get("projection") else None,
+                                     source_meta=meta or None)
+    except IngestError as exc:
+        store.record_source_failure(source_id, "%s: %s" % (exc.code, exc.message), attempted_at)
+        return {"ok": False, "source": source_id, "error": "%s: %s" % (exc.code, exc.message)}
+
+
 def _tag_name(tag):
     return tag.rsplit("}", 1)[-1]
 
@@ -1437,6 +1579,10 @@ def sync_source(store, cfg, source_id, now=None):
         return sync_json_source(store, cfg, source_id, now=now)
     if s["connector"] == "rss_atom":
         return sync_rss_source(store, cfg, source_id, now=now)
+    if s["connector"] == "his_air_view":
+        return sync_his_air_view(store, cfg, source_id, now=now)
+    if s["connector"] == "his_schedule_view":
+        return sync_his_schedule_view(store, cfg, source_id, now=now)
     raise IngestError("CONFIG", "未知 connector %s" % s["connector"])
 
 
@@ -1513,6 +1659,25 @@ def _window_bounds(window, kind_cfg, time_field, now_dt_obj):
     return now_dt_obj - timedelta(days=n), now_dt_obj
 
 
+def _format_voice_value(value):
+    if isinstance(value, str):
+        s = value.strip()
+        if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$", s):
+            try:
+                dt = datetime.fromisoformat(s)
+                hm = "" if (dt.hour == 0 and dt.minute == 0) else " %02d:%02d" % (dt.hour, dt.minute)
+                return "%d月%d日%s" % (dt.month, dt.day, hm)
+            except ValueError:
+                pass
+        elif re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+            try:
+                d = date.fromisoformat(s)
+                return "%d月%d日" % (d.month, d.day)
+            except ValueError:
+                pass
+    return str(value)
+
+
 def _render_template(template, item):
     if not template:
         return ""
@@ -1521,7 +1686,7 @@ def _render_template(template, item):
         val = _get_item_path(item, path)
         if val is None:
             return ""
-        return str(val)
+        return _format_voice_value(val)
     out = PLACEHOLDER_RE.sub(repl, template)
     out = re.sub(r"[，,；;]{2,}", "，", out)
     out = re.sub(r"^(，|,|；|;)+|(，|,|；|;)+$", "", out)

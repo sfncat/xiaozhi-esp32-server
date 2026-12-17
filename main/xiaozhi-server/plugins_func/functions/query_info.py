@@ -39,13 +39,13 @@ QUERY_INFO_FUNCTION_DESC = {
     "type": "function",
     "function": {
         "name": "query_info",
-        "description": "查询 HIS 收录的展览、文章、资讯。问天气或控制设备时不要调用。",
+        "description": "查询 HIS 收录的展览、文章、资讯、空气、待办。问天气或控制设备时不要调用。",
         "parameters": {
             "type": "object",
             "properties": {
                 "category": {
                     "type": "string",
-                    "description": "类别，例如展览、文章",
+                    "description": "类别，如展览、文章、空气、待办",
                 },
                 "keyword": {
                     "type": "string",
