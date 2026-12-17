@@ -15,6 +15,7 @@
 | 6 | `airmonitor-base-prompt.txt`（新增）+ `airmonitor.config.example.yaml`（新增） | AirMonitor 专用提示词模板与配置样例 | `prompt_template` | 上游无此文件 | 起服务看日志加载的模板名 |
 | 7 | `piper-tts/server.py`（新增，本仓自研） | 本地 TTS 薄包装 + 文本归一化（`29℃` / `60%` 之类） | `PIPER_MODEL` | 不适用（非上游文件） | 测"29℃""60%"播报是否念对 |
 | 8 | `core/api/vision_handler.py` + `core/utils/image_utils.py`（新增） | 送 VLM 前把图等比缩到长边 ≤512（只缩不放），转 JPEG；原先是原图直送、只卡 5MB。实测 377×837 截图 334→118 视觉 token、prefill 5.2s→1.9s；4000×3000 手机照片约 11700 token（≈面积/1000），prefill 约 190s | `server.vision_max_side`（0=关闭） | 未修（上游无此预处理） | 发一张 4000×3000 图，看日志 `图片缩放 ... -> 长边≤512` 与端到端耗时是否回到 <5s |
+| 9 | `plugins_func/functions/query_info.py`（新增，本仓自研） | 固定语音只读入口：调 HIS InfoHub `/api/info/voice/answer`（Bearer 令牌从 env 读），按 HIS 模板返回 ≤500 字口语（RESPONSE）；不直连业务源、无副作用 | `plugins.query_info.base_url` / `token_env`（默认 `HIS_INFO_VOICE_TOKEN`）；需在 `Intent.function_call.functions` 列全 | 不适用（业务新增） | 在配置加 `query_info` 后问「最近有什么展览/文章/资讯」，看是否调 InfoHub 且回答非编造；未配令牌/InfoHub 不可达应回可读 ERROR。1.7B 评测见 `info-hub/EVAL-voice-1.7b-2026-12-17.md`（组合 78.6% 未达 85%，暂不启用现网） |
 
 ## 维护约定
 

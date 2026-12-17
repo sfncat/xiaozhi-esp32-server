@@ -226,4 +226,8 @@ dailystack-bridge/run/
 !his-console/config.example.json
 his-console/config.json
 his-console/run/
+# info-hub 旁路试点：样例配置/受控样例数据入库，运行态（DB/本地令牌）不入库
+!info-hub/config.example.json
+!info-hub/samples/*.json
+info-hub/run/
 audit/

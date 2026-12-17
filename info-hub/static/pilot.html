@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HIS InfoHub · 旁路试点</title>
+<style>
+  :root { color-scheme: dark; --bg:#0d1117; --card:#161b22; --line:#30363d; --fg:#e6edf3; --dim:#8b949e; --accent:#58a6ff; --ok:#3fb950; --warn:#d29922; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 system-ui,-apple-system,"Noto Sans SC",sans-serif; }
+  main { max-width:1080px; margin:24px auto; padding:0 16px 48px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--dim); margin-bottom:18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:end; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--dim); }
+  input, select, button { background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px 10px; font:inherit; }
+  input[type=password], input.wide { min-width:280px; flex:1; }
+  button { cursor:pointer; background:#1f6feb; border-color:#1f6feb; }
+  button.secondary { background:transparent; border-color:var(--line); color:var(--fg); }
+  .muted { color:var(--dim); font-size:12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:12px; }
+  .item { border:1px solid var(--line); border-radius:8px; padding:12px; background:#0d1117; }
+  .item h3 { margin:0 0 4px; font-size:15px; }
+  .item .meta { color:var(--dim); font-size:12px; margin-top:4px; }
+  .badge { display:inline-block; padding:1px 6px; border-radius:999px; font-size:11px; border:1px solid var(--line); color:var(--dim); margin-right:4px; }
+  .fresh-ok { color:var(--ok); border-color:var(--ok); }
+  .fresh-stale, .fresh-error, .fresh-never_synced { color:var(--warn); border-color:var(--warn); }
+  pre { white-space:pre-wrap; word-break:break-word; background:#0d1117; border:1px solid var(--line); border-radius:6px; padding:10px; font-size:12px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>HIS InfoHub · 旁路试点（只读）</h1>
+  <div class="sub">受控展览快照 + RSS 样例；不接生产、不真实推送。查询走通用只读列表契约与消费方白名单。</div>
+
+  <section class="card">
+    <div class="row">
+      <label>消费方令牌（Bearer，本地试点在 run/pilot.env）
+        <input id="token" type="password" class="wide" placeholder="粘贴 HIS_INFO_HB_TOKEN 或 HIS_INFO_CONSOLE_TOKEN">
+      </label>
+      <button id="save">保存并读取</button>
+      <button id="loadShadow" class="secondary">查看影子通知（console 令牌）</button>
+    </div>
+    <div class="muted" id="authMsg"></div>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <label>查询方式
+        <select id="mode">
+          <option value="preset:upcoming_exhibitions">预设：近期展览</option>
+          <option value="preset:recent_articles">预设：最近文章（已发布）</option>
+          <option value="preset:recent_collected">预设：最近收录文章</option>
+          <option value="query">自定义查询</option>
+        </select>
+      </label>
+      <label class="query-only hidden">kind
+        <input id="kind" placeholder="exhibition / article / 展览" size="16">
+      </label>
+      <label class="query-only hidden">关键词
+        <input id="q" placeholder="展览名称/摘要" size="20">
+      </label>
+      <label class="query-only hidden">window
+        <select id="window">
+          <option value="all">all</option>
+          <option value="upcoming_14d">upcoming_14d</option>
+          <option value="recent_7d">recent_7d</option>
+          <option value="today">today</option>
+        </select>
+      </label>
+      <label>limit <input id="limit" type="number" min="1" max="50" value="20" style="width:72px"></label>
+      <button id="run">查询</button>
+    </div>
+    <div class="muted" id="queryMsg"></div>
+  </section>
+
+  <section class="card">
+    <h2 style="font-size:15px;margin:0 0 8px">来源新鲜度</h2>
+    <div id="freshness" class="muted">尚未查询</div>
+  </section>
+
+  <section class="card">
+    <h2 style="font-size:15px;margin:0 0 8px">条目 <span id="count" class="muted"></span></h2>
+    <div id="items" class="grid"></div>
+  </section>
+
+  <section class="card hidden" id="shadowCard">
+    <h2 style="font-size:15px;margin:0 0 8px">影子通知（无生产副作用，仅 dry-run）</h2>
+    <div id="shadow"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const tokenEl = $('token');
+tokenEl.value = localStorage.getItem('his_info_token') || '';
+function setMsg(el, text, bad) { el.textContent = text; el.style.color = bad ? 'var(--warn)' : 'var(--dim)'; }
+async function api(path) {
+  const token = tokenEl.value.trim();
+  const res = await fetch(path, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((body.error && (body.error.code + ': ' + body.error.message)) || ('HTTP ' + res.status));
+  return body;
+}
+function escapeHtml(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function renderSourceRows(sources) {
+  const entries = Object.entries(sources || {});
+  if (!entries.length) return '<span class="muted">无可见来源</span>';
+  return entries.map(([sid, fr]) => {
+    const fields = [sid, fr.kind, fr.sync_mode, fr.state, fr.last_success_at ? ('last ok ' + fr.last_success_at) : '未同步'];
+    if (fr.health_note) fields.push(fr.health_note);
+    if (fr.scope_note) fields.push(fr.scope_note);
+    return '<div style="margin-bottom:6px"><span class="badge fresh-' + escapeHtml(fr.state) + '">' + escapeHtml(fr.state) + '</span>' + fields.map(escapeHtml).join(' · ') + '</div>';
+  }).join('');
+}
+function itemCard(it) {
+  const meta = [];
+  if (it.kind) meta.push('kind=' + it.kind);
+  if (it.start_at) meta.push('开始 ' + it.start_at);
+  if (it.end_at) meta.push('结束 ' + it.end_at);
+  if (it.published_at) meta.push('发布 ' + it.published_at);
+  if (it.observed_at) meta.push('首次观察 ' + it.observed_at);
+  const attrs = Object.entries(it.attributes || {}).map(([k, v]) => k + ': ' + v);
+  return '<div class="item">' +
+    '<span class="badge">' + escapeHtml(it.source) + '</span><span class="badge">' + escapeHtml(it.status) + '</span>' +
+    '<h3>' + escapeHtml(it.title) + '</h3>' +
+    '<div>' + escapeHtml(it.summary) + '</div>' +
+    (attrs.length ? '<div class="meta">' + attrs.map(escapeHtml).join(' · ') + '</div>' : '') +
+    (meta.length ? '<div class="meta">' + meta.map(escapeHtml).join(' · ') + '</div>' : '') +
+  '</div>';
+}
+async function runQuery() {
+  const mode = $('mode').value;
+  const limit = encodeURIComponent($('limit').value || '20');
+  let path;
+  if (mode.startsWith('preset:')) path = '/api/info/preset/' + encodeURIComponent(mode.slice(7)) + '?limit=' + limit;
+  else {
+    const p = new URLSearchParams();
+    ['kind', 'q', 'window'].forEach(k => { const v = $(k).value.trim(); if (v) p.set(k, v); });
+    p.set('limit', $('limit').value || '20');
+    path = '/api/info/query?' + p.toString();
+  }
+  try {
+    const data = await api(path);
+    setMsg($('queryMsg'), '查询成功：' + data.count + ' 条' + (data.truncated ? '（已截断，仅显示前 ' + data.count + ' 条）' : '') + ' · total=' + data.total, false);
+    $('freshness').innerHTML = renderSourceRows(data.sources);
+    $('count').textContent = '（' + data.count + ' 条' + (data.truncated ? '，truncated' : '') + '）';
+    $('items').innerHTML = data.items.map(itemCard).join('') || '<div class="muted">没有内容（或来源未同步/无权限）</div>';
+    localStorage.setItem('his_info_token', tokenEl.value.trim());
+  } catch (e) {
+    setMsg($('queryMsg'), '查询失败：' + e.message, true);
+  }
+}
+$('mode').addEventListener('change', () => {
+  document.querySelectorAll('.query-only').forEach(el => el.classList.toggle('hidden', $('mode').value !== 'query'));
+});
+$('save').addEventListener('click', () => { localStorage.setItem('his_info_token', tokenEl.value.trim()); setMsg($('authMsg'), '已保存到本机 localStorage 并查询', false); runQuery(); });
+$('run').addEventListener('click', runQuery);
+$('loadShadow').addEventListener('click', async () => {
+  try {
+    const data = await api('/api/info/shadow-notices');
+    $('shadowCard').classList.remove('hidden');
+    $('shadow').innerHTML = '<div class="muted">' + escapeHtml(data.note) + '</div>' + (data.intents.length ? data.intents.map(i =>
+      '<div class="item" style="margin-top:8px"><span class="badge">shadow</span><b>' + escapeHtml(i.title) + '</b>' +
+      '<div class="meta">' + escapeHtml(i.notice_id) + ' · level=' + escapeHtml(i.level) + ' · expires=' + escapeHtml(i.expires_at || '-') + '</div>' +
+      '<div class="meta">' + escapeHtml(i.body) + '</div></div>'
+    ).join('') : '<div class="muted" style="margin-top:8px">暂无影子通知</div>');
+  } catch (e) { setMsg($('authMsg'), '读取失败：' + e.message, true); }
+});
+runQuery();
+</script>
+</body>
+</html>

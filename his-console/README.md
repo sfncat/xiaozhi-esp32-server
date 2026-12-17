@@ -23,11 +23,12 @@ config.json ──► schema.py（校验/归一化）
 - **改展示**：`fields` 用路径表达式从 kind 的产出里挑值（如 `data.cursors.schedule.seq`），不用改代码。
 - **改能点的动作**：`actions` 声明 + `console.allow_actions` 全局白名单，两层同时满足才出现按钮。
 
-### 内置 kind（12 个）
+### 内置 kind（13 个）
 
 | kind | 接什么 | 动作 | 典型用途 |
 |---|---|---|---|
 | `dailystack_subscriber` | `subscriber.py --status` | `preview`（`--dry-run --once`） | DailyStack 订阅游标/事件 |
+| `info_hub` | HIS InfoHub `/health` + `/api/info/sources`（Bearer 管理令牌从 env 读） | —（只读 GET） | 旁路试点源新鲜度/条目数/健康（不推送） |
 | `notice_gateway` | HIS 通知出口的审计 / outbox / 价目表 | `probe` | 统一出口积压与上游可达 |
 | `http_endpoint` | 任意 HTTP 健康端点 | `probe` | HB、网关、外部业务服务 |
 | `tcp_port` | 任意 host:port | `probe` | 端口台账巡检 |
@@ -153,15 +154,16 @@ curl -s -o /dev/null -w "%{http_code}\n" http://192.168.5.100:10090/api/schema
 - 口令轮换：改 `/etc/his-console.env` 的 `HIS_CONSOLE_PASSWORD_HASH` 后重启 unit；旧的本地实例凭据在 `~/.config/his-console/env`（231 保留作回退）。
 - **裸 HTTP 只适合可信内网**：本页绑定 `0.0.0.0` 没有前置 HTTPS；上公网前必须加反代 TLS。
 - 小智语音在 vip100：**WS 10095 / piper 10096**（**OTA 10094 已关**，无 P4/C5；回用再启）。控制台的 `xiaozhi-http` 与 `mcp-catalog` 卡片已停用；插件目录用发布副本；`data/.mcp_server_settings.json` 未复制 → 卡片「未知（文件不存在）」，按 `muted` 处理，不算故障。
+- **InfoHub 旁路试点卡（2026-12-17）**：示例配置新增 `info-hub` 资源（`kind: info_hub`，`base_url http://127.0.0.1:10098`、`token_env HIS_INFO_CONSOLE_TOKEN`），只读展示 InfoHub 健康/来源 freshness/有效与总条目数；令牌只从 env 读、不回显，缺失为 `muted`（不算故障）；不改生产配置/不推送/不启停。生产部署若要显示该卡，需在受管 env 加 `HIS_INFO_CONSOLE_TOKEN`（console 管理令牌）并在实例 config 加资源。
 
 ## 6. 测试
 
 ```bash
 cd his-console
-../main/xiaozhi-server/.venv/bin/python -m pytest tests -q     # 22 passed
+../main/xiaozhi-server/.venv/bin/python -m pytest tests -q     # 28 passed
 ```
 
-覆盖：口令/会话签名；脱敏与 `--push` 剥离与路径表达式；配置校验（未知 kind / 分组 / 重复 id / 缺 spec / 未知字段）；示例配置 0 问题；`fields` 覆盖指标；单资源异常不影响整页；动作白名单；`script_dryrun` 剥 push；`dailystack` 只走 `--dry-run --once`；`notice_gateway` outbox 积压；kind 重名检查；服务端动作越权拒绝；**缺凭据不算故障**（MCP 配置不存在 / 共享目录缺 secret → `muted`，不报 `bad`）。
+覆盖：口令/会话签名；脱敏与 `--push` 剥离与路径表达式；配置校验（未知 kind / 分组 / 重复 id / 缺 spec / 未知字段）；示例配置 0 问题；`fields` 覆盖指标；单资源异常不影响整页；动作白名单；`script_dryrun` 剥 push；`dailystack` 只走 `--dry-run --once`；`notice_gateway` outbox 积压；`info_hub` 健康/来源表格/Bearer 头/令牌不回显/缺令牌 muted/401 warn；kind 重名检查；服务端动作越权拒绝；**缺凭据不算故障**（MCP 配置不存在 / 共享目录缺 secret → `muted`，不报 `bad`）。
 
 ## 7. 开发纪律
 

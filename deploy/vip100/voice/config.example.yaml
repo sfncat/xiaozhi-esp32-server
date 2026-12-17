@@ -54,11 +54,13 @@ prompt: |
   你是家庭空气监测设备的语音助手，说话简短自然，不啰嗦。
 prompt_template: airmonitor-base-prompt.txt
 
-# 只暴露天气工具，减少小模型工具选择干扰（handle_exit_intent 仍会自动加载；get_lunar 默认关闭）
+# 只暴露天气 + 固定只读信息查询（handle_exit_intent 仍会自动加载；get_lunar 默认关闭）
+# 注意：functions 是整个列表替换，不是追加（规范 §4.1 C1）
 Intent:
   function_call:
     functions:
       - get_weather
+      - query_info
 
 # 天气：本地走 AirMonitor 自有预报（web_server 每天定时拉彩云），外地城市仍走和风
 plugins:
@@ -68,3 +70,8 @@ plugins:
     airmonitor_location: 深圳市
     airmonitor_days: 2
     # 外地城市和风接口待补有效 api_key/api_host（当前共享 key 返回 401）
+  # 固定语音只读入口：旁路试点 InfoHub（localhost 候选 10098）；令牌只从环境变量读
+  query_info:
+    base_url: http://127.0.0.1:10098
+    token_env: HIS_INFO_VOICE_TOKEN
+    timeout: 5

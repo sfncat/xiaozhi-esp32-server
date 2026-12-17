@@ -1,0 +1,140 @@
+import json
+import os
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import adapters
+import kinds
+import schema
+
+HEALTH = {
+    "ok": True, "name": "his-info-hub", "version": "0.1.0-pilot",
+    "mode": "pilot-readonly", "server_time": "2026-12-17T09:00:00+08:00",
+}
+SOURCES = {
+    "ok": True,
+    "sources": [
+        {"id": "expo_pilot", "kind": "exhibition", "sync_mode": "snapshot",
+         "freshness": "ok", "last_success_at": "2026-12-17T09:00:00+08:00",
+         "age_s": 0, "health_note": None, "counts": {"active": 2, "total": 3}},
+        {"id": "engineering_news", "kind": "article", "sync_mode": "rolling_window",
+         "freshness": "stale", "last_success_at": "2026-12-17T08:00:00+08:00",
+         "age_s": 3600, "health_note": "quarantined 1 item(s)",
+         "scope_note": "已采集范围", "counts": {"active": 2, "total": 2}},
+    ],
+}
+
+
+def base_cfg():
+    return {
+        "console": {"title": "T", "allow_actions": [], "allow_write": False,
+                    "secret_envs": ["HIS_INFO_CONSOLE_TOKEN"]},
+        "groups": [{"id": "access", "name": "接入"}],
+        "resources": [{
+            "id": "info-hub", "name": "HIS InfoHub", "group": "access",
+            "kind": "info_hub", "enabled": True,
+            "spec": {"base_url": "http://unit-hub/", "token_env": "HIS_INFO_CONSOLE_TOKEN",
+                     "timeout": 2},
+        }],
+    }
+
+
+def _resp(url, **kw):
+    if url.endswith("/health"):
+        return {"ok": True, "status": 200, "latency_ms": 3,
+                "body": json.dumps(HEALTH, ensure_ascii=False)}
+    return {"ok": True, "status": 200, "latency_ms": 5,
+            "body": json.dumps(SOURCES, ensure_ascii=False)}
+
+
+class InfoHubKindTests(unittest.TestCase):
+    def test_ok_and_warn_paths_use_bearer_and_hide_token(self):
+        cfg = base_cfg()
+        with mock.patch.dict(os.environ, {"HIS_INFO_CONSOLE_TOKEN": "super-secret-token"}), \
+             mock.patch.object(adapters, "http_get", side_effect=_resp) as call:
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(call.call_count, 2)
+        health_call, sources_call = call.call_args_list
+        self.assertTrue(health_call.args[0].endswith("/health"))
+        self.assertTrue(sources_call.args[0].endswith("/api/info/sources"))
+        self.assertEqual(sources_call.kwargs["headers"]["Authorization"],
+                         "Bearer super-secret-token")
+        # stale 来源 → 整体 warn，但健康信息与表格完整
+        self.assertEqual(view["state"], "warn")
+        metrics = {m["label"]: m for m in view["metrics"]}
+        self.assertEqual(metrics["版本"]["value"], "0.1.0-pilot")
+        self.assertEqual(metrics["模式"]["value"], "pilot-readonly")
+        self.assertEqual(metrics["来源数"]["value"], 2)
+        self.assertEqual(metrics["正常来源"]["value"], 1)
+        self.assertIn("stale=1", metrics["待关注"]["value"])
+        table = [s for s in view["sections"] if s["type"] == "table"][0]
+        self.assertEqual(table["columns"][0], "来源")
+        self.assertEqual(table["rows"][0][0], "expo_pilot")
+        self.assertIn("2/3", table["rows"][0])
+        self.assertIn("quarantined", table["rows"][1][-1])
+        self.assertNotIn("super-secret-token", json.dumps(view, ensure_ascii=False))
+
+    def test_all_ok_is_ok(self):
+        cfg = base_cfg()
+        good = {"ok": True, "sources": [SOURCES["sources"][0]]}
+        def fake(url, **kw):
+            if url.endswith("/health"):
+                return {"ok": True, "status": 200, "latency_ms": 2,
+                        "body": json.dumps(HEALTH, ensure_ascii=False)}
+            return {"ok": True, "status": 200, "latency_ms": 2,
+                    "body": json.dumps(good, ensure_ascii=False)}
+        with mock.patch.dict(os.environ, {"HIS_INFO_CONSOLE_TOKEN": "tok"}), \
+             mock.patch.object(adapters, "http_get", side_effect=fake):
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "ok")
+        self.assertIn("InfoHub 0.1.0-pilot", view["detail"])
+
+    def test_missing_token_is_muted_and_skips_sources(self):
+        cfg = base_cfg()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HIS_INFO_CONSOLE_TOKEN", None)
+            with mock.patch.object(adapters, "http_get", side_effect=_resp) as call:
+                view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(view["state"], "muted")
+        self.assertIn("HIS_INFO_CONSOLE_TOKEN", view["detail"])
+        metrics = {m["label"]: m for m in view["metrics"]}
+        self.assertEqual(metrics["令牌"]["value"], "未配置")
+
+    def test_health_failure_is_bad(self):
+        cfg = base_cfg()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HIS_INFO_CONSOLE_TOKEN", None)
+            with mock.patch.object(adapters, "http_get", return_value={
+                    "ok": False, "status": 0, "latency_ms": 1, "body": "connection refused"}):
+                view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "bad")
+        self.assertIn("健康检查失败", view["detail"])
+
+    def test_sources_auth_failure_is_warn_not_crash(self):
+        cfg = base_cfg()
+        def fake(url, **kw):
+            if url.endswith("/health"):
+                return {"ok": True, "status": 200, "latency_ms": 2,
+                        "body": json.dumps(HEALTH, ensure_ascii=False)}
+            return {"ok": False, "status": 401, "latency_ms": 2,
+                    "body": "unauthorized super-secret"}
+        with mock.patch.dict(os.environ, {"HIS_INFO_CONSOLE_TOKEN": "super-secret"}), \
+             mock.patch.object(adapters, "http_get", side_effect=fake):
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "warn")
+        self.assertIn("源列表", view["detail"])
+        self.assertNotIn("super-secret", json.dumps(view, ensure_ascii=False))
+
+    def test_example_config_validates_and_has_info_hub(self):
+        cfg = schema.load(str(Path(__file__).resolve().parent.parent / "config.example.json"))
+        errors = schema.validate(cfg)
+        self.assertEqual(errors, [])
+        self.assertIsNotNone(kinds.get("info_hub"))
+        ids = {r["id"] for r in cfg["resources"]}
+        self.assertIn("info-hub", ids)
+
+
+if __name__ == "__main__":
+    unittest.main()

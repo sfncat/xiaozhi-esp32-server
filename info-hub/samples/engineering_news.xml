@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Engineering News（受控 RSS 试点样例）</title>
+    <link>https://example.org/news</link>
+    <description>HIS InfoHub pilot controlled RSS sample; not a real feed</description>
+    <item>
+      <guid isPermaLink="false">news-001</guid>
+      <title>HIS InfoHub 旁路试点启动</title>
+      <link>https://example.org/news/1</link>
+      <description>统一只读查询与通用消费验证开始，不接生产、不真实推送。</description>
+      <pubDate>Thu, 17 Dec 2026 08:00:00 +0800</pubDate>
+    </item>
+    <item>
+      <guid isPermaLink="false">news-002</guid>
+      <title>展览快照样例说明</title>
+      <link>https://example.org/news/2</link>
+      <description>受控展览快照包含稳定记录 ID、时间与字段映射示例。</description>
+      <pubDate>Wed, 16 Dec 2026 09:30:00 +0800</pubDate>
+    </item>
+    <item>
+      <title>无稳定 ID 的条目（隔离样例）</title>
+      <description>缺少 guid 和 link，应被隔离并报健康异常，不进入查询结果。</description>
+      <pubDate>Wed, 16 Dec 2026 10:00:00 +0800</pubDate>
+    </item>
+  </channel>
+</rss>

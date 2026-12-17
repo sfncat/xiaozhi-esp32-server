@@ -21,7 +21,8 @@
       "HB_NOTICE_TOKEN",
       "FEISHU_APP_ID",
       "FEISHU_APP_SECRET",
-      "XIAOZHI_MANAGER_SECRET"
+      "XIAOZHI_MANAGER_SECRET",
+      "HIS_INFO_CONSOLE_TOKEN"
     ]
   },
   "groups": [
@@ -194,9 +195,24 @@
           "FEISHU_APP_ID",
           "FEISHU_APP_SECRET",
           "XIAOZHI_MANAGER_SECRET",
+          "HIS_INFO_CONSOLE_TOKEN",
           "HIS_CONSOLE_PASSWORD_HASH",
           "HIS_CONSOLE_SESSION_SECRET"
         ]
+      }
+    },
+    {
+      "id": "info-hub",
+      "name": "HIS InfoHub 旁路试点",
+      "group": "access",
+      "kind": "info_hub",
+      "enabled": true,
+      "tags": ["InfoHub", "只读试点"],
+      "note": "旁路只读：健康/来源新鲜度/条目数；不接生产推送（本地默认 10098）",
+      "spec": {
+        "base_url": "http://127.0.0.1:10098",
+        "token_env": "HIS_INFO_CONSOLE_TOKEN",
+        "timeout": 5
       }
     }
   ]
