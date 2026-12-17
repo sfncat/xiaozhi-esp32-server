@@ -150,4 +150,4 @@ RAPIDOCR_TEST_BASE=http://192.168.5.222:20003 .venv/bin/python test_server.py   
 
 - ~~服务还没常驻化~~ → **已完成**：`hif-ocr.service`（222，`:20003`），日志 `logs/server.log`，参数在 `conf/server.env`；端口待登进 230 的 `/etc/ha-ports.registry`
 - **默认档 small-gpu 的 det 限尺寸（`max/736`）只在字体样本上验证过**，密排 UI 小字未测（规划 P1；CALL.md 里 231 的 6.7s 密排样本口径本轮未复测）——**未过前不建议把 222 的 20003 当唯一 OCR**
-- 文档 `docs/design/route50-gpu-ai-capability-2026-12-10.md` §6.2 写的 `rapidocr-onnxruntime` 是旧包（只到 v4），§8.2 / §8.4 两条待办已被本目录实测覆盖，**待回填**
+- 文档 `docs/design/history/route50-gpu-ai-capability-2026-12-10.md` §6.2 写的 `rapidocr-onnxruntime` 是旧包（只到 v4），§8.2 / §8.4 两条待办已被本目录实测覆盖，**待回填**；222 当前部署状态以 `docs/design/222模型层部署真值.md` 为准

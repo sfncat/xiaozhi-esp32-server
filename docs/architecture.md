@@ -42,14 +42,14 @@ HomeInfoServer = 家庭信息中枢。四个环节对应四种动作，**入口�
 | **HIS schedule-view** | **10091**（vip100 / home-a，原 10069@231） | **HIS 侧日程/待买只读视图**：折叠 `dailystack-bridge` 事件流，口径在服务端做完 | 只读 |
 | **DailyStack（日程/待办）** | 10052（VIP `192.168.5.100`，勿写 230） | 日程与待办的**唯一来源**，只读；契约见 `docs/design/dailystack-日程待办接入.md` | **只读**（写回会撞它的同步层，另议） |
 | homebrief panel | 10060 | 屏端展示、通知卡片 | 读多；写 = 屏端行为 |
-| framestory sync / fsembed | 10054 / 10055 | 照片元数据、文本/图像向量检索 | 检索只读 |
+| framestory sync / fsembed | 10054 / **222:20004（CLIP）/ 222:20005（人脸）** | 照片元数据、文本/图像向量检索、人脸检测聚类；231 旧 `10055` 已停；见 `docs/design/222模型层部署真值.md` | 检索只读（代码/索引真值归 FS） |
 | HomeMediaServer | 10051 | 媒体库检索 | 读多；`/api/scan` 重 IO |
 | control | 10065 | 场景与设备（真实开关电视/功放） | **物理世界写入最重** |
 | netinv / ha-toolkit | 10059 / 10050 | 网络资产、全网开关 | 写改 yaml / 全网级开关（C 级） |
 | OCR（RapidOCR） | **222:20003**（REST `/ocr` + MCP `/mcp` 同端口） | 图片取字，走 REST 不走 MCP；**全家族唯一入口**，58/231 原 `:10201` 已于 2026-12-13 停 | 纯计算 |
 | 推理端点 | 58381 / 58382 | L3 兜底 / VLM 看图 | 纯推理 |
 | ollama（231） | 11434 | **已停用**（2026-12-15 09:31 起 inactive；语音 LLM 已改走 222:20001） | — |
-| **route50 推理机（规划）** | 11434 | 重装后接走 L2 小模型，让 L2 不再依赖 231；OCR 已定 222:20003，不随迁；见 `docs/design/route50-部署形态规划.md` | 读 |
+| **222 模型层（现役）** | 20001–20005 | 20001 LLM-1.7B / 20002 LLM-0.6B / 20003 OCR / 20004 fsembed CLIP / 20005 fsembed 人脸；见 `docs/design/222模型层部署真值.md` | 纯推理（只读） |
 | xiaozhi | **10095 WS**（vip100 / home-a=230，2026-12-15 迁入；OTA 10094 已关） | 本仓主体；当前只有 Pi（显示端，连 HB 10060，不走语音端口）；P4/C5 回用时再开 10094，LLM = 222:20001 | — |
 | piper TTS | 10096（vip100 / home-a） | 本地 TTS，voiceserver 的 `TTS.PiperTTS.api_url` 指 `127.0.0.1:10096` | — |
 | HIS voice-ctl | 10097（vip100 / home-a） | S3 语音开关：起停本机 voiceserver/piper（`X-Voice-Token`）；LLM 在 222，不管理 ollama | 写 = 启停本机 unit |

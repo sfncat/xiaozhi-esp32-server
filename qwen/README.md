@@ -2,11 +2,11 @@
 
 > **真值位置**：部署件（参数 + unit + 落地脚本）的仓库真值是本目录。
 > 实际运行在 **222（`linux222`）的 `/home/kali/runspace/hif_models/`**——权重、二进制、日志只在那侧，不入库。
-> **决策记录**在 `docs/design/222模型层端口与runspace规划-2026-12-13.md`（端口/目录/验收）与 `docs/design/模型部署计划-2026-12-13.md`（四机分工/资源账）。本目录只负责「怎么装、怎么改、怎么回滚」。
+> **现状唯一真值**：`docs/design/222模型层部署真值.md`（端口/unit/配置/资源账/FS 模型）。本目录只负责「怎么装、怎么改、怎么回滚」；旧决策与实测记录在 `docs/design/history/`（只作历史参考）。
 >
 > **范围边界**：这里管 **Qwen3-1.7B（:20001）、Qwen3-0.6B（:20002）、Qwen3-VL-4B（:20005）三个 llama-server**。
 > OCR 在 `rapidocr/`（自己的子项目，:20003）；CLIP 嵌入与待做的人脸在 fsembed（:20004，代码来自 231，尚未独立入库）。
-> **20005 只在 231 落地**（CPU-only、默认停、默认不 enable）；222 侧不装 —— 看图问答的主力仍是 58。
+> **20005 只在 231 落地**（CPU-only、默认停、默认不 enable）；222 侧不装 VLM —— 看图问答的主力仍是 58。**注意：222 的 20005 自 2026-12-14 起是 fsembed 人脸生产实例，与 231 的 VLM 20005 不是同一个服务**（见 `docs/design/222模型层部署真值.md`）。
 
 ## 开发纪律
 
@@ -140,8 +140,8 @@ sudo systemctl daemon-reload && sudo systemctl restart hif-llm-17b
 
 | 要查什么 | 看哪 |
 |---|---|
-| 200xx 端口为什么这么分、runspace 树、四条 migration、§6 七条硬规矩、§11 验收 | `docs/design/222模型层端口与runspace规划-2026-12-13.md` |
-| 四机分工、为什么 222 包日常档、显存/内存账、CLIP 落位 | `docs/design/模型部署计划-2026-12-13.md` |
+| 200xx 端口/模型/显存账/现状 | `docs/design/222模型层部署真值.md` |
+| 历史规划与决策记录（只作参考） | `docs/design/history/222模型层端口与runspace规划-2026-12-13.md`、`docs/design/history/模型部署计划-2026-12-13.md` |
 | 222 上四个 unit 的整体运维（含 OCR / fsembed） | 222 的 `$HIF_ROOT/README.md`（部署侧运维手册，不在仓库） |
 
 ## 八、231 预置态：装全了，一个都不启动（2026-12-14）
