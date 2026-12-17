@@ -82,11 +82,13 @@ async def query_info(
         return _error_reply("信息查询还没配置好，暂时查不了。")
 
     params = {}
-    if isinstance(category, str) and category.strip():
-        params["kind"] = category.strip()
+    cat = category.strip() if isinstance(category, str) else ""
+    if cat:
+        params["kind"] = cat
     if isinstance(keyword, str) and keyword.strip():
         kw = keyword.strip()
-        if kw not in _FILLER_KEYWORDS:
+        # 模型常把类别名/时间词重复填进 keyword；对已限定 kind 的查询这是噪声
+        if kw not in _FILLER_KEYWORDS and kw != cat:
             params["q"] = kw
     if not params:
         return _error_reply("请告诉我想查哪类信息，比如展览或文章。")

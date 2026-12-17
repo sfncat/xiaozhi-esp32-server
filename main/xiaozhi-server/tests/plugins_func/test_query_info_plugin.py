@@ -157,6 +157,11 @@ async def test_filler_time_keyword_is_dropped_not_sent_as_q(monkeypatch, fake_ht
     assert fake_http.requests[0]["params"] == {"kind": "展览"}
 
     fake_http.requests = []
+    res = await query_module.query_info(_conn(), category="空气", keyword="空气")
+    assert res.action == Action.RESPONSE
+    assert fake_http.requests[0]["params"] == {"kind": "空气"}
+
+    fake_http.requests = []
     res = await query_module.query_info(_conn(), category="展览", keyword="城市摄影")
     assert res.action == Action.RESPONSE
     assert fake_http.requests[0]["params"] == {"kind": "展览", "q": "城市摄影"}
