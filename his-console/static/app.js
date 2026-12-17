@@ -9,6 +9,7 @@ const state = {
   group: null,
   filter: "",
   outputs: {},
+  settingsOpen: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -47,6 +48,7 @@ function showLogin(message) {
   $("app").classList.add("hidden");
   $("login").classList.remove("hidden");
   $("login-error").textContent = message || "";
+  state.settingsOpen = false;
   $("password").focus();
 }
 
@@ -60,12 +62,17 @@ function showApp() {
 function renderNav() {
   const groups = state.schema.groups || [];
   $("nav").innerHTML = groups.map((group) => `
-    <button type="button" class="nav__item${group.id === state.group ? " is-active" : ""}"
-            data-group="${esc(group.id)}" aria-current="${group.id === state.group ? "page" : "false"}">
+    <button type="button" class="nav__item${!state.settingsOpen && group.id === state.group ? " is-active" : ""}"
+            data-group="${esc(group.id)}" aria-current="${!state.settingsOpen && group.id === state.group ? "page" : "false"}">
       ${icon("layers")}
       <span class="nav__label">${esc(group.name)}</span>
       <span class="nav__count">${esc(group.count)}</span>
-    </button>`).join("");
+    </button>`).join("") + `
+    <button type="button" class="nav__item nav__item--settings${state.settingsOpen ? " is-active" : ""}"
+            data-settings="1" aria-current="${state.settingsOpen ? "page" : "false"}">
+      ${icon("settings")}
+      <span class="nav__label">设置</span>
+    </button>`;
   $("brand-title").textContent = state.schema.title || "HIS 管理控制台";
   $("brand-sub").textContent = state.schema.subtitle || "";
   document.title = (state.schema.title || "HIS 管理控制台");
@@ -197,6 +204,19 @@ function renderSummaryTable() {
 }
 
 function renderView() {
+  const settings = state.settingsOpen;
+  $("settings-panel").classList.toggle("hidden", !settings);
+  $("kpis").classList.toggle("hidden", settings);
+  $("cards").classList.toggle("hidden", settings);
+  $("empty").classList.toggle("hidden", settings || (state.view.resources || []).filter(matchFilter).length > 0);
+  $("config-health").classList.toggle("hidden", settings || !((state.schema && state.schema.errors) || []).length);
+  $("search-box").classList.toggle("hidden", settings);
+  $("refresh").classList.toggle("hidden", settings);
+  if (settings) {
+    $("view-title").textContent = "设置";
+    $("view-note").textContent = "管理口令与系统选项";
+    return;
+  }
   const group = groupById(state.group);
   $("view-title").textContent = group ? group.name : "总览";
   $("view-note").textContent = group ? (group.note || "") : "";
@@ -274,16 +294,58 @@ $("login-form").addEventListener("submit", async (event) => {
 
 $("logout").addEventListener("click", async () => {
   await api("/api/logout", { method: "POST", body: "{}" }).catch(() => {});
-  state.schema = null; state.view = null; state.outputs = {};
+  state.schema = null; state.view = null; state.outputs = {}; state.settingsOpen = false;
   showLogin("");
 });
 
 $("nav").addEventListener("click", async (event) => {
   const button = event.target.closest(".nav__item");
   if (!button) return;
+  if (button.dataset.settings) {
+    state.settingsOpen = true;
+    renderNav();
+    renderView();
+    $("current-password").focus();
+    return;
+  }
+  state.settingsOpen = false;
   state.group = button.dataset.group;
   renderNav();
   await loadView(false).catch((exc) => { if (exc.message !== "unauthorized") $("cards").innerHTML = `<p class="tiny">${esc(exc.message)}</p>`; });
+});
+
+$("password-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const current = $("current-password").value;
+  const next = $("new-password").value;
+  const confirm = $("confirm-password").value;
+  const message = $("password-message");
+  message.textContent = "";
+  message.className = "settings__msg";
+  if (!current || !next) { message.textContent = "当前口令和新口令都必须填写"; message.classList.add("is-error"); return; }
+  if (next.length < 8 || next.length > 128) { message.textContent = "新口令长度需在 8–128 位之间"; message.classList.add("is-error"); return; }
+  if (next !== confirm) { message.textContent = "两次输入的新口令不一致"; message.classList.add("is-error"); return; }
+  if (next === current) { message.textContent = "新口令不能与当前口令相同"; message.classList.add("is-error"); return; }
+  const button = event.submitter || event.target.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    await api("/api/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: current, new_password: next }),
+    });
+    $("current-password").value = "";
+    $("new-password").value = "";
+    $("confirm-password").value = "";
+    message.textContent = "口令已更新，下次登录请使用新口令";
+    message.classList.add("is-ok");
+  } catch (exc) {
+    if (exc.message !== "unauthorized") {
+      message.textContent = "修改失败：" + exc.message;
+      message.classList.add("is-error");
+    }
+  } finally {
+    button.disabled = false;
+  }
 });
 
 $("refresh").addEventListener("click", async () => {

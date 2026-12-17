@@ -241,6 +241,95 @@ class KindTests(unittest.TestCase):
 
 
 class ServerTests(unittest.TestCase):
+    def test_password_override_takes_precedence_and_errors_are_muted(self):
+        import console_server
+        with tempfile.TemporaryDirectory() as tmp:
+            override = Path(tmp) / "console_password.json"
+            hashed = auth.hash_password("override-pass", iterations=1000)
+            override.write_text(json.dumps({"hash": hashed}), encoding="utf-8")
+            cfg = base_cfg([])
+            server = console_server.ConsoleServer(("127.0.0.1", 0), console_server.ConsoleHandler, cfg,
+                                                  config_path=str(Path(tmp) / "config.json"))
+            try:
+                with mock.patch.dict(os.environ, {auth.PASSWORD_ENV: "env-hash"}):
+                    self.assertEqual(console_server._password_hash(server), hashed)
+                    self.assertTrue(console_server._env_ready(server) == [auth.SECRET_ENV]
+                                    or auth.SECRET_ENV in console_server._env_ready(server))
+                override.write_text("{bad-json", encoding="utf-8")
+                self.assertIsNone(console_server._read_override_hash(override))
+                with mock.patch.dict(os.environ, {auth.PASSWORD_ENV: "env-hash"}):
+                    self.assertEqual(console_server._password_hash(server), "env-hash")
+            finally:
+                server.server_close()
+
+    def _http(self, port, method, path, body=None, cookie=None):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        payload = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"}
+        if cookie:
+            headers["Cookie"] = cookie
+        try:
+            conn.request(method, path, body=payload, headers=headers)
+            response = conn.getresponse()
+            data = response.read().decode("utf-8")
+            return response.status, data, response.getheader("Set-Cookie")
+        finally:
+            conn.close()
+
+    def test_password_change_endpoint_updates_override_and_audits(self):
+        import console_server
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg = base_cfg([])
+            cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+            old_hash = auth.hash_password("old-pass-1", iterations=1000)
+            env = {auth.PASSWORD_ENV: old_hash, auth.SECRET_ENV: "unit-secret"}
+            server = console_server.ConsoleServer(("127.0.0.1", 0), console_server.ConsoleHandler, cfg,
+                                                  config_path=str(cfg_path))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            with mock.patch.dict(os.environ, env):
+                thread.start()
+                try:
+                    port = server.server_address[1]
+                    status, _, cookie = self._http(port, "POST", "/api/login", {"password": "old-pass-1"})
+                    self.assertEqual(status, 200)
+                    cookie = cookie.split(";", 1)[0]
+                    status, body, _ = self._http(port, "POST", "/api/password",
+                                                 {"current_password": "wrong", "new_password": "new-pass-1"},
+                                                 cookie)
+                    self.assertEqual(status, 400)
+                    self.assertIn("当前口令错误", body)
+                    status, body, _ = self._http(port, "POST", "/api/password",
+                                                 {"current_password": "old-pass-1", "new_password": "short"},
+                                                 cookie)
+                    self.assertEqual(status, 400)
+                    status, body, _ = self._http(port, "POST", "/api/password",
+                                                 {"current_password": "old-pass-1", "new_password": "new-pass-1"},
+                                                 cookie)
+                    self.assertEqual(status, 200)
+                    override = Path(tmp) / "console_password.json"
+                    self.assertTrue(override.is_file())
+                    self.assertEqual(override.stat().st_mode & 0o777, 0o600)
+                    self.assertTrue(auth.verify_password(
+                        "new-pass-1", json.loads(override.read_text(encoding="utf-8"))["hash"]))
+                    status, _, _ = self._http(port, "POST", "/api/login", {"password": "old-pass-1"})
+                    self.assertEqual(status, 401)
+                    status, _, _ = self._http(port, "POST", "/api/login", {"password": "new-pass-1"})
+                    self.assertEqual(status, 200)
+                    audit = Path(tmp) / "state" / "console-audit.log"
+                    text = audit.read_text(encoding="utf-8")
+                    self.assertIn("password.change", text)
+                    self.assertIn("bad_current", text)
+                    self.assertNotIn("old-pass-1", text)
+                    self.assertNotIn("new-pass-1", text)
+                    self.assertNotIn("pbkdf2_sha256", text)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=2)
+
     def test_run_action_rejects_action_outside_whitelist(self):
         import console_server
 

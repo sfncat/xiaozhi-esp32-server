@@ -14,6 +14,7 @@ import getpass
 import json
 import os
 import sys
+import tempfile
 import time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,8 +36,39 @@ STATIC_TYPES = {
 }
 
 
-def _env_ready():
-    return [name for name in (auth.PASSWORD_ENV, auth.SECRET_ENV) if not os.environ.get(name)]
+PASSWORD_FILE_NAME = "console_password.json"
+MIN_PASSWORD_LEN = 8
+MAX_PASSWORD_LEN = 128
+
+
+def _read_override_hash(path):
+    if not path or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        value = data.get("hash") if isinstance(data, dict) else None
+        if isinstance(value, str) and value.startswith("pbkdf2_sha256$") and len(value.split("$")) == 4:
+            return value
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
+def _password_hash(server=None):
+    """本地改密文件优先（<config dir>/console_password.json，600），否则回退 env。"""
+    override = _read_override_hash(getattr(server, "password_file", None))
+    if override:
+        return override
+    return os.environ.get(auth.PASSWORD_ENV, "")
+
+
+def _env_ready(server=None):
+    missing = []
+    if not _password_hash(server):
+        missing.append(auth.PASSWORD_ENV)
+    if not os.environ.get(auth.SECRET_ENV):
+        missing.append(auth.SECRET_ENV)
+    return missing
 
 
 def _send_json(handler, status, payload):
@@ -70,7 +102,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         )
 
     def _require_auth(self):
-        missing = _env_ready()
+        missing = _env_ready(self.server)
         if missing:
             _send_json(self, 503, {"error": "未配置登录环境变量", "missing": missing})
             return None
@@ -78,6 +110,31 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             _send_json(self, 401, {"error": "未登录"})
             return None
         return True
+
+    def _audit(self, action, detail, result, ok=True):
+        """持久审计（时间 + 来源/经手 + 动作/参数 + 结果；失败也记，不含口令/hash）。"""
+        path = getattr(self.server, "audit_log", None)
+        if not path:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            record = {
+                "ts": adapters.now_iso(),
+                "actor": self._session_user() or "admin",
+                "ip": self.client_address[0] if self.client_address else None,
+                "action": action,
+                "detail": detail,
+                "result": result,
+                "ok": bool(ok),
+            }
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except OSError:
+            pass
 
     def _read_json(self):
         try:
@@ -122,7 +179,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self._serve_static(path[len("/static/"):])
             return
         if path == "/api/session":
-            missing = _env_ready()
+            missing = _env_ready(self.server)
             user = None if missing else self._session_user()
             _send_json(self, 200, {
                 "authenticated": bool(user),
@@ -161,13 +218,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         cfg = self.server.cfg
 
         if path == "/api/login":
-            missing = _env_ready()
+            missing = _env_ready(self.server)
             if missing:
                 _send_json(self, 503, {"error": "未配置登录环境变量", "missing": missing})
                 return
             password = self._read_json().get("password")
             if not isinstance(password, str) or not auth.verify_password(
-                password, os.environ[auth.PASSWORD_ENV]
+                password, _password_hash(self.server)
             ):
                 _send_json(self, 401, {"error": "口令错误"})
                 return
@@ -200,6 +257,53 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(b'{"ok":true}')
                 return
+            if path == "/api/password":
+                body = self._read_json()
+                current = body.get("current_password")
+                new_password = body.get("new_password")
+                if (not isinstance(current, str) or not isinstance(new_password, str)
+                        or not current or not new_password):
+                    self._audit("password.change", {"reason": "bad_input"}, "failed", ok=False)
+                    _send_json(self, 400, {"error": "当前口令和新口令都必须填写"})
+                    return
+                if len(new_password) < MIN_PASSWORD_LEN or len(new_password) > MAX_PASSWORD_LEN:
+                    self._audit("password.change", {"reason": "bad_length"}, "failed", ok=False)
+                    _send_json(self, 400, {"error": "新口令长度需在 %d..%d 之间" % (
+                        MIN_PASSWORD_LEN, MAX_PASSWORD_LEN)})
+                    return
+                if not auth.verify_password(current, _password_hash(self.server)):
+                    self._audit("password.change", {"reason": "bad_current"}, "failed", ok=False)
+                    _send_json(self, 400, {"error": "当前口令错误"})
+                    return
+                if new_password == current:
+                    self._audit("password.change", {"reason": "same_as_current"}, "failed", ok=False)
+                    _send_json(self, 400, {"error": "新口令不能与当前口令相同"})
+                    return
+                target = getattr(self.server, "password_file", None)
+                if target is None:
+                    _send_json(self, 500, {"error": "未配置文件保存位置"})
+                    return
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".pcw-", suffix=".tmp")
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                            json.dump({"hash": auth.hash_password(new_password),
+                                       "updated_at": adapters.now_iso()}, fh, ensure_ascii=False)
+                            fh.flush()
+                            os.fsync(fh.fileno())
+                        os.chmod(tmp, 0o600)
+                        os.replace(tmp, target)
+                    finally:
+                        if os.path.exists(tmp):
+                            os.unlink(tmp)
+                except OSError as exc:
+                    self._audit("password.change", {"reason": "write_failed"}, "failed", ok=False)
+                    _send_json(self, 500, {"error": "口令保存失败：" + adapters.redact(exc, cfg)})
+                    return
+                self._audit("password.change", {"file": str(target)}, "ok", ok=True)
+                _send_json(self, 200, {"ok": True})
+                return
             if path.startswith("/api/action/"):
                 parts = [p for p in path[len("/api/action/"):].split("/") if p]
                 if len(parts) != 2:
@@ -215,11 +319,14 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 class ConsoleServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, handler, cfg):
+    def __init__(self, address, handler, cfg, config_path=None):
         super().__init__(address, handler)
         self.cfg = cfg
         self.cache = {}
         self.cache_seconds = int((cfg.get("console") or {}).get("cache_seconds", 8))
+        base_dir = Path(config_path).resolve().parent if config_path else (ROOT / "run")
+        self.password_file = base_dir / PASSWORD_FILE_NAME
+        self.audit_log = base_dir / "state" / "console-audit.log"
 
     def ctx(self):
         return {"cfg": self.cfg, "console": self.cfg.get("console") or {},
@@ -316,6 +423,7 @@ def main(argv=None):
          int((cfg.get("console") or {}).get("port", 10070))),
         ConsoleHandler,
         cfg,
+        config_path=args.config,
     )
     bind, port = server.server_address[:2]
     print("his-console listening on {}:{}".format(bind, port), file=sys.stderr)

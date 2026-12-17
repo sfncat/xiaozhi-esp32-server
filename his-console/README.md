@@ -78,6 +78,7 @@ config.json ──► schema.py（校验/归一化）
 | 订阅 | `dailystack-bridge --status`、`events.jsonl`、`audit.log` | 游标/事件数/尾部；`--dry-run --once` 试跑 | 不重置游标、不启停 unit |
 | 推送 | 通知出口审计/outbox/价目表、网关 `/health`、脚本 dry-run | 看积压、预览载荷、日志 | **不真推**（无 `push=1`、无 `--push`） |
 | 接入 | 插件源码 AST、MCP 配置、共享目录、端口、凭据 | 名单 / 服务 / 可达 / 存在性 | 不显示凭据值、不在线改配置 |
+| 设置 | 侧栏底部「设置」菜单 | **修改管理口令**（验证当前口令，落 600 override 文件 + 审计） | 不展示/不导出任何凭据值 |
 
 统一事件层（DuckDB + markdown）**仍未实现**；本页直接读各源现状，不伪装成统一事件库。
 
@@ -99,7 +100,8 @@ config.json ──► schema.py（校验/归一化）
 | GET | `/api/schema` | 分组、资源、kind 清单、配置体检结果 |
 | GET | `/api/view?group=&refresh=1` | 视图模型（服务端 8s 缓存，`refresh=1` 绕过） |
 | POST | `/api/action/<resource>/<action>` | 只跑白名单内只读动作 |
-| GET | `/api/session` · POST `/api/login` · `/api/logout` | 会话（HttpOnly + SameSite=Lax） |
+| POST | `/api/password` | 需登录：`{current_password,new_password}` 改管理口令（8–128 位，写 `<config 目录>/console_password.json` 600，优先于 env hash；审计写 `<config 目录>/state/console-audit.log`，不记口令/hash） |
+| GET | `/api/session` · POST `/api/login` · POST `/api/logout` | 会话（HttpOnly + SameSite=Lax） |
 
 ## 5. 运行
 
@@ -136,7 +138,7 @@ bash his-console/scripts/local-up.sh
 | 代码 | `…/his-console/`（`git archive HEAD` 发布副本，含 `static/`） |
 | 实例配置 | `…/instances/his-console/config.json`（`bind 0.0.0.0`、`port 10090`） |
 | unit | `his-console.service`（`User=kali`、`EnvironmentFile=/etc/his-console.env`），`active` + `enabled` |
-| 凭据 | `/etc/his-console.env`（600 root:root）：口令 hash、会话密钥、`HIS_DAILYSTACK_TOKEN`、`HB_NOTICE_TOKEN`、`FEISHU_APP_*` |
+| 凭据 | `/etc/his-console.env`（600 root:root）：口令 hash、会话密钥、`HIS_DAILYSTACK_TOKEN`、`HB_NOTICE_TOKEN`、`FEISHU_APP_*`；页面「设置 → 修改管理口令」写 `instances/his-console/console_password.json`（600，kali），存在时覆盖 env 里的初始 hash |
 | 端口台账 | `10090|tcp|his-console|0.0.0.0|home-a`（已登记 230 的 registry） |
 | 数据源 | 同机的 `dailystack-bridge`（`instances/his-dailystack/run`）与 `feishu-gateway`（`instances/feishu-gateway/run`） |
 | 状态 | 13 资源 → 正常 10 / 告警 1（缺 `XIAOZHI_MANAGER_SECRET`）/ 未知 2 / 异常 0 |

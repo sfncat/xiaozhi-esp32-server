@@ -16,6 +16,7 @@
   <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm9 9-9 5-9-5m18 4-9 5-9-5"/></symbol>
   <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4-3 7.5-7 9-4-1.5-7-5-7-9V6l7-3Z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1Z"/></symbol>
 </svg>
 
 <a class="skip" href="#main">跳到主内容</a>
@@ -59,7 +60,7 @@
         <p id="view-note" class="tiny"></p>
       </div>
       <div class="topbar__actions">
-        <label class="search">
+        <label class="search" id="search-box">
           <span class="visually-hidden">筛选资源</span>
           <input id="filter" type="search" placeholder="筛选资源 / 标签" autocomplete="off">
         </label>
@@ -71,6 +72,31 @@
     </header>
 
     <main id="main" tabindex="-1">
+      <section id="settings-panel" class="settings hidden" aria-labelledby="settings-title">
+        <div class="panel">
+          <h2 id="settings-title">设置</h2>
+          <p class="tiny">管理控制台设置。口令修改后立即生效，下次登录请使用新口令。</p>
+          <form id="password-form" class="settings__form" novalidate>
+            <h3>修改管理口令</h3>
+            <label class="field">
+              <span>当前口令</span>
+              <input id="current-password" type="password" autocomplete="current-password" required>
+            </label>
+            <label class="field">
+              <span>新口令（8–128 位）</span>
+              <input id="new-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+            </label>
+            <label class="field">
+              <span>确认新口令</span>
+              <input id="confirm-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+            </label>
+            <div class="settings__actions">
+              <button class="btn btn--primary" type="submit">保存新口令</button>
+            </div>
+            <p id="password-message" class="settings__msg" role="status"></p>
+          </form>
+        </div>
+      </section>
       <div id="config-health" class="banner hidden" role="status"></div>
       <div id="kpis" class="kpis"></div>
       <div id="cards" class="cards"></div>
