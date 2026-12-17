@@ -3,6 +3,7 @@
 > 提出方：HomeInfoServer（`workspace/homeinfoserver`，分支 `my_version`）
 > 日期：2026-12-12　依据：`docs/architecture.md` §3 服务矩阵 + 各服务实测响应与源码
 > 方式：**只提需求，不改对方的代码**。对方按自己仓库的流程排期。
+> 归档：已作废的 `06-PaddleOCR-批量与并发.md` 已移入 [`../history/`](../history/)（只作历史参考）。
 
 ## 0. 怎么用这批文件
 
@@ -31,7 +32,7 @@
 | `03-framestory-照片只读查询.md` | framestory / `10054`+`10055` | P1 | F-1~F-3 | 「照片」这一路收集做不了 |
 | `04-control-写端点幂等.md` | control / `10065` | P1 | C-1~C-3 | 语音重试会重复执行物理动作 |
 | `05-AirMonitor-摘要与能力枚举.md` | AirMonitor / `10057` | P2 | A-1/A-2 | 小模型被迫自己算趋势、硬编码传感器名 |
-| `06-PaddleOCR-批量与并发.md` | ~~PaddleOCR / `58:10201`~~ **已作废**（2026-12-13 起 OCR 统一 222:20003） | P2 | O-1~O-3 | 拿不到置信度；排队会把语音链路拖死（留档参考） |
+| `../history/06-PaddleOCR-批量与并发.md`（已归档） | ~~PaddleOCR / `58:10201`~~ **已作废**（2026-12-13 起 OCR 统一 222:20003） | P2 | O-1~O-3 | 拿不到置信度；排队会把语音链路拖死（留档参考） |
 | `07-netinv与ha-toolkit-资产只读.md` | netinv `10059` / ha-toolkit `10050` | P2 | N-1/N-2 | 只能爬 HTML，对方改版即静默坏掉 |
 | `08-homebrief-notice-level与优先级淘汰.md` | homebrief panel / `10060` | **P0** | H-4 / H-5 / H-6 | 通知区 20 条上限按最早到期淘汰，时效最强的 red 卡必被挤掉 |
 | `09-DailyStack-订阅scope与SSE对接.md` | DailyStack / `10052`（1.9.2 scope + SSE） | **P0**（DS 已交付 D-4~D-14，全部收口） | D-4~D-10、D-11~D-13、D-14（均已收口） | 原阻塞已解除；**HIS 已实连接入并上线**（SSE 主通道 + pull 兜底），五次回执见该文 |
