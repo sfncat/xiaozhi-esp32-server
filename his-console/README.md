@@ -23,12 +23,13 @@ config.json ──► schema.py（校验/归一化）
 - **改展示**：`fields` 用路径表达式从 kind 的产出里挑值（如 `data.cursors.schedule.seq`），不用改代码。
 - **改能点的动作**：`actions` 声明 + `console.allow_actions` 全局白名单，两层同时满足才出现按钮。
 
-### 内置 kind（13 个）
+### 内置 kind（14 个）
 
 | kind | 接什么 | 动作 | 典型用途 |
 |---|---|---|---|
 | `dailystack_subscriber` | `subscriber.py --status` | `preview`（`--dry-run --once`） | DailyStack 订阅游标/事件 |
 | `info_hub` | HIS InfoHub `/health` + `/api/info/sources`（Bearer 管理令牌从 env 读） | —（只读 GET） | 旁路试点源新鲜度/条目数/健康（不推送） |
+| `info_hub_items` | HIS InfoHub `/api/info/query`（管理令牌；limit≤50） | —（只读 GET） | 旁路试点条目只读浏览（不写/不推） |
 | `notice_gateway` | HIS 通知出口的审计 / outbox / 价目表 | `probe` | 统一出口积压与上游可达 |
 | `http_endpoint` | 任意 HTTP 健康端点 | `probe` | HB、网关、外部业务服务 |
 | `tcp_port` | 任意 host:port | `probe` | 端口台账巡检 |
@@ -160,7 +161,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://192.168.5.100:10090/api/schema
 
 ```bash
 cd his-console
-../main/xiaozhi-server/.venv/bin/python -m pytest tests -q     # 28 passed
+../main/xiaozhi-server/.venv/bin/python -m pytest tests -q     # 31 passed
 ```
 
 覆盖：口令/会话签名；脱敏与 `--push` 剥离与路径表达式；配置校验（未知 kind / 分组 / 重复 id / 缺 spec / 未知字段）；示例配置 0 问题；`fields` 覆盖指标；单资源异常不影响整页；动作白名单；`script_dryrun` 剥 push；`dailystack` 只走 `--dry-run --once`；`notice_gateway` outbox 积压；`info_hub` 健康/来源表格/Bearer 头/令牌不回显/缺令牌 muted/401 warn；kind 重名检查；服务端动作越权拒绝；**缺凭据不算故障**（MCP 配置不存在 / 共享目录缺 secret → `muted`，不报 `bad`）。

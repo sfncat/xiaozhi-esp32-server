@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.parse
 
 import adapters
 
@@ -173,3 +174,74 @@ class InfoHub(Kind):
                 "source_counts": source_counts}
         return self.make(res, state=state, detail=detail, metrics=metrics,
                          sections=sections, data=data)
+
+
+@register
+class InfoHubItems(Kind):
+    name = "info_hub_items"
+    label = "InfoHub 条目列表"
+    summary = "读取 InfoHub 通用只读列表（管理令牌；最多 50 条，不写/不推）"
+    params = {"base_url": "str"}
+    actions = {}
+
+    def build(self, res, ctx):
+        missing = self.missing(res, self.params)
+        if missing:
+            return self.make(res, state="error", detail=missing)
+        spec = res.get("spec") or {}
+        base = str(spec.get("base_url") or "").rstrip("/")
+        token_env = str(spec.get("token_env") or DEFAULT_TOKEN_ENV)
+        token = os.environ.get(token_env, "")
+        if not token:
+            return self.make(res, state="muted", detail="未配置令牌（%s），未查询条目" % token_env,
+                             metrics=[self.metric("令牌", "未配置", "muted", token_env)])
+        try:
+            limit = max(1, min(int(spec.get("limit", 20)), 50))
+        except (TypeError, ValueError):
+            limit = 20
+        params = {"limit": limit, "status": str(spec.get("status") or "active")}
+        if spec.get("kind"):
+            params["kind"] = str(spec["kind"])
+        if spec.get("window"):
+            params["window"] = str(spec["window"])
+        url = base + "/api/info/query?" + urllib.parse.urlencode(params)
+        cfg = ctx["cfg"]
+        resp = adapters.http_get(
+            url, headers={"Authorization": "Bearer " + token},
+            timeout=int(spec.get("timeout", 5)), cfg=cfg, expect=200, max_text=120000,
+        )
+        if not resp.get("ok"):
+            return self.make(res, state="warn",
+                             detail="条目查询失败（HTTP %s）" % (resp.get("status") or 0),
+                             metrics=[self.metric("条目查询", "失败", "warn")],
+                             sections=[self.log_section("错误", adapters.redact(resp.get("body") or "", cfg))])
+        try:
+            payload = json.loads(resp.get("body") or "")
+        except (TypeError, ValueError):
+            return self.make(res, state="warn", detail="条目响应不是合法 JSON（或过长）")
+        items = payload.get("items") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            return self.make(res, state="warn", detail="条目响应结构异常")
+        rows = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            attrs = it.get("attributes") if isinstance(it.get("attributes"), dict) else {}
+            rows.append([
+                it.get("source") or "-", it.get("kind") or "-",
+                it.get("title") or "-", it.get("summary") or "-",
+                it.get("status") or "-", it.get("updated_at") or "-",
+                ", ".join("%s=%s" % (k, v) for k, v in list(attrs.items())[:6]),
+            ])
+        truncated = bool(payload.get("truncated")) if isinstance(payload, dict) else False
+        metrics = [
+            self.metric("条目数", len(rows)),
+            self.metric("总数", payload.get("total", len(rows)) if isinstance(payload, dict) else len(rows)),
+            self.metric("截断", "是" if truncated else "否", "warn" if truncated else "ok"),
+        ]
+        sections = [self.table_section(
+            "InfoHub 条目（只读）",
+            ("来源", "kind", "标题", "摘要", "状态", "更新时间", "属性"), rows)]
+        return self.make(res, state="ok", detail="返回 %d 条%s" % (len(rows), "（已截断）" if truncated else ""),
+                         metrics=metrics, sections=sections,
+                         data={"items": items, "count": len(rows), "truncated": truncated})

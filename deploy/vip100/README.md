@@ -209,6 +209,7 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **验证**：`--check-config` 通过；`his-info-hub` active；sources `air_pilot=ok(1)`（卧室 CO2 543 / PM2.5 8 / 温度 21.7℃ / 优 / 可开窗通风，值随测量变化）、`schedule_pilot=ok(0)`（当前生产 pending 为空，口径由 schedule-view 负责）；`/api/info/preset/home_air`、HB `/panel/feed?kind=空气`、`/api/info/voice/answer?kind=空气` 返回真实读数；`schedule` 只读投影语义（`latest_seq` 入 cursor、移出视图记 `view_exit`）离线用例覆盖。
 - **语音补充**：`query_info.py` 更新描述含「空气/待办」并丢弃与 category 相同的 keyword（commit `d94ec804`），部署到 230 voiceserver 后重启；**生产 WS 直连实测**「查一下卧室空气」→ ASR→`query_info`→「卧室空气，CO2 543，PM2.5 8，温度 21.7℃，等级 优，可开窗通风」。注意 1.7B 对「空气怎么样」这类省略式问句仍可能不调工具（既有模型路由弱点，本次未改提示词）；显式「查一下…」可用。
 - **仅回退真实源**：恢复 `config.json.bak-20261217-preRealSources` 与 `/etc/his-info-hub.env.bak-20261217-preRealSources`（sudo cp + chmod 600），`sudo systemctl restart his-info-hub`；语音插件可保留或按下述全量回退删除。全量回退仍按下面第 1–5 步。
+- **追加（17:1x）his-console 条目只读卡**：`info_hub_items` kind + 生产实例 resource `info-hub-items`（备份 `adapters.py/.bak-20261217-preItemsCard`、`kinds/info_hub.py.bak-...`、`config.json.bak-...`）；`his-console` 资源 14→15、0 配置问题、active；`info-hub` 卡来源 4/正常 4，`info-hub-items` 卡条目 5/总数 5（2 展览+2 文章+1 空气）；未写/未推送。
 
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 

@@ -214,6 +214,21 @@
         "token_env": "HIS_INFO_CONSOLE_TOKEN",
         "timeout": 5
       }
+    },
+    {
+      "id": "info-hub-items",
+      "name": "HIS InfoHub 条目",
+      "group": "access",
+      "kind": "info_hub_items",
+      "enabled": true,
+      "tags": ["InfoHub", "只读试点"],
+      "note": "管理令牌只读浏览通用条目（最多 20 条；不写/不推）",
+      "spec": {
+        "base_url": "http://127.0.0.1:10098",
+        "token_env": "HIS_INFO_CONSOLE_TOKEN",
+        "limit": 10,
+        "status": "active"
+      }
     }
   ]
 }

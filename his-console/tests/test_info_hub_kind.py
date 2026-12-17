@@ -138,3 +138,62 @@ class InfoHubKindTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InfoHubItemsTests(unittest.TestCase):
+    def _cfg(self):
+        cfg = base_cfg()
+        cfg["resources"][0]["id"] = "info-hub-items"
+        cfg["resources"][0]["kind"] = "info_hub_items"
+        cfg["resources"][0]["spec"] = {
+            "base_url": "http://unit-hub", "token_env": "HIS_INFO_CONSOLE_TOKEN",
+            "limit": 10, "status": "active",
+        }
+        return cfg
+
+    def test_items_list_and_header(self):
+        cfg = self._cfg()
+        body = {"ok": True, "items": [
+            {"source": "air_pilot", "kind": "air", "id": "bedroom",
+             "title": "卧室空气", "summary": "CO2 543，PM2.5 8，等级 优",
+             "status": "active", "updated_at": "2026-12-17T17:00:00+08:00",
+             "attributes": {"co2": 543, "level": "优"}},
+        ], "count": 1, "total": 1, "truncated": False}
+        with mock.patch.dict(os.environ, {"HIS_INFO_CONSOLE_TOKEN": "super-secret"}), \
+             mock.patch.object(adapters, "http_get", return_value={
+                 "ok": True, "status": 200, "body": json.dumps(body, ensure_ascii=False),
+                 "latency_ms": 3}) as call:
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        kwargs = call.call_args.kwargs
+        self.assertIn("/api/info/query?", call.call_args.args[0])
+        self.assertIn("limit=10", call.call_args.args[0])
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer super-secret")
+        self.assertEqual(kwargs["max_text"], 120000)
+        self.assertEqual(view["state"], "ok")
+        metrics = {m["label"]: m["value"] for m in view["metrics"]}
+        self.assertEqual(metrics["条目数"], 1)
+        table = [s for s in view["sections"] if s["type"] == "table"][0]
+        self.assertEqual(table["rows"][0][0], "air_pilot")
+        self.assertIn("co2=543", table["rows"][0][6])
+        self.assertNotIn("super-secret", json.dumps(view, ensure_ascii=False))
+
+    def test_items_missing_token_muted_and_bad_json_warn(self):
+        cfg = self._cfg()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HIS_INFO_CONSOLE_TOKEN", None)
+            with mock.patch.object(adapters, "http_get") as call:
+                view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "muted")
+        call.assert_not_called()
+        with mock.patch.dict(os.environ, {"HIS_INFO_CONSOLE_TOKEN": "tok"}), \
+             mock.patch.object(adapters, "http_get", return_value={
+                 "ok": True, "status": 200, "body": "not-json", "latency_ms": 1}):
+            view2 = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view2["state"], "warn")
+        self.assertIn("JSON", view2["detail"])
+
+    def test_example_has_items_resource_and_validates(self):
+        cfg = schema.load(str(Path(__file__).resolve().parent.parent / "config.example.json"))
+        self.assertEqual(schema.validate(cfg), [])
+        self.assertTrue(any(r.get("kind") == "info_hub_items" for r in cfg["resources"]))
+        self.assertIsNotNone(kinds.get("info_hub_items"))

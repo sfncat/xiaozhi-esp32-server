@@ -59,9 +59,9 @@ def redact(text, cfg=None):
     return out
 
 
-def _truncate(text, cfg=None):
+def _truncate(text, cfg=None, max_text=MAX_TEXT):
     text = redact(text, cfg)
-    return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "\n...(已截断)"
+    return text if len(text) <= max_text else text[:max_text] + "\n...(已截断)"
 
 
 def run_command(argv, timeout=20, cfg=None, allowed=None):
@@ -94,7 +94,7 @@ def run_command(argv, timeout=20, cfg=None, allowed=None):
         return {"ok": False, "rc": -1, "stdout": "", "stderr": redact(exc, cfg), "duration_ms": 0}
 
 
-def http_get(url, headers=None, timeout=5, cfg=None, expect=None):
+def http_get(url, headers=None, timeout=5, cfg=None, expect=None, max_text=MAX_TEXT):
     started = time.monotonic()
     try:
         req = urllib.request.Request(url, headers=headers or {}, method="GET")
@@ -104,7 +104,7 @@ def http_get(url, headers=None, timeout=5, cfg=None, expect=None):
             return {
                 "ok": expect is None or status == int(expect),
                 "status": status,
-                "body": _truncate(body, cfg),
+                "body": _truncate(body, cfg, max_text),
                 "latency_ms": int((time.monotonic() - started) * 1000),
             }
     except urllib.error.HTTPError as exc:
@@ -112,7 +112,7 @@ def http_get(url, headers=None, timeout=5, cfg=None, expect=None):
         return {
             "ok": False,
             "status": exc.code,
-            "body": _truncate(body, cfg),
+            "body": _truncate(body, cfg, max_text),
             "latency_ms": int((time.monotonic() - started) * 1000),
         }
     except Exception as exc:  # noqa: BLE001 - 控制台要看到失败原因

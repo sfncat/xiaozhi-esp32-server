@@ -146,6 +146,17 @@ def parse_tool_calls(data: dict):
         return [], True, []
     msg = (choices[0] or {}).get("message") or {}
     calls = msg.get("tool_calls") or []
+    # 生产 connection.py 有裸 JSON 兜底（模型漏 <tool_call> 时按工具解析）；评测必须同样计入
+    if not calls and isinstance(msg.get("content"), str):
+        text = msg["content"].strip()
+        if text.startswith("{") and '"name"' in text:
+            try:
+                obj = json.loads(text)
+            except ValueError:
+                obj = None
+            if isinstance(obj, dict) and isinstance(obj.get("name"), str):
+                calls = [{"function": {"name": obj["name"],
+                                       "arguments": obj.get("arguments", {})}}]
     out = []
     all_json_ok = True
     for c in calls:
