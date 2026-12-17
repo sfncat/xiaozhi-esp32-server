@@ -3,7 +3,7 @@ project: HomeInfoServer
 path: /home/kali/workspace/homeinfoserver
 status: active
 owner_ai:
-updated: 2026-12-15
+updated: 2026-12-17
 ---
 
 ## 当前进展
@@ -39,6 +39,7 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 ## 等你决策
 
+- **合一客户端与 HB 多终端方案（2026-12-17）**：规划稿 `docs/design/合一客户端与HB多终端方案-2026-12-17.md` 已出，未改代码、未跑评测。待拍板 §7 共 9 项：保留 control 包名/证书与发版通道、源码归 control client、展示首版走 WebView/Web 组件复用 HB `/kiosk`、终端配置先做「全局默认+稀疏覆盖」、App 终端 HTTP+SSE 不接 MQTT、多终端指令广播+定向、Harmony 语音真机预验、局域网/TLS 范围、`terminals.json` 纳入 HA filesync。
 - **DailyStack 的 token 怎么发**（2026-12-14 16:37 更新）：DS 1.9.1 的 `POST /api/auth/token/legacy` **已支持带 scope**（D-5 落地、会回显规范化值），旧 `POST /api/auth/token` 只认会话 Cookie。HIS 可用密码一次换出「只读两库、write=[]」的受限令牌，存 600 env 的 `HIS_DAILYSTACK_TOKEN` 后重启复用；仍缺的是"谁去执行一次换令牌"（入口密码不在 HIS 侧）。对接复核见 `docs/design/需求单/09-DailyStack-订阅scope与SSE对接.md` §八。
 - **拉全量还是请上游加过滤**：DailyStack 的 `/api/db/query` 没有服务端过滤（`pageSize` 上限 200，`startCursor` 即 offset），查"今天的待办"得先拉全量再本地筛。行数还没量（需要 token）。选项：① 先全量 + 本地缓存；② 请 DailyStack 加 `日期`/`状态` 查询参数（要动另一个项目）。
 - **测试环境的三件细节**：`t2/testspace/infoserver` 里 manager-api 已跑（8002），本体没跑。① 端口：config 默认 8000/8003，要不要改成与现网一致（23101/23102）？② 同步方式：给测试仓加本地 remote 指向开发副本 `git pull`，还是 rsync？③ 测试环境的模型从哪读（指现网 `t2/runspace/voiceserver` 的模型目录，还是各自软链）。不决会挡住"原型阶段怎么验证改动"这件事。
@@ -65,6 +66,8 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 | 13 | 小智语音迁 vip100（**10095-10097**；OTA 10094 已关） | **已完成（2026-12-15 17:56；18:35 顺延端口；18:50 关 OTA）** | | `voiceserver`（ASR + TTS，LLM 走 222:20001；**WS 10095**，`http_port=0` 不再开 10094）/ `piper` **10096** / `airmonitor-voice-ctl` **10097** 全部在 vip100/home-a；231 旧 unit `disable --now`（模型/配置保留可回退），ollama 保持停用；**当前只有 Pi（显示端，连 HB 10060，不走语音端口），P4/C5 已不用**，OTA 关闭待回用；WS 握手实测正常；发布件 `deploy/vip100/voice/` |
 
 ## 最近完成
+
+- 2026-12-17 **出《合一客户端与 HB 多终端方案》规划稿**：回答「语音 demo + control + HB 展示端合成一个 Android/HarmonyOS 双端 App + HB 多终端管理」。结论：一个 App、两套原生端、三模块（控制只连 control 服务 / 语音只连 HIS WS / 展示经 HB 且只认 HB 契约，客户端不直连 DS/AM/FS/HM）；保留 control 的包名/证书/同版本配对发版/源码归属，旧 Pi 的 MQTT+全局 `panel.json` 零改动；HB 新增终端配对 token、全局默认+终端稀疏覆盖（每终端独立 `config_rev`）、心跳/在线/终端列表、HTTP+SSE 下发、定向通知/指令扩展点、`terminals.json` 走 filesync；五阶段路线与每阶段验收；9 项待拍板见 §7。本轮只写文档（新增 `docs/design/合一客户端与HB多终端方案-2026-12-17.md`、索引/状态/`client-demo-规划` 指针），**未改代码、未跑评测**。
 
 - 2026-12-15 19:0x **整族纳管 mode=ha 双机**：HIS 四件 + 语音三件 + 订阅器进 registry（`his.669915.xyz` 给控制台），保存链全绿；8 份同步清单 + timer 挂靠 drop-in 收录 `deploy/vip100/`；cron→timer、配置收口指 VIP、212 全量种子、unit 双机 disabled；验收 MASTER/BACKUP 七对、https 200、失败注入通过。详见「当前进展」首条与 `deploy/vip100/README.md` §10。
 
