@@ -44,6 +44,8 @@ bash info-hub/scripts/pilot-up.sh
 
 ## 3. 运行与测试
 
+> **2026-12-17 生产测试已部署（旁路只读、可回退）**：230 `his-info-hub.service`（`127.0.0.1:10098`，随机 env 令牌，样例 DB `instances/info-hub/run/info.db`）；HB `/pilot/feed`、his-console `info-hub` 卡、语音 `query_info` 已接同一实例（详细项与回退命令见 `deploy/vip100/README.md` §11 与 `PROJECT_STATUS.md`）。生产 WS 直连实测：「最近有什么展览」→ ASR 正确 → `query_info` → 两条展览；仅演示样本，不接生产真值/不推送/未纳管 mode=ha。
+
 ```bash
 # 只校验配置（不启动、不碰数据）
 python3 info-hub/server.py --config info-hub/config.example.json --check-config

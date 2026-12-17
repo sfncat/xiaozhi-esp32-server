@@ -185,3 +185,51 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
   验收实测 230 七行 `MASTER·running`、212 七行 `BACKUP·standby`；故障注入 `HA_PEER=invalid` 失败留痕通过。
 - **遗留**：① 部署无 `VERSION` 文件（sync 状态 version 空，待补）；② E1/E2 VIP 切换演练待用户批准；
   ③ 212 的 `/home/kali/workspace/homeinfoserver` 兼容 symlink 与 uv cpython-3.10.22 已随种子就位。
+
+## 11. InfoHub 旁路试点（2026-12-17 生产测试，可回退）
+
+> 只上生产做**只读旁路测试**：本地受控样例（展览 snapshot + RSS rolling_window）与 shadow 通知；不接生产真值/旧 `/dashboard`/`/kiosk`/Pi 路径，不真实推送；未纳管 mode=ha（只装 230，备机无，unit 单独 enabled 便于测试）。
+> 来源修订：`homeinfoserver` 提交 `6e8141ed`（含 `3b8305c9` query_info 修正）、`HomeBrief` 提交 `580917d`。
+
+| 项 | 值 |
+|---|---|
+| 服务 | `his-info-hub.service`（230 active；`127.0.0.1:10098`；只本机访问） |
+| 代码/配置/DB | `/home/kali/runspace/homeinfoserver/info-hub`、`instances/info-hub/config.json`、`instances/info-hub/run/info.db` |
+| 凭据 | `/etc/his-info-hub.env`（600 root：`HIS_INFO_HB_TOKEN`/`HIS_INFO_VOICE_TOKEN`/`HIS_INFO_CONSOLE_TOKEN`，随机生成） |
+| 端口台账 | `/home/kali/runspace/haServer/etc/ha-ports.registry` 增 `10098|tcp|his-info-hub|127.0.0.1|home-a`（备份 `.bak-20261217-preInfoHub`） |
+| HB 旁路 | `homebrief-panel` 代码更新至 `20261217-580917d`（备份 `/home/kali/hb-backup-20261217-preInfoFeed.tgz`）；drop-in `/etc/systemd/system/homebrief-panel.service.d/40-info-hub.conf`（600 root）配 `HB_INFO_HUB_URL=http://127.0.0.1:10098` + `HB_INFO_HUB_TOKEN`；`/health.upstreams.info_hub` 可观测 |
+| HB 页面 | `https://hb.669915.xyz/pilot/feed`（实际 `https://hb.669915.xyz/pilot/feed`，200；数据接口 `/panel/feed`） |
+| console | 代码更新 `his-console/kinds/{info_hub.py,registry.py}`；实例 `config.json` 增 `info-hub` resource 与 `HIS_INFO_CONSOLE_TOKEN`；`/etc/his-console.env` 增令牌（备份 `*.bak-20261217-preInfoHub`）；14 资源 0 配置问题 |
+| voice | 230 语音部署副本增 `plugins_func/functions/query_info.py`；`.config.yaml`（备份 `.bak-20261217-preInfoHub`）functions=`[get_weather, query_info]` + `plugins.query_info`（base_url `http://127.0.0.1:10098`、env `HIS_INFO_VOICE_TOKEN`）；drop-in `voiceserver.service.d/40-info-hub-token.conf`（600 root）；生产 WS 直连实测 `最近有什么展览` → ASR→`query_info`→两条展览 |
+| 审计 | `/home/kali/runspace/homeinfoserver/audit/deploy-audit.log`（4 行，时间/来源/动作/结果） |
+
+### 回退步骤（任一层独立可回退；先停依赖再回退）
+
+```bash
+# 1) InfoHub 试点整体下掉
+ssh linux230 'sudo systemctl disable --now his-info-hub && sudo rm -f /etc/systemd/system/his-info-hub.service && sudo systemctl daemon-reload'
+
+# 2) HB：恢复旧 panel/app + README + VERSION，移除新 drop-in，重启
+ssh linux230 'tar xzf /home/kali/hb-backup-20261217-preInfoFeed.tgz -C /home/kali/runspace/homebrief \
+  && sudo rm -f /etc/systemd/system/homebrief-panel.service.d/40-info-hub.conf \
+  && sudo systemctl daemon-reload && sudo systemctl restart homebrief-panel'
+
+# 3) his-console：恢复配置/凭据/旧 registry，移除新 kind，重启
+ssh linux230 'cp /home/kali/runspace/homeinfoserver/instances/his-console/config.json.bak-20261217-preInfoHub \
+  /home/kali/runspace/homeinfoserver/instances/his-console/config.json \
+  && sudo cp /etc/his-console.env.bak-20261217-preInfoHub /etc/his-console.env \
+  && cp /home/kali/runspace/homeinfoserver/his-console/kinds/registry.py.bak-20261217-preInfoHub \
+       /home/kali/runspace/homeinfoserver/his-console/kinds/registry.py \
+  && rm -f /home/kali/runspace/homeinfoserver/his-console/kinds/info_hub.py \
+  && sudo systemctl restart his-console'
+
+# 4) 语音：恢复旧 .config.yaml，移除新插件与 token drop-in，重启（ASR 冷加载 ~20-60s）
+ssh linux230 'cp /home/kali/runspace/voiceserver/xiaozhi-server/data/.config.yaml.bak-20261217-preInfoHub \
+  /home/kali/runspace/voiceserver/xiaozhi-server/data/.config.yaml \
+  && rm -f /home/kali/runspace/voiceserver/xiaozhi-server/plugins_func/functions/query_info.py \
+  && sudo rm -f /etc/systemd/system/voiceserver.service.d/40-info-hub-token.conf \
+  && sudo systemctl daemon-reload && sudo systemctl restart voiceserver'
+
+# 5) 端口台账（如需同时撤销）
+ssh linux230 'cp /home/kali/runspace/haServer/etc/ha-ports.registry.bak-20261217-preInfoHub /home/kali/runspace/haServer/etc/ha-ports.registry'
+```

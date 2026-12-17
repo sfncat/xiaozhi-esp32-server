@@ -1,0 +1,21 @@
+# HIS InfoHub bypass pilot (127.0.0.1:10098, read-only pre-production test)
+# 2026-12-17 production test; samples only, no production truth/push.
+# Tokens: /etc/his-info-hub.env (600 root:root); DB/state: instances/info-hub/run/info.db
+# Rollback: sudo systemctl disable --now his-info-hub && rm unit && daemon-reload
+[Unit]
+Description=HIS InfoHub bypass pilot (127.0.0.1:10098, read-only pre-production test)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/homeinfoserver
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/his-info-hub.env
+ExecStart=/usr/bin/python3 /home/kali/runspace/homeinfoserver/info-hub/server.py --config /home/kali/runspace/homeinfoserver/instances/info-hub/config.json --sync-on-start --serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

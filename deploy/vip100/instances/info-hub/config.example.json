@@ -1,0 +1,273 @@
+{
+  "config_version": 1,
+  "description": "InfoHub pilot template (read-only; sample sources; no production truth/push)",
+  "timezone": "+08:00",
+  "db_path": "run/info.db",
+  "server": {
+    "bind": "127.0.0.1",
+    "port": 10098
+  },
+  "kinds": {
+    "exhibition": {
+      "display_name": "展览",
+      "aliases": [
+        "展览",
+        "展会"
+      ],
+      "required": [
+        "title",
+        "summary",
+        "start_at",
+        "end_at",
+        "attributes.venue"
+      ],
+      "fields": {
+        "venue": {
+          "label": "场馆",
+          "type": "string"
+        },
+        "price": {
+          "label": "票价",
+          "type": "money",
+          "unit": "元"
+        },
+        "price_currency": {
+          "label": "币种",
+          "type": "string"
+        }
+      },
+      "time": {
+        "mode": "overlap",
+        "start_field": "start_at",
+        "end_field": "end_at"
+      },
+      "default_query": {
+        "window": "upcoming_14d",
+        "sort": "start_at",
+        "order": "asc",
+        "limit": 20,
+        "status": "active"
+      },
+      "voice_template": "{title}（{start_at} 至 {end_at}，{attributes.venue}）",
+      "card_fields": [
+        "title",
+        "start_at",
+        "end_at",
+        "attributes.venue",
+        "attributes.price"
+      ],
+      "shadow_rule": {
+        "trigger": "new_item",
+        "level": "info",
+        "ttl_seconds": 604800
+      }
+    },
+    "article": {
+      "display_name": "文章",
+      "aliases": [
+        "文章",
+        "资讯"
+      ],
+      "required": [
+        "title",
+        "summary"
+      ],
+      "fields": {
+        "site": {
+          "label": "来源站点",
+          "type": "string"
+        }
+      },
+      "time": {
+        "mode": "point",
+        "field": "published_at",
+        "alternate_fields": [
+          "observed_at"
+        ]
+      },
+      "default_query": {
+        "window": "all",
+        "sort": "observed_at",
+        "order": "desc",
+        "limit": 20,
+        "status": "active"
+      },
+      "voice_template": "{title}（{published_at}）：{summary}",
+      "card_fields": [
+        "title",
+        "published_at",
+        "source",
+        "summary"
+      ]
+    }
+  },
+  "sources": {
+    "expo_pilot": {
+      "kind": "exhibition",
+      "connector": "http_json",
+      "sync_mode": "snapshot",
+      "enabled": true,
+      "path": "/home/kali/runspace/homeinfoserver/info-hub/samples/exhibitions.json",
+      "scope": "expo_pilot:all_exhibitions",
+      "shadow_notice": true,
+      "timeout_s": 4,
+      "retention_days": 30,
+      "mapping": {
+        "items_path": "records",
+        "id": "rec_id",
+        "title": "name",
+        "summary": "digest",
+        "updated_at": {
+          "path": "updated",
+          "type": "datetime",
+          "format": "%Y-%m-%d %H:%M"
+        },
+        "status": {
+          "path": "state",
+          "default": "active"
+        },
+        "start_at": {
+          "path": "open",
+          "type": "datetime",
+          "format": "%Y-%m-%d %H:%M"
+        },
+        "end_at": {
+          "path": "close",
+          "type": "datetime",
+          "format": "%Y-%m-%d %H:%M"
+        },
+        "expires_at": {
+          "path": "close",
+          "type": "datetime",
+          "format": "%Y-%m-%d %H:%M"
+        },
+        "tags": {
+          "path": "tags"
+        },
+        "url": {
+          "path": "link"
+        },
+        "attributes": {
+          "venue": {
+            "path": "place"
+          },
+          "price": {
+            "path": "ticket",
+            "type": "money"
+          },
+          "price_currency": {
+            "path": "currency",
+            "default": "CNY"
+          }
+        },
+        "pagination": {
+          "type": "none"
+        }
+      }
+    },
+    "engineering_news": {
+      "kind": "article",
+      "connector": "rss_atom",
+      "sync_mode": "rolling_window",
+      "enabled": true,
+      "path": "/home/kali/runspace/homeinfoserver/info-hub/samples/engineering_news.xml",
+      "identity": "feed_id_then_stable_link",
+      "shadow_notice": false,
+      "timeout_s": 4,
+      "poll_every_s": 900,
+      "retention_days": 30
+    }
+  },
+  "presets": {
+    "upcoming_exhibitions": {
+      "kind": "exhibition",
+      "window": "upcoming_14d",
+      "sort": "start_at",
+      "order": "asc",
+      "limit": 20,
+      "status": "active"
+    },
+    "recent_articles": {
+      "kind": "article",
+      "window": "recent_7d",
+      "time_field": "published_at",
+      "sort": "published_at",
+      "order": "desc",
+      "limit": 20,
+      "status": "active"
+    },
+    "recent_collected": {
+      "kind": "article",
+      "window": "recent_7d",
+      "time_field": "observed_at",
+      "sort": "observed_at",
+      "order": "desc",
+      "limit": 20,
+      "status": "active"
+    }
+  },
+  "consumers": [
+    {
+      "name": "hb",
+      "token_env": "HIS_INFO_HB_TOKEN",
+      "admin": false,
+      "kinds": [
+        "exhibition",
+        "article"
+      ],
+      "sources": [
+        "expo_pilot",
+        "engineering_news"
+      ],
+      "fields": [
+        "source",
+        "kind",
+        "id",
+        "title",
+        "summary",
+        "status",
+        "start_at",
+        "end_at",
+        "published_at",
+        "updated_at",
+        "observed_at",
+        "expires_at",
+        "tags",
+        "attributes",
+        "url"
+      ]
+    },
+    {
+      "name": "voice",
+      "token_env": "HIS_INFO_VOICE_TOKEN",
+      "admin": false,
+      "kinds": [
+        "exhibition",
+        "article"
+      ],
+      "sources": [
+        "expo_pilot",
+        "engineering_news"
+      ],
+      "fields": [
+        "source",
+        "kind",
+        "id",
+        "title",
+        "summary",
+        "start_at",
+        "end_at",
+        "published_at",
+        "observed_at",
+        "attributes.venue",
+        "attributes.price",
+        "attributes.price_currency"
+      ]
+    },
+    {
+      "name": "console",
+      "token_env": "HIS_INFO_CONSOLE_TOKEN",
+      "admin": true
+    }
+  ]
+}
