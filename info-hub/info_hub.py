@@ -30,7 +30,12 @@ HUB_VERSION = "0.1.0-pilot"
 
 CST = timezone(timedelta(hours=8))
 
-CONNECTORS = ("http_json", "rss_atom", "his_air_view", "his_schedule_view")
+CONNECTORS = (
+    "http_json", "rss_atom", "his_air_view", "his_schedule_view",
+    "feishu_bitable", "feishu_docx_culture", "feishu_docx_games",
+)
+FEISHU_CONNECTORS = ("feishu_bitable", "feishu_docx_culture", "feishu_docx_games")
+MAPPING_CONNECTORS = ("http_json", "feishu_bitable", "feishu_docx_culture", "feishu_docx_games")
 SYNC_MODES = ("snapshot", "delta", "rolling_window")
 STATUSES = ("active", "expired", "cancelled", "tombstone")
 CORE_ITEM_FIELDS = (
@@ -62,13 +67,14 @@ ALLOWED_SOURCE_KEYS = {
     "kind", "connector", "sync_mode", "enabled", "path", "url", "scope",
     "mapping", "identity", "poll_every_s", "retention_days", "timeout_s",
     "shadow_notice", "token_env", "projection",
+    "app_token", "table_id", "doc_token", "app_id_env", "app_secret_env", "api_base",
 }
 ALLOWED_MAPPING_KEYS = {
     "items_path", "id", "title", "summary", "updated_at", "status",
     "start_at", "end_at", "published_at", "expires_at", "tags", "url",
     "attributes", "pagination",
 }
-ALLOWED_FIELD_SPEC_MAP_KEYS = {"path", "type", "format", "default"}
+ALLOWED_FIELD_SPEC_MAP_KEYS = {"path", "type", "format", "default", "map", "fallback", "epoch_unit"}
 ALLOWED_PAGINATION_KEYS = {
     "type", "page_param", "size_param", "start_page", "page_size",
     "max_pages", "has_more_path", "total_pages_path",
@@ -223,6 +229,14 @@ def _validate_field_spec(spec, where, errors):
         errors.append("%s.type 只能是 %s" % (where, "/".join(FIELD_TYPES)))
     if "format" in spec and not isinstance(spec["format"], str):
         errors.append("%s.format 必须是字符串" % where)
+    if "map" in spec:
+        mp = spec["map"]
+        if not isinstance(mp, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in mp.items()):
+            errors.append("%s.map 必须是字符串到字符串的对象" % where)
+    if "fallback" in spec and not isinstance(spec["fallback"], str):
+        errors.append("%s.fallback 必须是字符串" % where)
+    if "epoch_unit" in spec and spec["epoch_unit"] not in ("s", "ms"):
+        errors.append("%s.epoch_unit 只能是 s/ms" % where)
 
 
 def validate_config(raw, base_dir):
@@ -330,6 +344,8 @@ def validate_config(raw, base_dir):
                 errors.append("%s.identity 只支持 feed_id_then_stable_link" % where)
         if conn == "http_json" and mode != "snapshot":
             errors.append("%s http_json 首期只支持 snapshot" % where)
+        if conn in FEISHU_CONNECTORS and mode != "snapshot":
+            errors.append("%s %s 只支持 snapshot" % (where, conn))
         if conn in ("his_air_view", "his_schedule_view"):
             if mode != "snapshot":
                 errors.append("%s %s 只支持 snapshot" % (where, conn))
@@ -341,22 +357,45 @@ def validate_config(raw, base_dir):
                 errors.append("%s.token_env 必须是非空环境变量名" % where)
             if "projection" in s and not isinstance(s.get("projection"), bool):
                 errors.append("%s.projection 必须是布尔值" % where)
-        if not isinstance(s.get("path"), str) and not isinstance(s.get("url"), str):
-            errors.append("%s 需要 path 或 url 之一" % where)
-        if s.get("path") and s.get("url"):
-            errors.append("%s path 与 url 只能给一个" % where)
+        if conn in FEISHU_CONNECTORS:
+            if s.get("path") or s.get("url"):
+                errors.append("%s %s 使用飞书资源 ID，不支持 path/url" % (where, conn))
+            for env_key in ("app_id_env", "app_secret_env"):
+                if env_key in s and (not isinstance(s.get(env_key), str) or not s.get(env_key)):
+                    errors.append("%s.%s 必须是非空环境变量名" % (where, env_key))
+            if "api_base" in s and (not isinstance(s.get("api_base"), str) or not s.get("api_base")):
+                errors.append("%s.api_base 必须是非空字符串" % where)
+            if conn == "feishu_bitable":
+                for req_key in ("app_token", "table_id"):
+                    if not isinstance(s.get(req_key), str) or not s.get(req_key):
+                        errors.append("%s %s 需要 %s" % (where, conn, req_key))
+            else:
+                if not isinstance(s.get("doc_token"), str) or not s.get("doc_token"):
+                    errors.append("%s %s 需要 doc_token" % (where, conn))
+        else:
+            if not isinstance(s.get("path"), str) and not isinstance(s.get("url"), str):
+                errors.append("%s 需要 path 或 url 之一" % where)
+            if s.get("path") and s.get("url"):
+                errors.append("%s path 与 url 只能给一个" % where)
         if mode == "snapshot" and (not isinstance(s.get("scope"), str) or not s.get("scope")):
             errors.append("%s snapshot 必须声明 scope" % where)
         if not isinstance(s.get("enabled", True), bool):
             errors.append("%s.enabled 必须是布尔值" % where)
         if not isinstance(s.get("shadow_notice", False), bool):
             errors.append("%s.shadow_notice 必须是布尔值" % where)
-        if conn == "http_json":
+        if "poll_every_s" in s and (
+            not isinstance(s.get("poll_every_s"), int) or isinstance(s.get("poll_every_s"), bool)
+            or not (10 <= s["poll_every_s"] <= 604800)
+        ):
+            errors.append("%s.poll_every_s 必须是 10..604800 的整数" % where)
+        if conn in MAPPING_CONNECTORS:
             mp = s.get("mapping")
             if not _check_keys(mp, ALLOWED_MAPPING_KEYS, where + ".mapping", errors):
                 continue
-            if not isinstance(mp.get("items_path"), str):
+            if conn == "http_json" and not isinstance(mp.get("items_path"), str):
                 errors.append("%s.mapping.items_path 必须是字符串" % where)
+            if conn != "http_json" and mp.get("items_path") is not None:
+                errors.append("%s %s 不需要 mapping.items_path" % (where, conn))
             for req_key in ("id", "title", "summary", "updated_at"):
                 if req_key not in mp:
                     errors.append("%s.mapping 缺少必填映射 %s" % (where, req_key))
@@ -379,6 +418,8 @@ def validate_config(raw, base_dir):
                     if ptype not in ("none", "page"):
                         errors.append("%s.mapping.pagination.type 只允许 none/page" % where)
                     if ptype == "page":
+                        if conn != "http_json":
+                            errors.append("%s 只有 http_json 支持 mapping.pagination=page" % where)
                         if not isinstance(pag.get("page_param"), str) or not pag.get("page_param"):
                             errors.append("%s.mapping.pagination.page 需要 page_param" % where)
                         if not isinstance(pag.get("page_size"), int) or not (1 <= pag["page_size"] <= 1000):
@@ -389,7 +430,7 @@ def validate_config(raw, base_dir):
                             errors.append("%s.mapping.pagination=page 需要 url（file 不支持分页）" % where)
                         if not (pag.get("has_more_path") or pag.get("total_pages_path")):
                             errors.append("%s.mapping.pagination=page 需声明 has_more_path 或 total_pages_path 以确认完整" % where)
-        if mode == "snapshot" and conn == "http_json":
+        if mode == "snapshot" and conn in MAPPING_CONNECTORS:
             kt = (kinds.get(k) or {}).get("time") or {}
             if kt.get("mode") == "overlap":
                 mp = s.get("mapping") or {}
@@ -534,17 +575,38 @@ def _get_path(obj, path):
     return cur
 
 
+def _plain_text(value):
+    """飞书富文本/链接字段可能是 dict/list；提取可读文本（不把 repr 写进结果）。"""
+    if isinstance(value, dict):
+        for key in ("link", "text", "value"):
+            if value.get(key) not in (None, ""):
+                return _plain_text(value.get(key))
+        return ""
+    if isinstance(value, list):
+        return " ".join(x for x in (_plain_text(v) for v in value) if x).strip()
+    return str(value).strip()
+
+
+def _apply_value_map(text, spec):
+    mapping = spec.get("map")
+    if isinstance(mapping, dict) and text in mapping:
+        return str(mapping[text])
+    if isinstance(mapping, dict) and "fallback" in spec:
+        return str(spec.get("fallback"))
+    return text
+
+
 def _convert_value(raw, spec, tz):
     if isinstance(spec, str):
         spec = {"path": spec}
     value = _get_path(raw, spec.get("path")) if spec.get("path") else None
-    if value is None:
+    if value is None or (isinstance(value, str) and not value.strip()):
         value = spec.get("default")
     if value is None:
         return None
     typ = spec.get("type", "string")
     if typ == "string":
-        return str(value).strip()
+        return _apply_value_map(_plain_text(value), spec)
     if typ == "number":
         if isinstance(value, bool):
             raise IngestError("BAD_VALUE", "数值字段不能是布尔: %r" % (value,))
@@ -554,12 +616,14 @@ def _convert_value(raw, spec, tz):
             raise IngestError("BAD_VALUE", "数值字段解析失败: %r" % (value,))
         return int(num) if num.is_integer() else num
     if typ == "money":
-        return str(value).strip()
+        return _apply_value_map(_plain_text(value), spec)
     if typ == "bool":
         if isinstance(value, bool):
             return value
         return str(value).strip().lower() in ("1", "true", "yes", "y", "on")
     if typ == "datetime":
+        if spec.get("epoch_unit") == "ms" and isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = float(value) / 1000.0
         return parse_dt(value, fmt=spec.get("format"), tz=tz)
     raise IngestError("BAD_VALUE", "未知字段类型 %s" % typ)
 
@@ -1418,6 +1482,416 @@ def sync_his_schedule_view(store, cfg, source_id, now=None, payload=None):
         return {"ok": False, "source": source_id, "error": "%s: %s" % (exc.code, exc.message)}
 
 
+# --------------------------------------------------------------- 飞书源 ----
+
+FEISHU_DEFAULT_API_BASE = "https://open.feishu.cn"
+CULTURE_SECTIONS = (
+    ("今天/周末速览", "today"), ("未来两周演出", "twoweeks"),
+    ("中高票价", "mid"), ("预售", "presale"), ("免费展览", "free"),
+)
+CULTURE_HEADERS = {"#", "活动名称", "时间", "演出时间", "展期", "地点", "票价", "备注",
+                   "亮点", "开票状态"}
+CULTURE_STOPS = ("场馆位置参考", "购票渠道", "更新记录")
+_GAME_TID_RE = re.compile(r"^[0-9A-F]{16}$")
+_GAME_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _http_post_json(url, payload, timeout=8, headers=None):
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data, method="POST",
+        headers={"Content-Type": "application/json; charset=utf-8", **(headers or {})},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read(), dict(resp.headers)
+    except urllib.error.HTTPError as exc:
+        raise IngestError("HTTP_ERROR", "POST HTTP %s" % exc.code)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise IngestError("HTTP_ERROR", "POST 请求失败: %s" % exc)
+
+
+def _feishu_api_base(source_cfg):
+    return (source_cfg.get("api_base") or FEISHU_DEFAULT_API_BASE).rstrip("/")
+
+
+def _feishu_tenant_token(source_cfg, timeout=8):
+    app_env = source_cfg.get("app_id_env") or "FEISHU_APP_ID"
+    secret_env = source_cfg.get("app_secret_env") or "FEISHU_APP_SECRET"
+    app_id = os.environ.get(app_env, "").strip()
+    secret = os.environ.get(secret_env, "").strip()
+    if not app_id or not secret:
+        raise IngestError("NO_TOKEN", "缺少飞书应用凭据环境变量 %s/%s" % (app_env, secret_env))
+    url = _feishu_api_base(source_cfg) + "/open-apis/auth/v3/tenant_access_token/internal"
+    try:
+        status, body, _ = _http_post_json(url, {"app_id": app_id, "app_secret": secret}, timeout)
+    except IngestError as exc:
+        raise IngestError("UPSTREAM_ERROR", "飞书认证请求失败: %s" % exc.message)
+    if status != 200:
+        raise IngestError("UPSTREAM_ERROR", "飞书认证 HTTP %s" % status)
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise IngestError("PARSE_ERROR", "飞书认证响应不是 JSON: %s" % exc)
+    if not isinstance(data, dict) or data.get("code") != 0:
+        raise IngestError("UPSTREAM_ERROR", "飞书认证失败 code=%s" % (data or {}).get("code"))
+    token = data.get("tenant_access_token") or (data.get("data") or {}).get("tenant_access_token")
+    if not isinstance(token, str) or not token:
+        raise IngestError("PARSE_ERROR", "飞书认证响应缺少 tenant_access_token")
+    return token
+
+
+def _feishu_get_json(source_cfg, path, token, timeout=8):
+    url = _feishu_api_base(source_cfg) + path
+    try:
+        status, body, _ = _http_get(url, timeout=timeout,
+                                     headers={"Authorization": "Bearer " + token})
+    except IngestError:
+        # 不回显带资源 ID 的 URL
+        raise IngestError("UPSTREAM_ERROR", "飞书接口请求失败")
+    if status != 200:
+        raise IngestError("UPSTREAM_ERROR", "飞书接口 HTTP %s" % status)
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise IngestError("PARSE_ERROR", "飞书接口响应不是 JSON: %s" % exc)
+    if not isinstance(data, dict):
+        raise IngestError("PARSE_ERROR", "飞书接口响应不是对象")
+    if data.get("code") != 0:
+        raise IngestError("UPSTREAM_ERROR", "飞书接口返回 code=%s msg=%s" % (
+            data.get("code"), str(data.get("msg") or "")[:80]))
+    return data
+
+
+def fetch_feishu_bitable_records(source_cfg, timeout=8):
+    """飞书多维表全量记录：按 page_token 翻完所有页，并用 total 二次确认完整。"""
+    token = _feishu_tenant_token(source_cfg, timeout=timeout)
+    app_token = str(source_cfg.get("app_token") or "")
+    table_id = str(source_cfg.get("table_id") or "")
+    items = []
+    page_token = None
+    seen_tokens = set()
+    total = None
+    max_pages = 100
+    for _page in range(max_pages):
+        params = {"page_size": 200}
+        if page_token:
+            params["page_token"] = page_token
+        path = "/open-apis/bitable/v1/apps/%s/tables/%s/records?%s" % (
+            urllib.parse.quote(app_token, safe=""), urllib.parse.quote(table_id, safe=""),
+            urllib.parse.urlencode(params),
+        )
+        payload = _feishu_get_json(source_cfg, path, token, timeout=timeout)
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise IngestError("PARSE_ERROR", "飞书多维表响应缺少 data")
+        page_items = data.get("items")
+        if not isinstance(page_items, list):
+            raise IngestError("PARSE_ERROR", "飞书多维表响应 items 不是列表")
+        if not all(isinstance(x, dict) for x in page_items):
+            raise IngestError("INVALID_ITEM", "飞书多维表条目不是对象")
+        items.extend(page_items)
+        if data.get("total") is not None:
+            if not isinstance(data.get("total"), int):
+                raise IngestError("INCOMPLETE_SNAPSHOT", "飞书多维表 total 无法确认")
+            total = data["total"]
+        if not data.get("has_more"):
+            break
+        page_token = data.get("page_token")
+        if not isinstance(page_token, str) or not page_token:
+            raise IngestError("INCOMPLETE_SNAPSHOT", "飞书多维表 has_more 但缺少 page_token")
+        if page_token in seen_tokens:
+            raise IngestError("INCOMPLETE_SNAPSHOT", "飞书多维表分页 page_token 循环")
+        seen_tokens.add(page_token)
+    else:
+        raise IngestError("INCOMPLETE_SNAPSHOT", "飞书多维表超过 max_pages=%d，未确认完整" % max_pages)
+    if total is None:
+        raise IngestError("INCOMPLETE_SNAPSHOT", "飞书多维表缺少 total，未确认完整")
+    if len(items) != total:
+        raise IngestError("INCOMPLETE_SNAPSHOT", "飞书多维表条数不一致: 取到 %d / total %d" % (len(items), total))
+    return items
+
+
+def fetch_feishu_docx_content(source_cfg, timeout=8):
+    token = _feishu_tenant_token(source_cfg, timeout=timeout)
+    doc_token = str(source_cfg.get("doc_token") or "")
+    path = "/open-apis/docx/v1/documents/%s/raw_content" % urllib.parse.quote(doc_token, safe="")
+    payload = _feishu_get_json(source_cfg, path, token, timeout=timeout)
+    data = payload.get("data")
+    content = (data or {}).get("content") if isinstance(data, dict) else None
+    if not isinstance(content, str):
+        raise IngestError("PARSE_ERROR", "飞书文档响应缺少 raw_content")
+    return content
+
+
+def _ingest_mapped_raw_items(store, cfg, source_id, raw_items, attempted_at):
+    s = cfg["sources"][source_id]
+    kind_cfg = cfg["kinds"][s["kind"]]
+    source_cfg = dict(s, _id=source_id)
+    mapped = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            raise IngestError("INVALID_ITEM", "快照条目不是对象")
+        mapped.append(map_item(dict(raw), source_cfg, kind_cfg, cfg, attempted_at))
+    return store.ingest_snapshot(cfg, source_id, mapped, observed_at=attempted_at, complete=True)
+
+
+def sync_feishu_bitable(store, cfg, source_id, now=None, records=None):
+    """飞书多维表全量快照（完整分页 + total 核对；出错保留旧数据标 stale）。"""
+    s = cfg["sources"][source_id]
+    attempted_at = now or now_iso()
+    store.ensure_source(cfg, source_id)
+    try:
+        raw_items = records if records is not None else fetch_feishu_bitable_records(
+            s, timeout=int(s.get("timeout_s", 8)))
+        return _ingest_mapped_raw_items(store, cfg, source_id, raw_items, attempted_at)
+    except IngestError as exc:
+        store.record_source_failure(source_id, "%s: %s" % (exc.code, exc.message), attempted_at)
+        return {"ok": False, "source": source_id, "error": "%s: %s" % (exc.code, exc.message)}
+    except Exception as exc:  # noqa: BLE001
+        store.record_source_failure(source_id, "INTERNAL: %s" % exc, attempted_at)
+        return {"ok": False, "source": source_id, "error": "INTERNAL: %s" % exc}
+
+
+def parse_culture_document(content):
+    """解析「活动速报」docx 纯文本（沿用 feishu/culture_push.py 的表头/行结构）。"""
+    toks = [l.strip() for l in str(content or "").split("\n")]
+    toks = [t for t in toks if t]
+    secs = {tag: [] for _, tag in CULTURE_SECTIONS}
+    cur = None
+    ev = None
+    hdrs = []
+    in_data = False
+    matched_sections = 0
+    for tk in toks:
+        if tk.startswith(CULTURE_STOPS):
+            break
+        hit = None
+        for key, tag in CULTURE_SECTIONS:
+            if tk.startswith(key):
+                hit = tag
+                break
+        if hit:
+            cur, ev, hdrs, in_data = hit, None, [], False
+            matched_sections += 1
+            continue
+        if tk == "#":
+            continue
+        if tk in CULTURE_HEADERS:
+            if in_data:
+                hdrs, in_data = [], False
+            if tk not in hdrs:
+                hdrs.append(tk)
+            continue
+        if tk.isdigit() and len(tk) <= 3:
+            ev = {"n": int(tk), "f": [], "h": list(hdrs)}
+            in_data = True
+            if cur:
+                secs[cur].append(ev)
+            continue
+        if ev is not None:
+            ev["f"].append(tk)
+    if matched_sections == 0:
+        raise IngestError("PARSE_ERROR", "活动速报文档未识别到任何板块（格式可能变化）")
+    out = {}
+    total = 0
+    for tag, evs in secs.items():
+        rows = []
+        for e in evs:
+            if not e["f"]:
+                continue
+            h = e.get("h") or []
+            fields = {h[i]: v for i, v in enumerate(e["f"]) if i < len(h)}
+            # 表头出现前已开始的数据行用字段名兜底（活动名总在首列）
+            if not fields and e["f"]:
+                fields = {"活动名称": e["f"][0]}
+            rows.append({
+                "n": e["n"], "name": e["f"][0],
+                "meta": " · ".join(e["f"][1:]),
+                "fields": fields,
+            })
+        total += len(rows)
+        out[tag] = rows
+    if total == 0:
+        raise IngestError("NO_DATA", "活动速报文档没有解析到条目")
+    return out
+
+
+def _parse_culture_dates(fields, ref_date):
+    """从「时间/演出时间/展期」提取日期；支持 YYYY/M/D、M/D、M/D-D 范围。
+
+    月日没有年份时按参考日推断：当年已过去 60 天以上视为下一年（处理跨年）。
+    """
+    dates = []
+    for key in ("时间", "演出时间", "展期"):
+        text = str((fields or {}).get(key) or "")
+        if not text:
+            continue
+        def full_replace(m):
+            try:
+                dates.append(date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+            except ValueError:
+                pass
+            return " "
+        rest = re.sub(r"(\d{4})[/.\-](\d{1,2})[/.\-](\d{1,2})", full_replace, text)
+        # 范围 M/D-D（后半只有日）
+        def range_replace(m):
+            month, day, end_day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            try:
+                start_d = date(ref_date.year, month, day)
+                if start_d < ref_date - timedelta(days=60):
+                    start_d = date(ref_date.year + 1, month, day)
+            except ValueError:
+                return " "
+            if end_day < day:
+                try:
+                    end_d = (start_d.replace(day=1) + timedelta(days=32)).replace(day=end_day)
+                except ValueError:
+                    return " "
+            else:
+                try:
+                    end_d = start_d.replace(day=end_day)
+                except ValueError:
+                    return " "
+            dates.extend([start_d, end_d])
+            return " "
+        rest = re.sub(r"(\d{1,2})/(\d{1,2})\s*[-~—至]\s*(\d{1,2})(?!\d|/|\.)", range_replace, rest)
+        def md_replace(m):
+            month, day = int(m.group(1)), int(m.group(2))
+            try:
+                d = date(ref_date.year, month, day)
+                if d < ref_date - timedelta(days=60):
+                    d = date(ref_date.year + 1, month, day)
+                dates.append(d)
+            except ValueError:
+                pass
+            return " "
+        re.sub(r"(\d{1,2})/(\d{1,2})", md_replace, rest)
+    if not dates:
+        return None, None
+    return min(dates), max(dates)
+
+
+def _culture_raw_items(content, attempted_at, cfg_tz=None):
+    secs = parse_culture_document(content)
+    ref_date = _dt_from_iso(attempted_at).date()
+    m = re.search(r"时间窗口[：:]\s*(\d{4}-\d{2}-\d{2})", str(content or ""))
+    if m:
+        try:
+            updated = parse_dt(m.group(1), tz=cfg_tz or CST)
+        except IngestError:
+            updated = attempted_at
+    else:
+        updated = attempted_at
+    items = []
+    seen = set()
+    for tag, rows in secs.items():
+        for row in rows:
+            name = str(row.get("name") or "").strip()
+            if not name:
+                continue
+            iid = "culture-" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
+            if iid in seen:
+                continue
+            seen.add(iid)
+            fields = row.get("fields") or {}
+            date_text = next((str(fields.get(k) or "").strip()
+                              for k in ("时间", "演出时间", "展期") if fields.get(k)), "")
+            venue = str(fields.get("地点") or "").strip()
+            price = str(fields.get("票价") or "").strip()
+            note = "；".join(str(fields.get(k) or "").strip() for k in ("亮点", "备注", "开票状态")
+                            if fields.get(k))
+            _start, end_date = _parse_culture_dates(fields, ref_date)
+            expired = bool(end_date and end_date < ref_date)
+            expires_at = None
+            if end_date:
+                expires_at = datetime.combine(end_date, time(23, 59, 59), tzinfo=CST).isoformat(timespec="seconds")
+            summary = row.get("meta") or " · ".join(x for x in (date_text, venue, price) if x) or name
+            items.append({
+                "id": iid, "title": name, "summary": summary,
+                "updated_at": updated, "status": "expired" if expired else "active",
+                "expires_at": expires_at, "tags": [tag],
+                "url": None,
+                "attributes": {
+                    "date_text": date_text, "venue": venue, "price": price,
+                    "note": note, "section": tag,
+                },
+            })
+    if not items:
+        raise IngestError("NO_DATA", "活动速报文档没有可用条目")
+    return items
+
+
+def sync_feishu_docx_culture(store, cfg, source_id, now=None, content=None):
+    """飞书「活动速报」docx 薄适配器（非标准表格式文档，按已测解析规则归一）。"""
+    s = cfg["sources"][source_id]
+    attempted_at = now or now_iso()
+    store.ensure_source(cfg, source_id)
+    try:
+        raw_content = content if content is not None else fetch_feishu_docx_content(
+            s, timeout=int(s.get("timeout_s", 8)))
+        raw_items = _culture_raw_items(raw_content, attempted_at, cfg.get("_tz"))
+        return _ingest_mapped_raw_items(store, cfg, source_id, raw_items, attempted_at)
+    except IngestError as exc:
+        store.record_source_failure(source_id, "%s: %s" % (exc.code, exc.message), attempted_at)
+        return {"ok": False, "source": source_id, "error": "%s: %s" % (exc.code, exc.message)}
+    except Exception as exc:  # noqa: BLE001
+        store.record_source_failure(source_id, "INTERNAL: %s" % exc, attempted_at)
+        return {"ok": False, "source": source_id, "error": "INTERNAL: %s" % exc}
+
+
+def parse_game_catalog(content):
+    """从「nx2android 支持游戏列表」docx 解析全表（TitleID 定位，往前 5 行）。"""
+    lines = [x.strip() for x in str(content or "").split("\n") if x.strip()]
+    games = []
+    for i, ln in enumerate(lines):
+        if _GAME_TID_RE.match(ln) and i >= 5:
+            prev = lines[i - 5:i]
+            if _GAME_DATE_RE.match(prev[2]):
+                games.append({"cn": prev[0], "en": prev[1], "date": prev[2],
+                              "type": prev[3], "status": prev[4], "tid": ln})
+    if not games:
+        raise IngestError("PARSE_ERROR", "未解析到游戏列表（文档格式可能变化）")
+    return games
+
+
+def _games_raw_items(content):
+    games = parse_game_catalog(content)
+    items = []
+    for g in games:
+        title = g["cn"] or g["en"]
+        summary = " · ".join(x for x in (g["en"], g["type"], g["status"]) if x) or title
+        items.append({
+            "id": g["tid"], "title": title, "summary": summary,
+            "updated_at": g["date"], "status": "active",
+            "tags": [x for x in (g["type"], g["status"]) if x],
+            "url": None,
+            "attributes": {
+                "en": g["en"], "type": g["type"],
+                "support_status": g["status"], "support_date": g["date"],
+            },
+        })
+    return items
+
+
+def sync_feishu_docx_games(store, cfg, source_id, now=None, content=None):
+    """飞书「nx2android 支持游戏列表」全表快照（稳定键 TitleID，全量可 tombstone）。"""
+    s = cfg["sources"][source_id]
+    attempted_at = now or now_iso()
+    store.ensure_source(cfg, source_id)
+    try:
+        raw_content = content if content is not None else fetch_feishu_docx_content(
+            s, timeout=int(s.get("timeout_s", 8)))
+        raw_items = _games_raw_items(raw_content)
+        return _ingest_mapped_raw_items(store, cfg, source_id, raw_items, attempted_at)
+    except IngestError as exc:
+        store.record_source_failure(source_id, "%s: %s" % (exc.code, exc.message), attempted_at)
+        return {"ok": False, "source": source_id, "error": "%s: %s" % (exc.code, exc.message)}
+    except Exception as exc:  # noqa: BLE001
+        store.record_source_failure(source_id, "INTERNAL: %s" % exc, attempted_at)
+        return {"ok": False, "source": source_id, "error": "INTERNAL: %s" % exc}
+
+
 def _tag_name(tag):
     return tag.rsplit("}", 1)[-1]
 
@@ -1583,6 +2057,12 @@ def sync_source(store, cfg, source_id, now=None):
         return sync_his_air_view(store, cfg, source_id, now=now)
     if s["connector"] == "his_schedule_view":
         return sync_his_schedule_view(store, cfg, source_id, now=now)
+    if s["connector"] == "feishu_bitable":
+        return sync_feishu_bitable(store, cfg, source_id, now=now)
+    if s["connector"] == "feishu_docx_culture":
+        return sync_feishu_docx_culture(store, cfg, source_id, now=now)
+    if s["connector"] == "feishu_docx_games":
+        return sync_feishu_docx_games(store, cfg, source_id, now=now)
     raise IngestError("CONFIG", "未知 connector %s" % s["connector"])
 
 
@@ -1592,6 +2072,22 @@ def sync_all(store, cfg, now=None):
         if not s.get("enabled", True):
             continue
         results.append(sync_source(store, cfg, sid, now=now))
+    return results
+
+
+def sync_due_sources(store, cfg, due_map, now_mono, now=None):
+    """按 source.poll_every_s（默认 900s）决定本轮该同步哪些源；供服务后台调度与离线测试用。
+
+    due_map 由调用方持有：缺失/<= now_mono 表示到期；同步后写回 now_mono + poll_every_s。
+    """
+    results = []
+    for sid, s in cfg["sources"].items():
+        if not s.get("enabled", True):
+            continue
+        if sid in due_map and due_map[sid] > now_mono:
+            continue
+        results.append(sync_source(store, cfg, sid, now=now))
+        due_map[sid] = now_mono + int(s.get("poll_every_s", 900))
     return results
 
 

@@ -1,6 +1,7 @@
 # info-hub · HIS 信息中心旁路试点
 
-> **定位：不接生产、不真实推送、不切旧链的旁路试点**（`docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md` 评审修订版 v2 §6）。
+> **定位：旁路只读试点；不真实推送、不切旧链**（`docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md` 评审修订版 v2 §6）。
+> 2026-12-17 起 230 生产测试实例已按用户授权启用**真实只读源**（飞书展览/活动/游戏 + AirMonitor + schedule-view；样例源已下线），仍只读、无真实通知、未纳管 mode=ha/未正式生产切流。
 > SQLite 只是首期局部物化/查询索引，**不是生产真值库**；长期汇总层落点、生产端口/HA/通知接管仍待试点后另批。
 > 纯 Python 标准库（无第三方依赖、无 Node/前端构建）。
 
@@ -11,7 +12,9 @@
   - `snapshot`：声明权威 `scope`；完整快照成功后才提交；只有同一 scope 的权威全量才把缺失判为 tombstone；`complete=False`/畸形/scope 不一致整批拒收。
   - `rolling_window`：RSS/Atom 按 `guid`/`id`（缺失才用稳定 link）合并；滚出窗口**不删除**；同 key 内容修订不重置首次观察时间、不重复发新条目通知；缺稳定 id 隔离并报 `health_note`；缺发布时间不伪造；HTTP 304 成功无变化；DTD/ENTITY 拒绝；解析失败保留旧数据并标 stale。
   - `delta`：契约占位，首期配置校验直接拒绝（不可用）。
-- **声明式配置白名单**：`kinds/sources/presets/consumers` 严格白名单校验；字段映射支持路径/常量默认/显式类型/时间格式转换、固定分页策略（`none`/`page` 且有完整性确认）；固定 shadow 触发器（`new_item`）；**不执行任意脚本/表达式/SQL/模板**；配置非法拒绝加载。
+- **声明式配置白名单**：`kinds/sources/presets/consumers` 严格白名单校验；字段映射支持路径/常量默认（空串同样回落）/显式类型/时间格式转换（含 `epoch_unit: ms` 毫秒时间戳）/`map`+`fallback` 枚举归一/字典链接字段提取、固定分页策略（`none`/`page` 且有完整性确认）；固定 shadow 触发器（`new_item`）；**不执行任意脚本/表达式/SQL/模板**；配置非法拒绝加载。
+- **真实飞书只读源**：`feishu_bitable`（多维表全量分页 + `total` 核对，展览）、`feishu_docx_culture`（活动速报 docx 薄适配器）、`feishu_docx_games`（nx2android 游戏全表快照）——凭据只从 `FEISHU_APP_ID`/`FEISHU_APP_SECRET` 环境变量读，资源 ID 只在部署配置。
+- **周期刷新**：服务后台调度线程按每个 enabled source 的 `poll_every_s`（默认 900s）同步；失败只标该源 stale，不影响其它源。
 - **消费方权限**：Bearer 令牌来自环境变量（配置只写 `token_env`）；非管理消费方必须显式配置 `kinds/sources/fields` 白名单；查询/预设/自描述/新鲜度统一过滤；`sources` 非管理方不返回地址/原始错误；无权限返回 403、不返回内容。
 - **只读查询契约**：有上限列表（1..50）+ `truncated` 标记；时间窗口口径明确（`overlap` 与 `point`，家用时区 +08:00）；排序带 `source/kind/id` 次级键；多源返回各自 freshness（`ok`/`stale`/`never_synced`/`error`，`rolling_window` 带已采集范围提示）；**无 events 流 / 无模式 C / 无写入接口**。
 - **通知影子试算**：只写 `delivery_intents(status='shadow')`，不调 `notifier`/不发 HTTP/MQTT；过期条目不再生成影子通知。
@@ -44,7 +47,7 @@ bash info-hub/scripts/pilot-up.sh
 
 ## 3. 运行与测试
 
-> **2026-12-17 生产测试已部署（旁路只读、可回退）**：230 `his-info-hub.service`（`127.0.0.1:10098`，env 令牌，DB `instances/info-hub/run/info.db`）；HB `/pilot/feed`、his-console `info-hub` 卡、语音 `query_info` 已接同一实例（详见 `deploy/vip100/README.md` §11/§11.1 与 `PROJECT_STATUS.md`）。**已追加真实只读源** `air_pilot`/`schedule_pilot`（AirMonitor/schedule-view 投影，生产 pending 当前 0 条），HB `/panel/feed?kind=空气` 与语音「查一下卧室空气」返回真实读数；样例展览/RSS 仍在。**尚未**接真实展览/活动/游戏、不真实推送、未纳管 mode=ha；1.7B 省略式问句路由仍受限。
+> **2026-12-17 生产测试已部署（旁路只读、可回退）**：230 `his-info-hub.service`（`127.0.0.1:10098`，env 令牌，DB `instances/info-hub/run/info.db`）；HB `/pilot/feed`、his-console `info-hub` 卡、语音 `query_info` 已接同一实例（详见 `deploy/vip100/README.md` §11/§11.1 与 `PROJECT_STATUS.md`）。**2026-12-17 18:5x 起生产测试实例只用真实只读源**：`expo_feishu`（飞书展览多维表全量 158 条）、`culture_feishu`（活动速报 21 条，其中 15 条未过期）、`games_feishu`（游戏全表 173 条）、`air_pilot`（AirMonitor 投影 1 条）、`schedule_pilot`（schedule-view pending 当前 0 条）；**样例源已下线（DB 重建）**，HB `/panel/feed`、语音固定入口均返回真实数据。**未接真实通知推送、未纳管 mode=ha、未正式生产切流**；1.7B 省略式问句路由仍受限。
 
 ```bash
 # 只校验配置（不启动、不碰数据）
@@ -84,18 +87,21 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 ## 3.1 真实只读源适配（代码/离线验证 + 230 生产测试已启用）
 
-在受控样例之外，新增两个 **只读投影 connector**（示例模板 `info-hub/config.real-sources.example.json` 默认 `enabled:false`；**230 生产测试配置已启用**）：
+在受控样例之外，新增 **五个真实只读 connector**（示例模板 `info-hub/config.real-sources.example.json` 默认 `enabled:false`、资源 ID 为占位符；**230 生产测试配置已启用真实源并下线样例**）：
 
 | connector | 上游 | 保留语义 |
 |---|---|---|
 | `his_air_view` | `GET /api/view`（AirMonitor 只读视图；Bearer `token_env`，默认 `HIS_AM_TOKEN`） | 房间读数转 `kind=air` item：只输出上游已给的 CO2/PM2.5/温度/等级/advice（**不编造 AQI/湿度、不重算阈值**）；`source_ts` 作 measurement/updated 时间；上游缺 `air`/失败保留最后成功快照标 stale |
 | `his_schedule_view` | `GET /api/schedule?scope=pending`（只读投影；Bearer `HIS_VIEW_TOKEN`） | 转 `kind=schedule`；`latest_seq` 存 source cursor 供对账；`projection:true` 时条目移出 pending 视图记 **`view_exit`**（不冒充 DS 删除）；沿用 schedule-view 既有「什么算待办」口径，不抓 SSE 帧 |
+| `feishu_bitable` | 飞书多维表 `records`（全量 `page_token` 分页 + `total` 条数核对；`app_token`/`table_id` 只在部署配置，凭据 `FEISHU_APP_ID`/`FEISHU_APP_SECRET`） | 转 `kind=exhibition`：`record_id` 为稳定键、毫秒时间戳字段 `epoch_unit: ms`、状态枚举 `map`+`fallback`（`不关注`/`已参观` → cancelled、`已结束` → expired，其余 active）、空简介/空票价回落默认值；缺页/条数不一致整批拒收保旧标 stale |
+| `feishu_docx_culture` | 飞书「活动速报」docx（`doc_token`；自由文本表格式文档，L2 薄适配器） | 转 `kind=show`：按已测表头/板块解析，稳定 id `culture-<名称sha1前8位>`；从「时间/演出时间/展期」解析日期（支持 `YYYY/M/D`、`M/D`、`M/D-D` 与跨年推断）判 expired/expires_at；文档格式变化/无条目拒收保旧 |
+| `feishu_docx_games` | 飞书「nx2android 支持游戏列表」docx（`doc_token`；全表快照） | 转 `kind=game`：TitleID 为稳定键，全表即权威目录（移除条目标 tombstone，不伪造差量），属性保留英文名/类型/状态/开始支持日期；无游戏解析结果拒收保旧 |
 
-- 支持 `http_json`（既有）与这两个 connector 的通用 `token_env`（只写 env 名，不写 secret）与 `projection` 开关；配置白名单校验通过 `info-hub/config.real-sources.example.json --check-config`。
+- 通用能力：`http_json`（既有）+ 上述 connector；`token_env`/`app_id_env`/`app_secret_env` 只写 env 名不写 secret；`projection` 开关；`poll_every_s` 由服务后台调度线程按时刷新（默认 900s）。`config.real-sources.example.json --check-config` 通过。
 - **语音日期格式化**：`voice_template` 渲染把 ISO 时间转成「12月18日 / 12月18日 10:00」（不再直接念 `2026-12-18T10:00:00+08:00`）。
-- **生产测试状态**：`air_pilot`/`schedule_pilot` 已启用（`projection:true`；schedule pending 当前空）；`query_info` 描述含「空气/待办」，并丢弃 `keyword == category` 与时间填充词（commit `d94ec804`）；语音「查一下卧室空气」实测返回真实 CO2/PM2.5/温度/等级/建议。
-- 离线用例：`info-hub/tests/test_info_hub.py::RealSourceConnectorTests`（Air 投影/不编造字段/故障保旧 stale；Schedule `latest_seq`/`view_exit`/畸形保旧/语音日期格式）——全量 **12 passed / 11 subtests**。
-- **生产测试落地（2026-12-17 17:0x，230，可回退）**：`/etc/his-info-hub.env` 已注入 `HIS_AM_TOKEN`/`HIS_VIEW_TOKEN`（备份 `.bak-20261217-preRealSources`），生产 `config.json` 已加 `air`/`schedule` kinds、`air_pilot`/`schedule_pilot`（`enabled:true`、`projection:true`）、presets 与消费方白名单（备份 `config.json.bak-20261217-preRealSources`，代码/配置打包备份 `/home/kali/info-hub-backup-20261217-preRealSources.tgz`）；`his-info-hub` active，sources `air_pilot=ok(1)`、`schedule_pilot=ok(0)`，4/4 ok。仅真实只读源回退：恢复上述 config/env 备份并重启 `his-info-hub`；全量回退见 `deploy/vip100/README.md` §11。**未纳管 mode=ha / 212 无副本 / 非生产切流。**
+- **生产测试状态（2026-12-17 18:51）**：5 源全 ok，`expo_feishu` 158 条（`upcoming_exhibitions` 命中 131 条）、`culture_feishu` 21 条（15 条未过期）、`games_feishu` 173 条、`air_pilot` 1 条真实读数、`schedule_pilot` 0 条（生产 pending 当前空）；HB `/panel/feed?kind=展览` / `?kind=游戏` 及语音 `展览/活动/游戏/空气` 模板均返回真实数据。`query_info` 描述含「空气/待办」，并丢弃 `keyword == category` 与时间填充词（commit `d94ec804`）。
+- 离线用例：`RealSourceConnectorTests`（Air/Schedule）+ `FeishuConnectorTests`（多维表全量分页与 total 不完整拒收、ms 映射/枚举/空值/链接提取、活动速报日期与过期/坏文档保旧、游戏全表 tombstone/坏文档保旧）+ `SchedulerTests`（`poll_every_s` 到期判定）——全量 **18 passed / 18 subtests**。
+- **生产测试落地（2026-12-17 17:0x + 18:5x，230，可回退）**：17:0x 已启用 `air_pilot`/`schedule_pilot`；18:5x 启用 `expo_feishu`/`culture_feishu`/`games_feishu` 并下线样例源（重建 `run/info.db`，旧库备份保留）。`/etc/his-info-hub.env` 追加 `FEISHU_APP_ID`/`FEISHU_APP_SECRET`（备份 `.bak-20261217-preFeishuSources`）；配置备份 `config.json.bak-20261217-preFeishuSources`；代码备份 `info_hub.py.bak-20261217-preFeishuSources` / `server.py.bak-...`；打包备份 `/home/kali/info-hub-backup-20261217-preFeishuSources.tgz`。回退：停服务 → 还原旧代码/配置/`info.db.bak-...`/env 备份 → 重启；详见 `deploy/vip100/README.md` §11.1。**未纳管 mode=ha / 212 无副本 / 非生产切流。**
 
 ## 4. 配置与样例
 
@@ -106,7 +112,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 ## 5. 开发纪律
 
-1. **旁路试点**：不改生产服务/不推 HB/Pi/飞书/小智、不启动真实推送；不把 `info-hub` 写进生产 unit/端口台账前须另行批准（10098 仅是本地候选）。
+1. **旁路试点**：不推 HB/Pi/飞书/小智（真实推送需另行批准）；230 生产测试实例的只读旁路部署已经用户授权并留备份+审计，后续生产切流/HA/真实通知接管仍须另行批准。
 2. **零依赖**：只用 Python 标准库 + `sqlite3`；不引 pip 包、不加 Node/前端构建。
 3. **凭据**：令牌只走环境变量（配置只写 `token_env` 名字）；`info-hub/run/`（DB、本地 env）不入库、不提交；样例不得含真实令牌/真实源地址。
 4. **配置不可越权**：只用白名单 engine；非法配置加载时拒绝、不替换运行中有效配置；源配置不能提高推送等级/扩大可见性；不执行任意脚本/表达式/SQL/模板。
@@ -119,9 +125,9 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 - `delta` connector（契约占位）、事件流/独立消费位点、模式 C 统一 ingest；
 - 真实通知接管/单发送者切换/投递意图账本（目前只 shadow）、跨源比价迁移、历史归档；
-- 既有源（日程/空气/展览飞书全量分页/游戏当前目录/活动摩天轮）正式迁移与本服务的兼容壳切换；
+- 既有源正式迁移与兼容壳切换（展览飞书全量分页 / 活动速报 / 游戏全表已接只读源；摩天轮演出列表、通知切流仍是后续）；
 - SQLite 生产化/HA 恢复点演练、端口台账登记、生产部署件；
 - 固定语音入口的 1.7B 真机评测/现网配置启用（插件 `query_info` 与本地 REST 联调已做）；
 - HB 通用列表的正式展示区/终端级路由（目前是旁路 `/pilot/feed` 与 `/panel/feed`，未进 `/dashboard`/`/kiosk`，Pi 旧路径不动）；
 - `his-console` 的 InfoHub 源健康/条目只读卡已接入示例配置（`kind: info_hub`，生产测试已接 230 实例；条目浏览卡待做）。
-- 真实展览/活动/游戏源接入（飞书全量分页/游戏当前目录未验）；`his_air_view`/`his_schedule_view` 已在 230 生产测试启用（见 §11.1）。
+- 摩天轮演出列表接入（当前活动/演出来自飞书活动速报 docx；摩天轮 API 只作现有通知链路）；样例源仅保留在示例配置与离线用例中，230 生产测试已不启用。

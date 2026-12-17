@@ -1,6 +1,6 @@
 {
   "config_version": 1,
-  "description": "InfoHub 真实只读源样例（airmonitor-view / schedule-view；模板默认 enabled=false；生产测试启用见 deploy/vip100/README.md §11.1）",
+  "description": "InfoHub 真实只读源样例（air/schedule 投影 + 飞书展览/活动/游戏；模板默认 enabled=false；样例源仅作受控样例，生产实例已切真实源）",
   "timezone": "+08:00",
   "db_path": "run/info.db",
   "server": {
@@ -33,6 +33,10 @@
         },
         "price_currency": {
           "label": "币种",
+          "type": "string"
+        },
+        "city": {
+          "label": "城市",
           "type": "string"
         }
       },
@@ -201,6 +205,109 @@
         "attributes.list",
         "attributes.status"
       ]
+    },
+    "show": {
+      "display_name": "活动",
+      "aliases": [
+        "活动",
+        "演出",
+        "活动速报",
+        "演唱会",
+        "音乐会"
+      ],
+      "required": [
+        "title",
+        "summary"
+      ],
+      "fields": {
+        "date_text": {
+          "label": "时间",
+          "type": "string"
+        },
+        "venue": {
+          "label": "地点",
+          "type": "string"
+        },
+        "price": {
+          "label": "票价",
+          "type": "string"
+        },
+        "note": {
+          "label": "看点",
+          "type": "string"
+        },
+        "section": {
+          "label": "板块",
+          "type": "string"
+        }
+      },
+      "time": {
+        "mode": "point",
+        "field": "updated_at"
+      },
+      "default_query": {
+        "window": "all",
+        "sort": "updated_at",
+        "order": "desc",
+        "limit": 20,
+        "status": "active"
+      },
+      "voice_template": "{title}（{attributes.date_text}，{attributes.venue}，{attributes.price}）",
+      "card_fields": [
+        "title",
+        "attributes.date_text",
+        "attributes.venue",
+        "attributes.price"
+      ]
+    },
+    "game": {
+      "display_name": "游戏",
+      "aliases": [
+        "游戏",
+        "新增游戏",
+        "nx2android",
+        "支持游戏"
+      ],
+      "required": [
+        "title",
+        "summary"
+      ],
+      "fields": {
+        "en": {
+          "label": "英文名",
+          "type": "string"
+        },
+        "type": {
+          "label": "类型",
+          "type": "string"
+        },
+        "support_status": {
+          "label": "状态",
+          "type": "string"
+        },
+        "support_date": {
+          "label": "开始支持日期",
+          "type": "string"
+        }
+      },
+      "time": {
+        "mode": "point",
+        "field": "updated_at"
+      },
+      "default_query": {
+        "window": "all",
+        "sort": "updated_at",
+        "order": "desc",
+        "limit": 20,
+        "status": "active"
+      },
+      "voice_template": "{title}（{attributes.support_date}，{attributes.type}，{attributes.support_status}）",
+      "card_fields": [
+        "title",
+        "attributes.support_date",
+        "attributes.type",
+        "attributes.support_status"
+      ]
     }
   },
   "sources": {
@@ -208,7 +315,7 @@
       "kind": "exhibition",
       "connector": "http_json",
       "sync_mode": "snapshot",
-      "enabled": true,
+      "enabled": false,
       "path": "samples/exhibitions.json",
       "scope": "expo_pilot:all_exhibitions",
       "shadow_notice": true,
@@ -271,7 +378,7 @@
       "kind": "article",
       "connector": "rss_atom",
       "sync_mode": "rolling_window",
-      "enabled": true,
+      "enabled": false,
       "path": "samples/engineering_news.xml",
       "identity": "feed_id_then_stable_link",
       "shadow_notice": false,
@@ -288,7 +395,8 @@
       "scope": "airmonitor_view:rooms",
       "token_env": "HIS_AM_TOKEN",
       "projection": true,
-      "timeout_s": 5
+      "timeout_s": 5,
+      "poll_every_s": 120
     },
     "schedule_pilot": {
       "kind": "schedule",
@@ -299,7 +407,179 @@
       "scope": "schedule_view:pending",
       "token_env": "HIS_VIEW_TOKEN",
       "projection": true,
-      "timeout_s": 5
+      "timeout_s": 5,
+      "poll_every_s": 120
+    },
+    "expo_feishu": {
+      "kind": "exhibition",
+      "connector": "feishu_bitable",
+      "sync_mode": "snapshot",
+      "enabled": false,
+      "app_token": "YOUR_BITABLE_APP_TOKEN",
+      "table_id": "YOUR_BITABLE_TABLE_ID",
+      "app_id_env": "FEISHU_APP_ID",
+      "app_secret_env": "FEISHU_APP_SECRET",
+      "scope": "feishu_bitable:expo_table",
+      "shadow_notice": false,
+      "timeout_s": 15,
+      "poll_every_s": 3600,
+      "mapping": {
+        "id": "record_id",
+        "title": {
+          "path": "fields.活动名称",
+          "default": "未命名展览"
+        },
+        "summary": {
+          "path": "fields.活动简介",
+          "default": "暂无简介"
+        },
+        "updated_at": {
+          "path": "fields.更新时间",
+          "type": "datetime",
+          "epoch_unit": "ms"
+        },
+        "status": {
+          "path": "fields.展览状态",
+          "type": "string",
+          "map": {
+            "不关注": "cancelled",
+            "已参观": "cancelled",
+            "已取消": "cancelled",
+            "已结束": "expired"
+          },
+          "fallback": "active",
+          "default": "active"
+        },
+        "start_at": {
+          "path": "fields.活动开始时间",
+          "type": "datetime",
+          "epoch_unit": "ms"
+        },
+        "end_at": {
+          "path": "fields.活动结束时间",
+          "type": "datetime",
+          "epoch_unit": "ms"
+        },
+        "expires_at": {
+          "path": "fields.活动结束时间",
+          "type": "datetime",
+          "epoch_unit": "ms"
+        },
+        "url": {
+          "path": "fields.活动链接"
+        },
+        "attributes": {
+          "venue": {
+            "path": "fields.场馆",
+            "default": "未知场馆"
+          },
+          "city": {
+            "path": "fields.城市",
+            "default": ""
+          },
+          "price": {
+            "path": "fields.收费信息",
+            "type": "money",
+            "default": "未标注"
+          },
+          "price_currency": {
+            "default": "CNY"
+          }
+        }
+      }
+    },
+    "culture_feishu": {
+      "kind": "show",
+      "connector": "feishu_docx_culture",
+      "sync_mode": "snapshot",
+      "enabled": false,
+      "doc_token": "YOUR_CULTURE_DOC_TOKEN",
+      "app_id_env": "FEISHU_APP_ID",
+      "app_secret_env": "FEISHU_APP_SECRET",
+      "scope": "feishu_docx:culture_show",
+      "shadow_notice": false,
+      "timeout_s": 15,
+      "poll_every_s": 3600,
+      "mapping": {
+        "id": "id",
+        "title": "title",
+        "summary": "summary",
+        "status": "status",
+        "tags": "tags",
+        "updated_at": {
+          "path": "updated_at",
+          "type": "datetime"
+        },
+        "expires_at": {
+          "path": "expires_at",
+          "type": "datetime"
+        },
+        "attributes": {
+          "date_text": {
+            "path": "attributes.date_text",
+            "default": ""
+          },
+          "venue": {
+            "path": "attributes.venue",
+            "default": ""
+          },
+          "price": {
+            "path": "attributes.price",
+            "default": ""
+          },
+          "note": {
+            "path": "attributes.note",
+            "default": ""
+          },
+          "section": {
+            "path": "attributes.section",
+            "default": ""
+          }
+        }
+      }
+    },
+    "games_feishu": {
+      "kind": "game",
+      "connector": "feishu_docx_games",
+      "sync_mode": "snapshot",
+      "enabled": false,
+      "doc_token": "YOUR_GAMES_DOC_TOKEN",
+      "app_id_env": "FEISHU_APP_ID",
+      "app_secret_env": "FEISHU_APP_SECRET",
+      "scope": "feishu_docx:nx2android_games",
+      "shadow_notice": false,
+      "timeout_s": 15,
+      "poll_every_s": 3600,
+      "mapping": {
+        "id": "id",
+        "title": "title",
+        "summary": "summary",
+        "status": "status",
+        "tags": "tags",
+        "updated_at": {
+          "path": "updated_at",
+          "type": "datetime",
+          "format": "%Y-%m-%d"
+        },
+        "attributes": {
+          "en": {
+            "path": "attributes.en",
+            "default": ""
+          },
+          "type": {
+            "path": "attributes.type",
+            "default": ""
+          },
+          "support_status": {
+            "path": "attributes.support_status",
+            "default": ""
+          },
+          "support_date": {
+            "path": "attributes.support_date",
+            "default": ""
+          }
+        }
+      }
     }
   },
   "presets": {
@@ -344,6 +624,22 @@
       "order": "desc",
       "limit": 20,
       "status": "active"
+    },
+    "recent_shows": {
+      "kind": "show",
+      "window": "all",
+      "sort": "updated_at",
+      "order": "desc",
+      "limit": 20,
+      "status": "active"
+    },
+    "recent_games": {
+      "kind": "game",
+      "window": "all",
+      "sort": "updated_at",
+      "order": "desc",
+      "limit": 20,
+      "status": "active"
     }
   },
   "consumers": [
@@ -355,13 +651,18 @@
         "exhibition",
         "article",
         "air",
-        "schedule"
+        "schedule",
+        "show",
+        "game"
       ],
       "sources": [
         "expo_pilot",
         "engineering_news",
         "air_pilot",
-        "schedule_pilot"
+        "schedule_pilot",
+        "expo_feishu",
+        "culture_feishu",
+        "games_feishu"
       ],
       "fields": [
         "source",
@@ -387,7 +688,17 @@
         "attributes.date",
         "attributes.list",
         "attributes.status",
-        "attributes.done"
+        "attributes.done",
+        "attributes.city",
+        "attributes.date_text",
+        "attributes.venue",
+        "attributes.price",
+        "attributes.note",
+        "attributes.section",
+        "attributes.en",
+        "attributes.type",
+        "attributes.support_status",
+        "attributes.support_date"
       ]
     },
     {
@@ -398,13 +709,18 @@
         "exhibition",
         "article",
         "air",
-        "schedule"
+        "schedule",
+        "show",
+        "game"
       ],
       "sources": [
         "expo_pilot",
         "engineering_news",
         "air_pilot",
-        "schedule_pilot"
+        "schedule_pilot",
+        "expo_feishu",
+        "culture_feishu",
+        "games_feishu"
       ],
       "fields": [
         "source",
@@ -427,7 +743,15 @@
         "attributes.date",
         "attributes.list",
         "attributes.status",
-        "attributes.done"
+        "attributes.done",
+        "attributes.city",
+        "attributes.date_text",
+        "attributes.note",
+        "attributes.section",
+        "attributes.en",
+        "attributes.type",
+        "attributes.support_status",
+        "attributes.support_date"
       ]
     },
     {

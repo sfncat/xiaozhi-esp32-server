@@ -756,3 +756,381 @@ class RealSourceConnectorTests(unittest.TestCase):
             r3 = info_hub.query_items(store, cfg, hb, raw_params={"kind": "schedule"},
                                       now="2026-12-17T09:50:00+08:00")
             self.assertEqual(r3["count"], 2)
+
+
+class FeishuConnectorTests(unittest.TestCase):
+    """真实飞书源（展览多维表 / 活动速报 docx / 游戏全表 docx）离线用例：假 HTTP，不联网。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = self._make_cfg(self.tmp.name)
+        self.store = info_hub.InfoStore(self.cfg["db_path"])
+        self.env = mock.patch.dict(os.environ, {
+            **TOKENS, "FEISHU_APP_ID": "cli_test", "FEISHU_APP_SECRET": "sec_test",
+        })
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def _make_cfg(self, tmp, mutate=None):
+        raw = json.loads((HUB_DIR / "config.real-sources.example.json").read_text(encoding="utf-8"))
+        raw["db_path"] = str(Path(tmp) / "info.db")
+        for s in raw["sources"].values():
+            if s.get("path"):
+                s["path"] = str(HUB_DIR / s["path"])
+            s["enabled"] = s.get("id") == "noop"
+        raw["sources"]["expo_feishu"]["app_token"] = "app_test"
+        raw["sources"]["expo_feishu"]["table_id"] = "tbl_test"
+        raw["sources"]["culture_feishu"]["doc_token"] = "doc_culture"
+        raw["sources"]["games_feishu"]["doc_token"] = "doc_games"
+        if mutate:
+            mutate(raw)
+        return info_hub.validate_config(raw, str(tmp))
+
+    def _rec(self, rid, **fields):
+        return {"record_id": rid, "fields": fields}
+
+    def test_config_rejects_malformed_feishu_sources(self):
+        cases = [
+            lambda r: r["sources"]["expo_feishu"].pop("app_token"),
+            lambda r: r["sources"]["culture_feishu"].pop("doc_token"),
+            lambda r: r["sources"]["expo_feishu"].update({"sync_mode": "delta"}),
+            lambda r: r["sources"]["expo_feishu"].update({"path": "x.json"}),
+            lambda r: r["sources"]["games_feishu"].update({"poll_every_s": 1}),
+            lambda r: r["sources"]["expo_feishu"]["mapping"]["updated_at"].update({"epoch_unit": "ns"}),
+            lambda r: r["sources"]["expo_feishu"]["mapping"]["status"].update({"map": ["x"]}),
+        ]
+        for i, mutate in enumerate(cases):
+            with self.subTest(i=i), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(info_hub.ConfigError):
+                    self._make_cfg(tmp, mutate)
+
+    def test_bitable_mapping_epoch_ms_value_map_defaults_and_dash(self):
+        recs = [
+            self._rec(
+                "rec_active", 活动名称="城市摄影年展", 活动简介="", 更新时间=1797451758000,
+                活动开始时间=1797350400000, 活动结束时间=1802620800000, 展览状态="展览中",
+                活动链接={"link": "https://example.org/expo/a", "text": "详情"},
+                场馆="南山创意园 B 馆", 城市="深圳", 收费信息="免费",
+            ),
+            self._rec(
+                "rec_ignored", 活动名称="不关注的展", 活动简介="旧展", 更新时间=1797451758000,
+                活动开始时间=1797350400000, 活动结束时间=1802620800000, 展览状态="不关注",
+                活动链接="https://example.org/expo/b", 场馆="旧馆", 城市="香港", 收费信息="",
+            ),
+            self._rec(
+                "rec_ended", 活动名称="已结束的展", 活动简介="结束", 更新时间=1797451758000,
+                活动开始时间=1700000000000, 活动结束时间=1702000000000, 展览状态="已结束",
+                活动链接="https://example.org/expo/c", 场馆="旧馆 2", 城市="深圳", 收费信息="收费",
+            ),
+        ]
+        res = info_hub.sync_feishu_bitable(self.store, self.cfg, "expo_feishu", now=NOW, records=recs)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["inserted"], 3)
+        hb = info_hub.consumer_from_token(self.cfg, TOKENS["HIS_INFO_HB_TOKEN"])
+        r = info_hub.query_items(self.store, self.cfg, hb, raw_params={"kind": "展览"}, now=NOW)
+        self.assertEqual([i["id"] for i in r["items"]], ["rec_active"])
+        it = r["items"][0]
+        self.assertEqual(it["summary"], "暂无简介")
+        self.assertEqual(it["url"], "https://example.org/expo/a")
+        self.assertEqual(it["attributes"]["venue"], "南山创意园 B 馆")
+        self.assertEqual(it["attributes"]["city"], "深圳")
+        self.assertEqual(it["attributes"]["price"], "免费")
+        # ms 时间戳按秒换算后落到 2026 年（不是 1970 年）
+        self.assertTrue(it["updated_at"].startswith("2026-"))
+        self.assertTrue(it["start_at"].startswith("2026-"))
+        admin = info_hub.consumer_from_token(self.cfg, TOKENS["HIS_INFO_CONSOLE_TOKEN"])
+        allr = info_hub.query_items(self.store, self.cfg, admin,
+                                    raw_params={"kind": "exhibition", "status": "active,cancelled,expired", "limit": "50"}, now=NOW)
+        byid = {i["id"]: i for i in allr["items"]}
+        self.assertEqual(byid["rec_ignored"]["status"], "cancelled")
+        self.assertEqual(byid["rec_ignored"]["attributes"]["price"], "未标注")
+        self.assertEqual(byid["rec_ended"]["status"], "expired")
+        # 重复同步无变化
+        res2 = info_hub.sync_feishu_bitable(self.store, self.cfg, "expo_feishu",
+                                           now="2026-12-17T09:10:00+08:00", records=recs)
+        self.assertTrue(res2["ok"], res2)
+        self.assertEqual(res2["unchanged"], 3)
+        self.assertEqual(res2["events"], 0)
+
+    def test_bitable_fetch_full_pagination_and_incomplete_preserves_old(self):
+        calls = []
+
+        def fake_post(url, payload, timeout=8, headers=None):
+            calls.append(("POST", url, payload))
+            self.assertIn("/tenant_access_token/internal", url)
+            return 200, json.dumps({"code": 0, "tenant_access_token": "t-abc"}).encode(), {}
+
+        state = {"mode": "ok"}
+
+        def fake_get(url, timeout=8, headers=None):
+            calls.append(("GET", url, headers))
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(url).query)
+            if state["mode"] == "ok":
+                if not q.get("page_token"):
+                    return 200, json.dumps({
+                        "code": 0, "data": {"items": [self._rec(
+                            "rec1", 活动名称="展一", 活动简介="简介", 更新时间=1797451758000,
+                            活动开始时间=1797350400000, 活动结束时间=1802620800000,
+                            展览状态="展览中", 活动链接={"link": "https://e/1"},
+                            场馆="馆一", 城市="深圳", 收费信息="免费")],
+                            "has_more": True, "page_token": "p2", "total": 2},
+                    }, ensure_ascii=False).encode(), {}
+                self.assertEqual(q.get("page_token"), ["p2"])
+                return 200, json.dumps({
+                    "code": 0, "data": {"items": [self._rec(
+                        "rec2", 活动名称="展二", 活动简介="简介2", 更新时间=1797451758000,
+                        活动开始时间=1797350400000, 活动结束时间=1802620800000,
+                        展览状态="即将开始", 活动链接="https://e/2",
+                        场馆="馆二", 城市="深圳", 收费信息="收费")],
+                        "has_more": False, "total": 2},
+                }, ensure_ascii=False).encode(), {}
+            # total 不一致：应判不完整并保留旧快照
+            return 200, json.dumps({
+                "code": 0, "data": {"items": [self._rec(
+                    "rec1", 活动名称="展一改", 活动简介="简介", 更新时间=1797451758000,
+                    活动开始时间=1797350400000, 活动结束时间=1802620800000,
+                    展览状态="展览中", 活动链接="https://e/1",
+                    场馆="馆一", 城市="深圳", 收费信息="免费")],
+                    "has_more": False, "total": 5},
+            }, ensure_ascii=False).encode(), {}
+
+        with mock.patch.object(info_hub, "_http_post_json", side_effect=fake_post), \
+             mock.patch.object(info_hub, "_http_get", side_effect=fake_get):
+            res = info_hub.sync_feishu_bitable(self.store, self.cfg, "expo_feishu", now=NOW)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["inserted"], 2)
+            get_calls = [c for c in calls if c[0] == "GET"]
+            self.assertEqual(len(get_calls), 2)
+            self.assertEqual(get_calls[0][2]["Authorization"], "Bearer t-abc")
+            self.assertIn("page_size=200", get_calls[0][1])
+            hb = info_hub.consumer_from_token(self.cfg, TOKENS["HIS_INFO_HB_TOKEN"])
+            r = info_hub.query_items(self.store, self.cfg, hb, raw_params={"kind": "展览"}, now=NOW)
+            self.assertEqual(r["count"], 2)
+
+            state["mode"] = "bad_total"
+            bad = info_hub.sync_feishu_bitable(self.store, self.cfg, "expo_feishu",
+                                               now="2026-12-17T09:20:00+08:00")
+            self.assertFalse(bad["ok"])
+            self.assertIn("INCOMPLETE_SNAPSHOT", bad["error"])
+            r2 = info_hub.query_items(self.store, self.cfg, hb, raw_params={"kind": "exhibition", "limit": "50"},
+                                      now="2026-12-17T09:20:00+08:00")
+            self.assertEqual(r2["count"], 2)
+            self.assertEqual(r2["sources"]["expo_feishu"]["state"], "stale")
+
+        # 缺飞书凭据：不发请求，返回 NO_TOKEN
+        with mock.patch.dict(os.environ, {"FEISHU_APP_ID": "", "FEISHU_APP_SECRET": ""}), \
+             mock.patch.object(info_hub, "_http_post_json",
+                               side_effect=AssertionError("不应发请求")):
+            none = info_hub.sync_feishu_bitable(self.store, self.cfg, "expo_feishu",
+                                                now="2026-12-17T09:30:00+08:00")
+        self.assertFalse(none["ok"])
+        self.assertIn("NO_TOKEN", none["error"])
+
+    CULTURE_DOC = """深圳坂田·龙华·福田北部 近期活动速报（非儿童向）
+搜索范围：坂田街道
+时间窗口：2026-12-15 ~ 2027-01-12
+
+今天/周末速览（12/16）— 还能冲！
+
+#
+
+活动名称
+
+时间
+
+地点
+
+票价
+
+购票/备注
+
+1
+
+昨天的脱口秀
+
+12/16 20:00
+
+福田 · 小剧场
+
+¥80 起
+
+大麦
+
+未来两周演出
+
+#
+
+活动名称
+
+演出时间
+
+地点
+
+票价
+
+亮点
+
+2
+
+周末经典音乐会
+
+12/20 20:00
+
+南山 · 音乐厅
+
+¥120 起
+
+经典配乐
+
+# 场馆位置参考
+
+内容
+"""
+
+    def test_culture_docx_parse_status_dates_and_preserve_on_bad_doc(self):
+        res = info_hub.sync_feishu_docx_culture(
+            self.store, self.cfg, "culture_feishu", now=NOW, content=self.CULTURE_DOC)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["inserted"], 2)
+        hb = info_hub.consumer_from_token(self.cfg, TOKENS["HIS_INFO_HB_TOKEN"])
+        r = info_hub.query_items(self.store, self.cfg, hb, raw_params={"kind": "活动"}, now=NOW)
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(r["items"][0]["title"], "周末经典音乐会")
+        self.assertTrue(r["items"][0]["id"].startswith("culture-"))
+        self.assertEqual(r["items"][0]["attributes"]["date_text"], "12/20 20:00")
+        self.assertEqual(r["items"][0]["attributes"]["venue"], "南山 · 音乐厅")
+        self.assertEqual(r["items"][0]["attributes"]["price"], "¥120 起")
+        self.assertEqual(r["items"][0]["attributes"]["section"], "twoweeks")
+        self.assertEqual(r["items"][0]["updated_at"], "2026-12-15T00:00:00+08:00")
+        admin = info_hub.consumer_from_token(self.cfg, TOKENS["HIS_INFO_CONSOLE_TOKEN"])
+        allr = info_hub.query_items(self.store, self.cfg, admin,
+                                    raw_params={"kind": "show", "status": "active,expired", "limit": "50"}, now=NOW)
+        bytitle = {i["title"]: i for i in allr["items"]}
+        self.assertEqual(bytitle["昨天的脱口秀"]["status"], "expired")
+        self.assertEqual(bytitle["周末经典音乐会"]["status"], "active")
+        # 语音模板走日期/属性，不露 ISO
+        voice = info_hub.consumer_from_token(self.cfg, TOKENS["HIS_INFO_VOICE_TOKEN"])
+        ans = info_hub.render_voice_answer(self.store, self.cfg, voice, raw_params={"kind": "演出"}, now=NOW)
+        self.assertIn("周末经典音乐会", ans["answer"])
+        self.assertIn("12/20 20:00", ans["answer"])
+        self.assertIn("¥120 起", ans["answer"])
+        # 同内容重复同步无事件
+        res2 = info_hub.sync_feishu_docx_culture(
+            self.store, self.cfg, "culture_feishu", now="2026-12-17T09:10:00+08:00", content=self.CULTURE_DOC)
+        self.assertTrue(res2["ok"], res2)
+        self.assertEqual(res2["events"], 0)
+        # 格式坏掉/无条目：拒收保旧并标 stale
+        for bad_content, code in (("完全不是活动文档", "PARSE_ERROR"),
+                                  ("今天/周末速览\n#\n活动名称\n", "NO_DATA")):
+            bad = info_hub.sync_feishu_docx_culture(
+                self.store, self.cfg, "culture_feishu",
+                now="2026-12-17T09:20:00+08:00", content=bad_content)
+            self.assertFalse(bad["ok"])
+            self.assertIn(code, bad["error"])
+            r2 = info_hub.query_items(self.store, self.cfg, hb, raw_params={"kind": "show"},
+                                      now="2026-12-17T09:20:00+08:00")
+            self.assertEqual(r2["count"], 1)
+            self.assertEqual(r2["sources"]["culture_feishu"]["state"], "stale")
+
+    GAMES_DOC = """nx2android 支持游戏列表
+本列表整理自 GitHub 仓库，共 2 款游戏。
+支持游戏列表
+
+中文名
+
+英文名
+
+开始支持日期
+
+游戏类型
+
+状态
+
+Title ID
+
+新美妙世界
+
+NEO: The World Ends with You
+
+2026-10-25
+
+动作 RPG
+
+可玩
+
+010043B013C5C000
+
+异度神剑 3
+
+Xenoblade Chronicles 3
+
+2026-10-26
+
+JRPG
+
+开发中
+
+010074F013262000
+"""
+
+    def test_games_docx_full_catalog_tombstone_and_bad_doc_preserves_old(self):
+        res = info_hub.sync_feishu_docx_games(
+            self.store, self.cfg, "games_feishu", now=NOW, content=self.GAMES_DOC)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["inserted"], 2)
+        hb = info_hub.consumer_from_token(self.cfg, TOKENS["HIS_INFO_HB_TOKEN"])
+        r = info_hub.query_items(self.store, self.cfg, hb, raw_params={"kind": "游戏"}, now=NOW)
+        self.assertEqual([i["title"] for i in r["items"]], ["异度神剑 3", "新美妙世界"])
+        first = r["items"][0]
+        self.assertEqual(first["id"], "010074F013262000")
+        self.assertEqual(first["attributes"]["support_date"], "2026-10-26")
+        self.assertEqual(first["attributes"]["type"], "JRPG")
+        self.assertEqual(first["attributes"]["support_status"], "开发中")
+        self.assertTrue(first["updated_at"].startswith("2026-10-26"))
+        voice = info_hub.consumer_from_token(self.cfg, TOKENS["HIS_INFO_VOICE_TOKEN"])
+        ans = info_hub.render_voice_answer(self.store, self.cfg, voice, raw_params={"kind": "游戏"}, now=NOW)
+        self.assertIn("异度神剑 3", ans["answer"])
+        self.assertIn("JRPG", ans["answer"])
+        # 全表快照缺失一款 → tombstone；仍可查剩下一款
+        removed = self.GAMES_DOC.split("异度神剑 3")[0]
+        res2 = info_hub.sync_feishu_docx_games(
+            self.store, self.cfg, "games_feishu", now="2026-12-17T09:10:00+08:00", content=removed)
+        self.assertTrue(res2["ok"], res2)
+        self.assertEqual(res2["tombstoned"], 1)
+        r2 = info_hub.query_items(self.store, self.cfg, hb, raw_params={"kind": "game"},
+                                  now="2026-12-17T09:10:00+08:00")
+        self.assertEqual([i["title"] for i in r2["items"]], ["新美妙世界"])
+        # 文档格式变化/无游戏 → 拒收，旧数据保留且标 stale
+        bad = info_hub.sync_feishu_docx_games(
+            self.store, self.cfg, "games_feishu", now="2026-12-17T09:20:00+08:00",
+            content="文档改版了，没有 TitleID 表格")
+        self.assertFalse(bad["ok"])
+        self.assertIn("PARSE_ERROR", bad["error"])
+        r3 = info_hub.query_items(self.store, self.cfg, hb, raw_params={"kind": "game"},
+                                  now="2026-12-17T09:20:00+08:00")
+        self.assertEqual([i["title"] for i in r3["items"]], ["新美妙世界"])
+        self.assertEqual(r3["sources"]["games_feishu"]["state"], "stale")
+
+
+class SchedulerTests(unittest.TestCase):
+    def test_sync_due_sources_respects_poll_every_s(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def mutate(raw):
+                raw["sources"]["engineering_news"]["enabled"] = False
+            cfg = make_cfg(tmp, mutate)
+            store = info_hub.InfoStore(cfg["db_path"])
+            due = {}
+            res1 = info_hub.sync_due_sources(store, cfg, due, now_mono=100.0, now=NOW)
+            self.assertEqual([r["source"] for r in res1], ["expo_pilot"])
+            self.assertEqual(due["expo_pilot"], 100.0 + 900)
+            seq1 = store.get_source_state("expo_pilot")["commit_seq"]
+            res2 = info_hub.sync_due_sources(store, cfg, due, now_mono=200.0, now=NOW)
+            self.assertEqual(res2, [])
+            self.assertEqual(store.get_source_state("expo_pilot")["commit_seq"], seq1)
+            res3 = info_hub.sync_due_sources(store, cfg, due, now_mono=1000.0, now=NOW)
+            self.assertEqual([r["source"] for r in res3], ["expo_pilot"])
+            self.assertEqual(store.get_source_state("expo_pilot")["commit_seq"], seq1 + 1)

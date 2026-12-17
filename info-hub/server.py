@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -27,6 +29,7 @@ from info_hub import (
     query_items,
     render_voice_answer,
     sync_all,
+    sync_due_sources,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -187,18 +190,54 @@ def make_handler(cfg, store):
     return HubHandler
 
 
-def run_server(cfg, store):
+def _scheduler_loop(cfg, store, stop_event, synced_on_start=False):
+    """后台按 source.poll_every_s 定期刷新源（默认 900s）；失败不退出、不污染其它源。"""
+    due_map = {}
+    mono = time.monotonic()
+    if synced_on_start:
+        for sid, s in cfg["sources"].items():
+            if s.get("enabled", True):
+                due_map[sid] = mono + int(s.get("poll_every_s", 900))
+    while not stop_event.is_set():
+        try:
+            results = sync_due_sources(store, cfg, due_map, time.monotonic())
+            if results:
+                ok = sum(1 for r in results if r.get("ok"))
+                sys.stderr.write("[info-hub] scheduled sync: %d source(s), ok=%d\n" % (len(results), ok))
+                for r in results:
+                    if not r.get("ok"):
+                        sys.stderr.write("[info-hub] sync failed %s: %s\n" % (
+                            r.get("source"), str(r.get("error"))[:200]))
+        except Exception as exc:  # noqa: BLE001 —— 调度线程不能因单次异常退出
+            sys.stderr.write("[info-hub] scheduler error: %s\n" % exc)
+        mono = time.monotonic()
+        enabled = [sid for sid, s in cfg["sources"].items() if s.get("enabled", True)]
+        if enabled:
+            wait = max(1.0, min(30.0, min(due_map.get(sid, mono) for sid in enabled) - mono))
+        else:
+            wait = 30.0
+        stop_event.wait(wait)
+
+
+def run_server(cfg, store, synced_on_start=False):
     handler = make_handler(cfg, store)
     bind = cfg["server"]["bind"]
     port = int(cfg["server"]["port"])
     httpd = ThreadingHTTPServer((bind, port), handler)
     httpd.daemon_threads = True
+    stop_event = threading.Event()
+    scheduler = threading.Thread(
+        target=_scheduler_loop, args=(cfg, store, stop_event, synced_on_start),
+        name="info-hub-scheduler", daemon=True,
+    )
+    scheduler.start()
     sys.stderr.write("[info-hub] listening on http://%s:%s (pilot readonly)\n" % (bind, port))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stop_event.set()
         httpd.server_close()
 
 
@@ -233,7 +272,7 @@ def main(argv=None):
             return 0 if all(r.get("ok") for r in results) else 1
     if args.serve or not args.sync:
         if not args.check_config:
-            run_server(cfg, store)
+            run_server(cfg, store, synced_on_start=bool(args.sync or args.sync_on_start))
     return 0
 
 
