@@ -12,7 +12,7 @@ updated: 2026-12-18
 
 ### 当前线上状态（230 / vip100；旁路只读测试，可回退，非正式切流）
 
-- **（2026-12-18 08:2x）受控投递闸门上线（游戏单路灰度）**：commit `01b805f6`/`8dadc2f9`（本地已提交未 push）。InfoHub 新增 `delivery.py`（内容指纹 sha256 去重账本落 `delivery_intents`/`delivery_intents` 表，调唯一出口 `notifier.publish()`，不自带 HTTP/MQTT）+ `POST /api/info/deliver`（独立 `HIS_INFO_DELIVERY_TOKEN` 鉴权 + notice id 白名单）；网关 `publish_via_gate()` + `/docx/game-updates` 按 `delivery_gate` 委托、命中即**不本地发**（单发送者）。生产仅游戏 `games-update` 一路开启（InfoHub `delivery.enabled=true`、网关 `delivery_gate.enabled=true`，ids=games-update），其余三路仍走老直发。两服务 active，横幅确认 `delivery=on` / `delivery_gate=on(ids=['games-update'])`。E2E 验证测试卡 sent→already_sent（幂等）、账本+审计落行、无双发（网关分支单测覆盖）。令牌 600 写入两侧 env；备份 `*.bak-20261218-0815`。**回退**：两 config 的 `delivery.enabled`/`delivery_gate.enabled` 改 false 再重启。**下一步**：观察 12-19 07:50 游戏 timer 真实闸门审计，再逐路接管其余三路。细节见 `.workbuddy/memory/2026-12-18.md`。
+- **（2026-12-18 08:37）受控投递闸门：四路推送全量接管 + 全部重推一遍**：commit `01b805f6`/`8dadc2f9`（游戏单路灰度）→ `bab9e86d`（全量四路，本地已提交未 push）。InfoHub `delivery.py`（内容指纹 sha256 去重账本 `delivery_intents` 表，调唯一出口 `notifier.publish()`，不自带 HTTP/MQTT）+ `POST /api/info/deliver`（独立 `HIS_INFO_DELIVERY_TOKEN` 鉴权 + notice id 白名单，现支持 `前缀*` 通配、禁裸 `*` 全开）。统一入口 `notifier.deliver_or_publish()`：命中闸门委托 InfoHub 且本进程**不本地发**（单发送者），否则回退本地。四个发送点全接入：网关 `/docx/game-updates` + `/expo/notify` 分支、`feishu/culture_push.py`、`motianlun/notifier.py`。生产全量开启（两侧 ids=`[games-update, expo-*, culture-*, motianlun:digest]`），独立脚本靠 gate `token_file=secrets/feishu.env(600)` 取令牌。两服务 active，横幅 `delivery=on` / `delivery_gate=on(ids=[4项])`。**08:36 全量重推**：四路 28 条全部走闸门（展览20+速报6+游戏1+摩天轮1），`delivery-audit` 28 sent 与 `notice-audit` 28 条 `his-feishu notice.publish` **按 id 一一对应＝零双发零遗漏**，HB `/panel/notices` count=14 首位为本次摩天轮卡。备份 `*.bak-20261218-0815`/`*.bak-20261218-0835`。**回退**：两 config 的 `delivery.enabled`/`delivery_gate.enabled` 改 false 再重启两服务（回退后走老直发）。**剩余前置**：§6 SQLite 恢复演练/断电两阶段仍未做，未宣称 exactly-once。细节见 `.workbuddy/memory/2026-12-18.md`。
 - **工作副本**：`workspace/homeinfoserver`（分支 `my_version`）与 `workspace/HomeBrief`（`main`）都已提交推送、工作区应干净；生产测试改动均有备份 + 审计。本地试点进程已停，生产在 230。
 - **InfoHub**：`his-info-hub.service` active，`127.0.0.1:10098`；**2026-12-17 18:5x 起只用真实只读源**（样例源已下线、旧 DB 备份保留；commit `f970f901`）：`expo_feishu`（飞书展览多维表全量 158 条，page_token 全量 + total 核对）、`culture_feishu`（活动速报 21 条，15 条未过期）、`games_feishu`（nx2android 游戏全表 173 条，TitleID 稳定键）、`air_pilot`（AirMonitor 投影 1 条真实读数）、`schedule_pilot`（schedule-view pending 当前 0 条），**5/5 ok**；服务后台按 `poll_every_s` 周期刷新（air/schedule 120s、三飞书源 3600s，18:53 实测调度同步 2 源 ok）。**未纳管 mode=ha，212 无副本**。
 - **HB**：`https://hb.669915.xyz/pilot/feed`（数据 `/panel/feed`）通用只读列表，`/health` 含 `info_hub=ok`；生产实测 `?kind=展览` `ok 20/131`、`?kind=游戏` `ok 20/173` 均为真实数据；旧 `/dashboard`、`/kiosk`、Pi 路径未改。
@@ -33,7 +33,7 @@ updated: 2026-12-18
 1. **1.7B 路由方案**：保持显式「查一下…」/ 改提示词再评 / 换模型或加服务端判路。
 2. **真实源已上线后的验收**：飞书展览/活动速报/游戏全表三源已接 InfoHub 并在 230 只读运行（见当前状态）；待你验收数据口径。可选后续：摩天轮演出是否也接 InfoHub、活动速报 docx 的源 owner 维护节奏。
 3. **InfoHub 生产化**：是否纳管 mode=ha + 212 备机同步；
-4. **通知切流前置**：~~单发送者/去重账本~~（**2026-12-18 已落地：受控投递闸门 + 内容指纹账本，游戏单路灰度在跑**）、SQLite 恢复演练/初始回填静默/断电两阶段等 §6 切换验收**仍未做**（逐路接管前须补）；1.7B L4 多轮门槛是否放宽。
+4. **通知切流前置**：~~单发送者/去重账本~~（**2026-12-18 已落地：受控投递闸门 + 内容指纹账本，四路推送已全量接管并全部重推一遍、零双发**）、SQLite 恢复演练/初始回填静默/断电两阶段等 §6 切换验收**仍未做**（若要宣称 exactly-once 须补）；1.7B L4 多轮门槛是否放宽。
 5. 仍然挂着的旧决策：DailyStack 令牌范围/拉全量过滤、测试环境细节、汇总层落点、HTTP 文本入口鉴权、v1 TLS 反代；以及「合一客户端与 HB 多终端方案」§7 的 9 项待拍板（Android 语音模块已先合入 control，未真机/未发版）。
 
 ### 下个会话建议顺序
