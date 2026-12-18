@@ -6,13 +6,13 @@ owner_ai:
 updated: 2026-12-18
 ---
 
-## 下个会话开工（2026-12-17 交接）
+## 下个会话开工（2026-12-18 交接）
 
 **先看这里，再看历史。**
 
 ### 当前线上状态（230 / vip100；InfoHub 已转正，正式生产 + HA 纳管）
 
-- **（2026-12-18）InfoHub 转正 + 进 HA**：服务身份去 pilot（`HUB_VERSION=1.0.0`、`/health mode=production`、unit Description 改 production）；registry 第 30 行 `mode=ha`、端口备注改生产口径、两机 unit disabled、212 五样种子齐、sync state fresh、网关 drop-in 加 `Wants/After=his-info-hub`。**切换演练由 HA 统一管理，业务侧不介入**；SQLite 恢复/断电两阶段见 `.workbuddy/memory/2026-12-18.md` 与转正收尾交接单，未做前不宣称 exactly-once。
+- **（2026-12-18）InfoHub 转正 + 进 HA（已结束）**：服务身份去 pilot（`HUB_VERSION=1.0.0`、`/health mode=production`、unit Description 改 production），**10:42 已部署到 vip100（230）并验证 `/health`=1.0.0/production、五源全 ok、闸门 ids=4、消费方全 active**（提交 `baafd254`/`2949a69f`，审计 `deploy-audit.log` 10:42 条）；registry 第 30 行 `mode=ha`、端口备注改生产口径、两机 unit disabled、212 五样种子齐、sync state fresh、网关 drop-in 加 `Wants/After=his-info-hub`。**职责边界：业务侧只管 vip100；备机同步归 HA filesync/datasync（登记见转正收尾交接单 §2，同步清单模板 `deploy/vip100/sync/his-info-hub.env`），业务侧不直接 scp 212**。切换演练 / SQLite 恢复 / 断电两阶段由 HA 统一管理，业务侧不介入，未做前不宣称 exactly-once。
 - **（2026-12-18 08:37）受控投递闸门：四路推送全量接管 + 全部重推一遍**：commit `01b805f6`/`8dadc2f9`（游戏单路灰度）→ `bab9e86d`（全量四路，本地已提交未 push）。InfoHub `delivery.py`（内容指纹 sha256 去重账本 `delivery_intents` 表，调唯一出口 `notifier.publish()`，不自带 HTTP/MQTT）+ `POST /api/info/deliver`（独立 `HIS_INFO_DELIVERY_TOKEN` 鉴权 + notice id 白名单，现支持 `前缀*` 通配、禁裸 `*` 全开）。统一入口 `notifier.deliver_or_publish()`：命中闸门委托 InfoHub 且本进程**不本地发**（单发送者），否则回退本地。四个发送点全接入：网关 `/docx/game-updates` + `/expo/notify` 分支、`feishu/culture_push.py`、`motianlun/notifier.py`。生产全量开启（两侧 ids=`[games-update, expo-*, culture-*, motianlun:digest]`），独立脚本靠 gate `token_file=secrets/feishu.env(600)` 取令牌。两服务 active，横幅 `delivery=on` / `delivery_gate=on(ids=[4项])`。**08:36 全量重推**：四路 28 条全部走闸门（展览20+速报6+游戏1+摩天轮1），`delivery-audit` 28 sent 与 `notice-audit` 28 条 `his-feishu notice.publish` **按 id 一一对应＝零双发零遗漏**，HB `/panel/notices` count=14 首位为本次摩天轮卡。备份 `*.bak-20261218-0815`/`*.bak-20261218-0835`。**回退**：两 config 的 `delivery.enabled`/`delivery_gate.enabled` 改 false 再重启两服务（回退后走老直发）。**剩余前置**：§6 SQLite 恢复演练/断电两阶段仍未做，未宣称 exactly-once。细节见 `.workbuddy/memory/2026-12-18.md`。
 - **工作副本**：`workspace/homeinfoserver`（分支 `my_version`）与 `workspace/HomeBrief`（`main`）生产改动均已提交推送；生产改动均有备份 + 审计。本地试点进程已停，生产在 230（双机 212 待命）。
 - **InfoHub**：`his-info-hub.service` active，`127.0.0.1:10098`；**2026-12-17 18:5x 起只用真实只读源**（样例源已下线、旧 DB 备份保留；commit `f970f901`）：`expo_feishu`（飞书展览多维表全量 158 条，page_token 全量 + total 核对）、`culture_feishu`（活动速报 21 条，15 条未过期）、`games_feishu`（nx2android 游戏全表 173 条，TitleID 稳定键）、`air_pilot`（AirMonitor 投影 1 条真实读数）、`schedule_pilot`（schedule-view pending 当前 0 条），**5/5 ok**；服务后台按 `poll_every_s` 周期刷新（air/schedule 120s、三飞书源 3600s，18:53 实测调度同步 2 源 ok）。**已纳管 mode=ha，212 有副本随 VIP 启停**。
@@ -41,7 +41,7 @@ updated: 2026-12-18
 ### 下个会话建议顺序
 
 1. 先做只读体检：`ssh linux230` 看 `systemctl is-active his-info-hub his-console homebrief-panel voiceserver`、InfoHub `/health` 与 `/api/info/sources`（5 真实源应全 ok）、HB `/pilot/feed`、console `--check-config`；不要先动生产。
-2. 若继续 InfoHub：真实展览/活动/游戏只读源已上线（5 源真实数据、周期调度），先按用户验收处理口径问题；后续再按拍板做摩天轮源、通知切流或 HA 纳管（改 connector/配置/测试→备份→部署→验证→审计）。
+2. 若继续 InfoHub：转正与 HA 纳管均已闭环，真实展览/活动/游戏只读源已上线（5 源真实数据、周期调度）；先按用户验收处理口径问题，后续按拍板做摩天轮只读源、HB 终端路由（`/pilot/feed` 进 `/dashboard`/`/kiosk`）等待办扩展项（改 connector/配置/测试→备份→部署→验证→审计）。
 3. 若继续语音：先复跑 `info-hub/scripts/voice_eval.py` 做基线，再决定是否改描述/提示词或服务端判路；改完复测 L2+L3+L6 + L5 误调用，仍建议显式说法兜底。
 4. 已闭环：mode=ha 纳管（2026-12-18）、通知单发送者/去重账本（08:37 全量接管）。剩余：SQLite 恢复/断电两阶段演练——属 HA 统一管理范畴，业务侧已出交接单，未做前不宣称 exactly-once。
 5. 收尾纪律：改代码必跑 `main/xiaozhi-server/.venv/bin/python -m pytest ...`、`info-hub/tests`、`his-console`（在 `his-console/` 目录跑，借主仓 venv）；生产动作一律备份 + 持久审计 + 回退说明，凭据不落盘。
