@@ -3,6 +3,8 @@
 HomeInfoServer：以 `main/xiaozhi-server`（小智后端）为入口底座，把家庭内多个自研服务的信息串成**收集 → 汇总 → 处理 → 展示**一条链。
 改工具 / 路由 / 提示词前必读 `docs/design/小智二次开发规范.md`；改架构或接新服务前读 `docs/architecture.md`。
 
+> **名词口径（2026-12-18 钉死）**：**HIS** = HomeInfoServer 整个系统；**IH（InfoHub）** = HIS 的信息中心组件（汇总 / 统一查询 / 通知投递闸门 / fact 接入）；**HIS 控制台**（his-console）= **HIS 业务管理台**（当前实现为只读看板 + dry-run，升级方案评审中）。定位唯一真值见 `docs/design/HIS定位与名词口径-2026-12-18.md`。
+
 ## 怎么跑
 
 Python 侧已转 uv 工程（`pyproject.toml` + `uv.lock` 为唯一真值，`requirements.txt` 是导出物）。开发环境已建好：`main/xiaozhi-server/.venv` = uv 自管的 CPython 3.10.22，**不碰系统 python 3.13**。
@@ -71,7 +73,7 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 | schedule-view | 日程/待买只读视图（给展示层消费） | `schedule-view/` | 无 | `schedule-view/README.md`「开发纪律」 |
 | airmonitor-view | AirMonitor 只读视图（给展示层消费） | `airmonitor-view/` | 无 | `airmonitor-view/README.md`「开发纪律」 |
 | info-hub | HIS 信息中心（**正式生产/HA 纳管**；统一查询 + 受控投递闸门） | `info-hub/` | 无 | `info-hub/README.md`「开发纪律」 |
-| his-console | HIS 管理控制台（**配置驱动**，只读 + dry-run） | `his-console/` | 无 | `his-console/README.md`「开发纪律」 |
+| his-console | HIS 业务管理台（**配置驱动**；当前只读 + dry-run，升级方案评审中） | `his-console/` | 无 | `his-console/README.md`「开发纪律」 |
 | xiaoyi | 小蚁相机独立能力服务（拍照/录像/直播，REST+MCP） | `xiaoyi/` | 无（跟部署） | `xiaoyi/README.md`「开发纪律」 |
 | voice | Android 语音入口 demo | `client/android/` | 自建 `0.x`（demo 用，不进 dl） | `client/android/README.md`「开发纪律」 |
 
