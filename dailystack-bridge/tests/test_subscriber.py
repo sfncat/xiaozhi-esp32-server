@@ -183,6 +183,39 @@ def test_dry_run_does_not_write_anything(tmp_path):
         assert not Path(paths[key]).exists()
 
 
+def test_dry_run_stall_does_not_write_audit(tmp_path):
+    """预览遇到「有数据但位点不推进」：不得写业务审计（2026-12-18 评审 P0-3）。
+
+    成功路径原本就不写审计（`if dry: return` 在审计之前）；停滞与异常两条
+    路径此前仍会 append 审计，本用例锁死修复后的行为。
+    """
+    cfg = _cfg(tmp_path, {"schedule": DB_PLAN})
+    paths = _paths(cfg)
+    client = FakeClient({
+        (DB_PLAN, 0): {"changes": [_change(5, DB_PLAN, {"内容": "A"})],
+                       "nextSeq": 0, "hasMore": False},
+    })
+    store = sub.CursorStore(paths["state_file"])
+    store.load()
+    result = sub.poll_once(cfg, paths, client, store, dry=True)
+    assert result["dry"] is True
+    for key in ("state_file", "event_log", "audit_log"):
+        assert not Path(paths[key]).exists(), "dry-run 停滞不得留任何持久副作用"
+
+
+def test_dry_run_failure_does_not_write_audit(tmp_path):
+    """预览拉取异常：不得写业务审计（评审 P0-3）。"""
+    cfg = _cfg(tmp_path, {"schedule": DB_PLAN})
+    paths = _paths(cfg)
+    store = sub.CursorStore(paths["state_file"])
+    store.load()
+    client = FakeClient({(DB_PLAN, 0): RuntimeError("boom")})
+    with pytest.raises(RuntimeError, match="boom"):
+        sub.poll_once(cfg, paths, client, store, dry=True)
+    for key in ("state_file", "event_log", "audit_log"):
+        assert not Path(paths[key]).exists(), "dry-run 异常不得留任何持久副作用"
+
+
 def test_get_token_requires_env(monkeypatch):
     cfg = _cfg(Path("/tmp"))
     monkeypatch.delenv("TEST_HIS_DS_TOKEN", raising=False)

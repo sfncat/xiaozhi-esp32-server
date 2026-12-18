@@ -215,10 +215,14 @@ def main(argv=None):
                              max_pages=args.max_pages, price_table=table)
     # 摩天轮自己的价也写回价目表（供飞书速报侧对称裁决）。
     # 按源分槽，不会覆盖飞书记的价 —— 覆盖了裁决就失效。
-    for s in kept + skipped:
-        table.put(normalize_name(s.get("showName", "")), motianlun_price(s),
-                  SOURCE_MOTIANLUN, s.get("showId"))
-    table.save()
+    #
+    # **只有真推（--push）才落盘**（2026-12-18 评审 P0-3）：dry-run / 管理台预览
+    # 剥掉 --push，不得改共享价目表；真实 cron 带 --push，落盘行为不变。
+    if args.push:
+        for s in kept + skipped:
+            table.put(normalize_name(s.get("showName", "")), motianlun_price(s),
+                      SOURCE_MOTIANLUN, s.get("showId"))
+        table.save()
 
     notice = build_notice(kept, limit=args.limit)
     out = {

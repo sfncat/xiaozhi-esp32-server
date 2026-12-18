@@ -392,3 +392,42 @@ def test_notice_meta_never_matches_hb_activity_date_regex():
     for it in n["items"]:
         assert not hb_re.search(it["meta"]), \
             "meta %r 会被 HB 认成活动日期，整卡可能被判过期" % it["meta"]
+
+
+# ── 预览副作用（2026-12-18 评审 P0-3）────────────────────────────
+#
+# 拍板：dry-run / 管理台预览不得改共享价目表（run/show-prices.json）。
+# 真实 cron 带 --push，落盘行为不变。见 notifier.main 的 `if args.push`。
+
+def _notice_cfg(tmp_path):
+    path = tmp_path / "notice-config.json"
+    path.write_text("{}", encoding="utf-8")
+    return str(path)
+
+
+def test_dry_run_does_not_write_price_table(tmp_path, monkeypatch):
+    """不带 --push 的预览：共享价目表文件不得被创建或修改。"""
+    prices = tmp_path / "run" / "show-prices.json"
+    monkeypatch.setattr(mt, "collect",
+                        lambda **kw: ([_show("s1", "某演出", price=100)], []))
+    rc = mt.main(["--dry-run", "--notice-config", _notice_cfg(tmp_path),
+                  "--prices", str(prices)])
+    assert rc == 0
+    assert not prices.exists(), "dry-run 不得写共享价目表"
+
+
+def test_push_writes_price_table(tmp_path, monkeypatch):
+    """带 --push 的真推：摩天轮自己的价按源分槽落盘（行为不变）。"""
+    import feishu_gateway.notifier as outlet
+
+    monkeypatch.setattr(mt, "collect",
+                        lambda **kw: ([_show("s1", "某演出", price=100)], []))
+    monkeypatch.setattr(outlet, "deliver_or_publish",
+                        lambda *a, **k: {"ok": True, "channel": "test"})
+    prices = tmp_path / "run" / "show-prices.json"
+    rc = mt.main(["--push", "--notice-config", _notice_cfg(tmp_path),
+                  "--prices", str(prices)])
+    assert rc == 0
+    assert prices.exists(), "真推必须落盘价目表（供飞书侧对称裁决）"
+    table = mt.PriceTable(str(prices))
+    assert table.get(mt.normalize_name("某演出"), "motianlun") == 100

@@ -61,7 +61,8 @@
       "fields": [
         { "label": "状态码", "path": "data.status", "tone": "ok" },
         { "label": "耗时", "path": "data.latency_ms", "tone": "muted" }
-      ]
+      ],
+      "actions": ["probe"]
     },
     {
       "id": "notice-exit",
@@ -137,7 +138,8 @@
       "kind": "tcp_port",
       "enabled": true,
       "note": "小智 WebSocket（10095）；OTA 已关，设备需直接配置 WS 地址",
-      "spec": { "host": "192.168.5.100", "port": 10095 }
+      "spec": { "host": "192.168.5.100", "port": 10095 },
+      "actions": ["probe"]
     },
     {
       "id": "piper-tts",
@@ -146,7 +148,8 @@
       "kind": "tcp_port",
       "enabled": true,
       "note": "本地 piper TTS（10096），voiceserver 内部调用",
-      "spec": { "host": "192.168.5.100", "port": 10096 }
+      "spec": { "host": "192.168.5.100", "port": 10096 },
+      "actions": ["probe"]
     },
     {
       "id": "plugin-tools",

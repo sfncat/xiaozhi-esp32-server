@@ -96,15 +96,28 @@ class JsonFile(Kind):
         except (OSError, ValueError) as exc:
             return self.make(res, state="bad", detail="解析失败：" + adapters.redact(exc, ctx["cfg"]))
         keys = res["spec"].get("keys") or []
+        show_content = bool(res["spec"].get("show_content"))
         projected = data
         if keys and isinstance(data, dict):
             projected = {k: data.get(k) for k in keys}
         top = len(data) if isinstance(data, (dict, list)) else 1
+        metrics = [self.metric("顶层条目", top), self.metric("更新时间", _mtime(path) or "-")]
+        sections = []
+        if keys or show_content:
+            metrics.append(self.metric(
+                "内容展示", "投影" if keys else "原文",
+                "muted" if keys else "warn"))
+            sections.append(self.json_section(
+                res["spec"].get("title") or "内容", projected, ctx["cfg"]))
+        else:
+            # 默认不回传原文（评审 P0-6）：只给摘要，配 keys 投影或 show_content 才展示。
+            metrics.append(self.metric(
+                "内容展示", "已隐藏", "muted", "配 keys 投影或 show_content 才展示原文"))
         return self.make(
             res,
             state="ok",
             detail="解析成功",
-            metrics=[self.metric("顶层条目", top), self.metric("更新时间", _mtime(path) or "-")],
-            sections=[self.json_section(res["spec"].get("title") or "内容", projected, ctx["cfg"])],
+            metrics=metrics,
+            sections=sections,
             data=data if isinstance(data, dict) else {"value": data},
         )

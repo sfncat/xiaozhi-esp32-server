@@ -396,7 +396,9 @@ def poll_once(cfg, paths, client, store, dry=False, kinds=None):
                     # 服务端回了数据却不推进位点 → 自相矛盾，上游行为异常。
                     # 这里**不**退回「不带 kind 的拉取」——那会把记录类拉回来。
                     # 记审计留痕，让水位停滞可观测。
-                    if raw:
+                    # dry-run（管理台预览）不得写业务审计（2026-12-18 评审 P0-3）：
+                    # 纯预览在成功、停滞、异常三条路径上都不留持久副作用。
+                    if raw and not dry:
                         audit(paths["audit_log"], "poll_stalled",
                               {"sub": sub_key, "database_id": db_id, "kind": kind,
                                "since": since, "next_seq": next_seq,
@@ -426,7 +428,10 @@ def poll_once(cfg, paths, client, store, dry=False, kinds=None):
         audit(paths["audit_log"], "poll", {"cursors": cursors, "events": len(events)}, ok=True)
         return {"dry": False, "events": len(events), "cursors": cursors}
     except Exception as exc:  # 失败也留痕，且绝不推进游标
-        audit(paths["audit_log"], "poll", {"error": "%s: %s" % (type(exc).__name__, exc)}, ok=False)
+        # dry-run 同样不写审计（评审 P0-3）：异常路径不留持久副作用。
+        if not dry:
+            audit(paths["audit_log"], "poll",
+                  {"error": "%s: %s" % (type(exc).__name__, exc)}, ok=False)
         raise
 
 

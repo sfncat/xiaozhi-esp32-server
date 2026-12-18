@@ -64,6 +64,9 @@
           <span class="visually-hidden">筛选资源</span>
           <input id="filter" type="search" placeholder="筛选资源 / 标签" autocomplete="off">
         </label>
+        <button id="ops" class="btn btn--sm" type="button" aria-pressed="false">
+          <svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg>操作
+        </button>
         <span id="stamp" class="tiny"></span>
         <button id="refresh" class="btn btn--sm" type="button">
           <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新
@@ -95,6 +98,13 @@
             </div>
             <p id="password-message" class="settings__msg" role="status"></p>
           </form>
+        </div>
+      </section>
+      <section id="operations-panel" class="settings hidden" aria-labelledby="operations-title">
+        <div class="panel">
+          <h2 id="operations-title">操作审计</h2>
+          <p class="tiny">写动作以操作 ID 串联「意图 / 结果」；区分已受理、执行中、成功、失败、结果未知。写开关关闭后仍可追查已受理动作。</p>
+          <div id="operations-list" class="tablewrap"></div>
         </div>
       </section>
       <div id="config-health" class="banner hidden" role="status"></div>

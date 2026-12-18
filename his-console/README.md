@@ -4,6 +4,8 @@
 > 形态：**配置驱动**。页面结构、分组、卡片、动作全部来自 `config.json`；接一个新业务只加一条配置。
 >
 > **定位升级（2026-12-18，评审中）**：HISC 的目标是 **HIS 业务管理台**——业务接入调通后，通过界面管理和配置 HIS 自己的业务。当前实现仍是只读 + dry-run；升级方案见 `docs/design/HISC业务管理台-方案-2026-12-18.md`。
+>
+> **升级进度（2026-12-18，按 [任务分解](../docs/design/HISC业务管理台-任务分解-2026-12-18.md) 启动）**：A1 资源盘点已出（[资源盘点](../docs/design/HISC业务管理台-资源盘点-2026-12-18.md)）；A3 预览副作用已修——摩天轮 dry-run 不再写共享价目表、DailyStack dry-run 停滞/异常不再写业务审计；A2 只读摘要框架已落地——`audit_log` 审计摘要 kind、`freshness_path`/`freshness_source` 新鲜度指标、API 响应约束（`data` 默认不外露 + `data_fields` 白名单 + section/整体体积上限），总览加「配置问题 / 数据陈旧」KPI；B1 授权收紧——资源**显式** `actions` 才出按钮（不再回退 kind）、严格 `allow_write`、停用资源执行端拒绝、登录限速、改密撤销旧会话并换发、HTTPS/代理下 `Secure` Cookie、写动作前审计可写检查；B2 操作审计——`state/operations.jsonl` 以**操作 ID** 成对记「意图 / 结果」（操作者、节点、参数摘要），写动作前先确认审计可写，异常标 `unknown` 并写 `operations-alert.log`、**不自动重放**，超 `operations_max_records` 行轮转；B3 二次确认 + 操作页——写动作（或标 `confirm` 的动作）走服务端短期一次性确认（绑定会话/对象/动作/参数摘要），重复提交复用结果不重复执行；「操作」页按操作 ID 展示已受理 / 执行中 / 成功 / 失败 / 结果未知。业务写仍全部关闭（`console.allow_write=false`）。
 
 ## 1. 配置驱动是怎么回事
 
@@ -23,9 +25,9 @@ config.json ──► schema.py（校验/归一化）
 - **加业务（已有数据源类型）**：只在 `resources` 加一条。不动 Python、不动前端。
 - **加一类新数据源**：在 `kinds/` 加一个 `Kind` 子类并 `@register`。加文件，不改页面。
 - **改展示**：`fields` 用路径表达式从 kind 的产出里挑值（如 `data.cursors.schedule.seq`），不用改代码。
-- **改能点的动作**：`actions` 声明 + `console.allow_actions` 全局白名单，两层同时满足才出现按钮。
+- **改能点的动作**：资源**显式** `actions` + kind 声明 + `console.allow_actions` 全局白名单，三方取交集才出现按钮；资源没声明就是没有（默认拒绝，评审 P0-2）。
 
-### 内置 kind（14 个）
+### 内置 kind（15 个）
 
 | kind | 接什么 | 动作 | 典型用途 |
 |---|---|---|---|
@@ -36,9 +38,10 @@ config.json ──► schema.py（校验/归一化）
 | `notice_gateway` | HIS 通知出口的审计 / outbox / 价目表 | `probe` | 统一出口积压与上游可达 |
 | `http_endpoint` | 任意 HTTP 健康端点 | `probe` | HB、网关、外部业务服务 |
 | `tcp_port` | 任意 host:port | `probe` | 端口台账巡检 |
-| `log_tail` | 任意文本文件尾部 | — | cron / 网关日志 |
+| `log_tail` | 任意文本文件尾部（脱敏） | — | cron / 网关日志 |
 | `count_file` | jsonl / 日志行数 | — | 事件积压量 |
-| `json_file` | JSON 快照 | — | 价目表、状态文件 |
+| `json_file` | JSON 快照（**默认只给摘要**；`keys` 投影或 `show_content` 才展示内容） | — | 价目表、状态文件 |
+| `audit_log` | 多份审计/日志文件（`paths`） | — | 审计摘要：文件数/条目数/失败数/最近动作，**不返回原文** |
 | `script_dryrun` | 命令（强制剥 `--push`） | `dry-run` | cron 脚本预览与排障 |
 | `plugin_dir` | 插件源码目录（AST） | — | 工具名单 |
 | `mcp_settings` | `.mcp_server_settings.json` | — | MCP 服务清单 |
@@ -77,10 +80,11 @@ config.json ──► schema.py（校验/归一化）
 
 | 分组（样例） | 来源 | 一期能力 | 明确不做 |
 |---|---|---|---|
-| 总览 | 全部资源的聚合（`kind: summary`） | KPI + 状态表，配置体检 | 不判断业务正确性 |
+| 总览 | 全部资源的聚合（`kind: summary`） | KPI（含配置问题 / 数据陈旧）+ 状态表，配置体检 | 不判断业务正确性 |
 | 订阅 | `dailystack-bridge --status`、`events.jsonl`、`audit.log` | 游标/事件数/尾部；`--dry-run --once` 试跑 | 不重置游标、不启停 unit |
 | 推送 | 通知出口审计/outbox/价目表、网关 `/health`、脚本 dry-run | 看积压、预览载荷、日志 | **不真推**（无 `push=1`、无 `--push`） |
 | 接入 | 插件源码 AST、MCP 配置、共享目录、端口、凭据 | 名单 / 服务 / 可达 / 存在性 | 不显示凭据值、不在线改配置 |
+| 操作 | `state/operations.jsonl`（`/api/operations`） | 写动作的操作 ID / 已受理 / 执行中 / 成功 / 失败 / 结果未知 | 不把「已受理」当成功；不自动重放 |
 | 设置 | 侧栏底部「设置」菜单 | **修改管理口令**（验证当前口令，落 600 override 文件 + 审计） | 不展示/不导出任何凭据值 |
 
 统一事件层（DuckDB + markdown）**仍未实现**；本页直接读各源现状，不伪装成统一事件库。
@@ -102,9 +106,10 @@ config.json ──► schema.py（校验/归一化）
 |---|---|---|
 | GET | `/api/schema` | 分组、资源、kind 清单、配置体检结果 |
 | GET | `/api/view?group=&refresh=1` | 视图模型（服务端 8s 缓存，`refresh=1` 绕过） |
-| POST | `/api/action/<resource>/<action>` | 只跑白名单内只读动作 |
+| POST | `/api/action/<resource>/<action>` | 只跑白名单内动作；写动作（或标 `confirm` 的）需先 `{prepare:true}` 取 `confirm_token`，再带 token 执行（一次性，重复提交复用结果、不重复执行）；停用/未声明一律拒绝 |
 | POST | `/api/password` | 需登录：`{current_password,new_password}` 改管理口令（8–128 位，写 `<config 目录>/console_password.json` 600，优先于 env hash；审计写 `<config 目录>/state/console-audit.log`，不记口令/hash） |
-| GET | `/api/session` · POST `/api/login` · POST `/api/logout` | 会话（HttpOnly + SameSite=Lax） |
+| GET | `/api/operations?limit=&pending=1` | 操作审计：操作 ID 串联的意图 / 结果记录；`pending=1` 只给已受理未出结果或 `unknown` 的 |
+| GET | `/api/session` · POST `/api/login` · POST `/api/logout` | 会话（HttpOnly + SameSite=Lax；HTTPS/代理下加 `Secure`）；登录失败限速（默认 5 次/60s → 429） |
 
 ## 5. 运行
 
@@ -161,7 +166,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://192.168.5.100:10090/api/schema
 - **裸 HTTP 只适合可信内网**：本页绑定 `0.0.0.0` 没有前置 HTTPS；上公网前必须加反代 TLS。
 - 小智语音在 vip100：**WS 10095 / piper 10096**（**OTA 10094 已关**，无 P4/C5；回用再启）。控制台的 `xiaozhi-http` 与 `mcp-catalog` 卡片已停用；插件目录用发布副本；`data/.mcp_server_settings.json` 未复制 → 卡片「未知（文件不存在）」，按 `muted` 处理，不算故障。
 - **InfoHub 旁路试点卡（2026-12-17）**：`info-hub` 健康/来源卡 + `info-hub-items` 条目只读卡（均只读，令牌走 `HIS_INFO_CONSOLE_TOKEN`，env 缺失为 `muted`、不回显）；生产测试实例（230）已加 `HIS_INFO_CONSOLE_TOKEN` 与两个 resource，15 资源 / 0 问题；不改生产旧链路/不推送/不启停。
-- **设置菜单（2026-12-17）**：侧栏底部「设置」→ 修改管理口令；登录态 `POST /api/password`，8–128 位，写 `instances/his-console/console_password.json` 600 优先于 env hash，成功/失败均审计到 `instances/his-console/state/console-audit.log`（不记口令/hash）；改后旧会话不强制失效。生产备份 `*.bak-20261217-prePasswordUI`。
+- **设置菜单（2026-12-17）**：侧栏底部「设置」→ 修改管理口令；登录态 `POST /api/password`，8–128 位，写 `instances/his-console/console_password.json` 600 优先于 env hash，成功/失败均审计到 `instances/his-console/state/console-audit.log`（不记口令/hash）；**改后旧会话立即撤销**（`state/session-revoked-at` + 会话 `iat`），并给当前会话换发新令牌；执行前检查审计可写，不可写则 503 拒绝。生产备份 `*.bak-20261217-prePasswordUI`。
 
 ## 6. 测试
 
@@ -177,8 +182,14 @@ cd his-console
 - **零依赖**：只用标准库 + 静态资源。不建 venv、不 `pip install`；测试借主仓 `.venv` 的 pytest。
 - **业务进配置，不进代码**：新业务默认只加 `config.json`；前端不得出现业务名/分组名硬编码。发现要改 `app.js` 才能接业务，说明 `kind` 抽象漏了一层，先补 kind。
 - **只读优先**：新增 kind 的动作默认只读；会改生产状态的动作要过范围确认 + 持久审计（时间/来源/参数/结果，失败也记），并在 `console.allow_write` 显式打开前一律拒绝。
+- **授权默认拒绝**（B1 / 评审 P0-2）：资源必须**显式**声明 `actions` 才可能出现按钮，未声明/显式空一律无动作（不回退 kind）；`allow_write` 严格解析（字符串 `"false"`/`"0"` 不放行）；停用资源在执行端也拒绝；写动作执行前先确认审计可写，不可写即拒绝。
+- **会话与登录防护**（B1）：改密后撤销所有旧会话并换发当前会话；`Secure` Cookie 只在 HTTPS / `X-Forwarded-Proto: https` 或 `console.secure_cookie` 时下发；登录失败限速（`login_max_failures` / `login_window_s`，默认 5/60s → 429）。
+- **操作审计**（B2 / 方案 §5.4）：写动作执行前持久记「意图」（fsync），执行后记「结果」，用操作 ID 关联；审计不可写即拒绝执行；异常 / 失联标 `unknown` 并写 `state/operations-alert.log`，**不自动重放**；超 `operations_max_records`（默认 2000）行轮转。**不假设本机日志跨机可查**——双机聚合归 HA 同步（D1 / 运维）；真实告警出口待 D2 指定，当前只落标记与查询接口。
+- **二次确认**（B3）：写动作（或 kind 标 `confirm` 的）执行前必须先在服务端取一张**短期一次性确认**（`confirmation_ttl_s`，默认 60s），绑定会话 + 对象 + 动作 + 参数摘要；重复提交复用已存结果或拒绝，不重复执行。只读动作不要求确认。
 - **真实推送与启停不做**：URL 强制剔 `push` 参数、argv 强制剔 `--push`。不要加"顺便真推一下"的按钮。
 - **凭据不回显**：只从环境变量读、只显示是否存在；所有外部输出过 `adapters.redact()`；配置样例不得含真实 token。
+- **默认不回传原文**（A2 / 评审 P0-6）：`/api/view` 的 `data` 只放行 `data_fields` 白名单，未声明即空；`json_file` 默认只给摘要，配 `keys` 投影或 `show_content` 才展示内容；section 行数/文本与整体响应受 `console.max_section_rows` / `max_section_text` / `max_view_bytes` 约束，超预算标 `truncated`。敏感数据只以字段级摘要出现。
+- **新鲜度是声明式的**：资源用 `spec.freshness_path`（指向 `data` 里的年龄/时间）或 `spec.freshness_source: "mtime"`（文件 mtime）开启，阈值 `freshness_warn_s` / `freshness_bad_s`；总览据此聚合 `stale` / `max_age_s`。
 - **端点配置化**（规范 C10）：IP / 端口 / 路径全走 `spec`，代码里不写死地址。
 - **不改上游**：不碰 `main/xiaozhi-server` 与 `main/manager-*`。
 - **部署变更要登记**：端口、unit、反代上线先写 `PROJECT_STATUS.md` 并记台账，再动真机。

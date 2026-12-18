@@ -10,6 +10,7 @@ const state = {
   filter: "",
   outputs: {},
   settingsOpen: false,
+  operationsOpen: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -26,6 +27,21 @@ function icon(name) {
 }
 
 const STATE_TEXT = { ok: "正常", warn: "告警", bad: "异常", error: "错误", disabled: "停用", muted: "未知" };
+
+// 操作状态：已受理（只有意图）/ 执行中（保留）/ 成功 / 失败 / 结果未知。
+const OP_STATUS = {
+  accepted: "已受理", running: "执行中", pending: "执行中",
+  success: "成功", failed: "失败", unknown: "结果未知",
+};
+function opStatusText(value) {
+  return OP_STATUS[value] || value || "已受理";
+}
+function opStatusTone(value) {
+  if (value === "success") return "ok";
+  if (value === "failed") return "bad";
+  if (value === "unknown") return "warn";
+  return "muted";
+}
 
 function stateBadge(value) {
   const known = STATE_TEXT[value] ? value : "muted";
@@ -112,8 +128,16 @@ function renderKpis() {
     ["正常", summary.ok, "ok"],
     ["告警", summary.warn, "warn"],
     ["异常", summary.bad, "bad"],
+    ["未知", summary.muted || 0, "muted"],
     ["停用", summary.disabled, "muted"],
   ];
+  // A2 摘要：配置体检问题数与数据陈旧数（通用聚合，无业务硬编码）。
+  if (summary.config_errors !== undefined) {
+    items.push(["配置问题", summary.config_errors, summary.config_errors ? "warn" : "ok"]);
+  }
+  if (summary.stale !== undefined) {
+    items.push(["数据陈旧", summary.stale, summary.stale ? "warn" : "ok"]);
+  }
   $("kpis").innerHTML = items.map(([label, value, tone]) => `
     <div class="kpi kpi--${tone}">
       <span class="kpi__label">${label}</span>
@@ -164,6 +188,7 @@ function renderActions(resource) {
   return `<div class="actions">${actions.map((a) => `
     <button type="button" class="btn btn--sm act" data-resource="${esc(resource.id)}"
             data-action="${esc(a.id)}" data-confirm="${a.confirm ? "1" : "0"}"
+            data-readonly="${a.readonly ? "1" : "0"}"
             title="${esc(a.note || "")}">${icon("pulse")}${esc(a.label)}</button>`).join("")}</div>`;
 }
 
@@ -205,16 +230,26 @@ function renderSummaryTable() {
 
 function renderView() {
   const settings = state.settingsOpen;
+  const ops = state.operationsOpen;
+  const panel = settings || ops;
   $("settings-panel").classList.toggle("hidden", !settings);
-  $("kpis").classList.toggle("hidden", settings);
-  $("cards").classList.toggle("hidden", settings);
-  $("empty").classList.toggle("hidden", settings || (state.view.resources || []).filter(matchFilter).length > 0);
-  $("config-health").classList.toggle("hidden", settings || !((state.schema && state.schema.errors) || []).length);
-  $("search-box").classList.toggle("hidden", settings);
-  $("refresh").classList.toggle("hidden", settings);
+  $("operations-panel").classList.toggle("hidden", !ops);
+  $("kpis").classList.toggle("hidden", panel);
+  $("cards").classList.toggle("hidden", panel);
+  $("empty").classList.toggle("hidden", panel || (state.view.resources || []).filter(matchFilter).length > 0);
+  $("config-health").classList.toggle("hidden", panel || !((state.schema && state.schema.errors) || []).length);
+  $("search-box").classList.toggle("hidden", panel);
+  $("refresh").classList.toggle("hidden", panel);
+  $("ops").setAttribute("aria-pressed", ops ? "true" : "false");
   if (settings) {
     $("view-title").textContent = "设置";
     $("view-note").textContent = "管理口令与系统选项";
+    return;
+  }
+  if (ops) {
+    $("view-title").textContent = "操作审计";
+    $("view-note").textContent = "写动作的意图 / 结果追踪（操作 ID）";
+    loadOperations();
     return;
   }
   const group = groupById(state.group);
@@ -239,16 +274,32 @@ function renderView() {
 async function runAction(button) {
   const resourceId = button.dataset.resource;
   const actionId = button.dataset.action;
-  if (button.dataset.confirm === "1" && !window.confirm("该动作会改变状态，确认执行？")) return;
+  // 写动作（非只读）或标记了 confirm 的动作，走服务端二次确认。
+  const needsConfirm = button.dataset.confirm === "1" || button.dataset.readonly === "0";
   button.disabled = true;
   state.outputs[resourceId] = "执行中…";
   renderView();
+  const url = `/api/action/${encodeURIComponent(resourceId)}/${encodeURIComponent(actionId)}`;
   try {
-    const data = await api(`/api/action/${encodeURIComponent(resourceId)}/${encodeURIComponent(actionId)}`, {
-      method: "POST", body: "{}",
+    let token = null;
+    if (needsConfirm) {
+      const prepared = await api(url, { method: "POST", body: JSON.stringify({ prepare: true }) });
+      if (!prepared || !prepared.ok) throw new Error((prepared && prepared.error) || "确认发起失败");
+      if (!window.confirm(`确认执行：${prepared.summary}？`)) {
+        delete state.outputs[resourceId];
+        button.disabled = false;
+        renderView();
+        return;
+      }
+      token = prepared.confirm_token;
+    }
+    const data = await api(url, {
+      method: "POST", body: JSON.stringify(token ? { confirm_token: token } : {}),
     });
     const lines = [
       data.ok ? "OK" : "FAILED",
+      data.status ? `状态：${opStatusText(data.status)}` : "",
+      data.op_id ? `操作 ID：${data.op_id}` : "",
       data.notice || "",
       data.error || "",
       data.output || "",
@@ -257,11 +308,46 @@ async function runAction(button) {
       data.duration_ms !== undefined ? `(${data.duration_ms}ms)` : "",
     ].filter(Boolean);
     state.outputs[resourceId] = lines.join("\n");
+    if (data.require_confirm) {
+      state.outputs[resourceId] = `${data.error || "需要重新确认"}\n（可再次点击重试）`;
+    }
   } catch (exc) {
     if (exc.message !== "unauthorized") state.outputs[resourceId] = "调用失败: " + exc.message;
   }
   button.disabled = false;
   renderView();
+  if (state.operationsOpen) loadOperations();
+}
+
+/* ---------------------------------------------------------- 操作审计页 */
+
+async function loadOperations() {
+  const list = $("operations-list");
+  try {
+    const data = await api("/api/operations?limit=200");
+    const ops = data.operations || [];
+    if (!ops.length) {
+      list.innerHTML = `<p class="tiny">还没有操作记录。写动作执行后会以操作 ID 记在这里。</p>`;
+      return;
+    }
+    const rows = ops.slice().reverse().map((op) => {
+      const status = op.phase === "accepted" ? "accepted" : (op.status || "unknown");
+      return `<tr>
+        <td class="tiny">${esc(op.ts || "-")}</td>
+        <td><code class="tiny">${esc(op.op_id || "-")}</code></td>
+        <td class="tiny">${esc(op.resource || "-")}</td>
+        <td class="tiny">${esc(op.action || "-")}</td>
+        <td><span class="badge badge--${opStatusTone(status)}"><span class="dot"></span>${esc(opStatusText(status))}</span></td>
+        <td class="tiny">${esc(op.summary || "")}</td>
+      </tr>`;
+    }).join("");
+    list.innerHTML = `<table class="table table--wide"><thead><tr>
+      <th scope="col">时间</th><th scope="col">操作 ID</th><th scope="col">对象</th>
+      <th scope="col">动作</th><th scope="col">状态</th><th scope="col">结果</th>
+    </tr></thead><tbody>${rows}</tbody></table>`;
+  } catch (exc) {
+    if (exc.message !== "unauthorized") list.innerHTML = `<p class="tiny">${esc(exc.message)}</p>`;
+  }
 }
 
 /* -------------------------------------------------------------------- boot */
@@ -295,6 +381,7 @@ $("login-form").addEventListener("submit", async (event) => {
 $("logout").addEventListener("click", async () => {
   await api("/api/logout", { method: "POST", body: "{}" }).catch(() => {});
   state.schema = null; state.view = null; state.outputs = {}; state.settingsOpen = false;
+  state.operationsOpen = false;
   showLogin("");
 });
 
@@ -303,15 +390,23 @@ $("nav").addEventListener("click", async (event) => {
   if (!button) return;
   if (button.dataset.settings) {
     state.settingsOpen = true;
+    state.operationsOpen = false;
     renderNav();
     renderView();
     $("current-password").focus();
     return;
   }
   state.settingsOpen = false;
+  state.operationsOpen = false;
   state.group = button.dataset.group;
   renderNav();
   await loadView(false).catch((exc) => { if (exc.message !== "unauthorized") $("cards").innerHTML = `<p class="tiny">${esc(exc.message)}</p>`; });
+});
+
+$("ops").addEventListener("click", () => {
+  state.operationsOpen = !state.operationsOpen;
+  if (state.operationsOpen) state.settingsOpen = false;
+  renderView();
 });
 
 $("password-form").addEventListener("submit", async (event) => {

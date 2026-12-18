@@ -64,7 +64,8 @@
       "fields": [
         { "label": "状态码", "path": "data.status", "tone": "ok" },
         { "label": "耗时", "path": "data.latency_ms", "tone": "muted" }
-      ]
+      ],
+      "actions": ["probe"]
     },
     {
       "id": "notice-exit",
@@ -107,7 +108,8 @@
       "enabled": true,
       "spec": {
         "path": "/home/kali/t2/testspace/feishu/logs/expo-gateway.log",
-        "lines": 30
+        "lines": 30,
+        "freshness_source": "mtime"
       }
     },
     {
@@ -119,7 +121,10 @@
       "tags": ["共享槽"],
       "note": "飞书 8:00 写、摩天轮 8:10 读",
       "spec": {
-        "path": "/home/kali/t2/testspace/feishu-gateway/run/show-prices.json"
+        "path": "/home/kali/t2/testspace/feishu-gateway/run/show-prices.json",
+        "freshness_source": "mtime",
+        "freshness_warn_s": 90000,
+        "freshness_bad_s": 216000
       }
     },
     {
@@ -137,7 +142,8 @@
       "group": "access",
       "kind": "tcp_port",
       "enabled": true,
-      "spec": { "host": "192.168.5.230", "port": 10095 }
+      "spec": { "host": "192.168.5.230", "port": 10095 },
+      "actions": ["probe"]
     },
     {
       "id": "piper-tts",
@@ -145,7 +151,8 @@
       "group": "access",
       "kind": "tcp_port",
       "enabled": true,
-      "spec": { "host": "192.168.5.230", "port": 10096 }
+      "spec": { "host": "192.168.5.230", "port": 10096 },
+      "actions": ["probe"]
     },
     {
       "id": "plugin-tools",
@@ -199,6 +206,23 @@
           "HIS_CONSOLE_PASSWORD_HASH",
           "HIS_CONSOLE_SESSION_SECRET"
         ]
+      }
+    },
+    {
+      "id": "audit-summary",
+      "name": "审计摘要",
+      "group": "access",
+      "kind": "audit_log",
+      "enabled": true,
+      "tags": ["审计", "只读摘要"],
+      "note": "聚合各组件审计/日志的条目数、失败数与最近动作；不返回原文",
+      "spec": {
+        "paths": [
+          "/home/kali/t2/testspace/his-dailystack/run/audit.log",
+          "/home/kali/t2/testspace/feishu-gateway/run/notice-audit.log",
+          "/home/kali/t2/testspace/his-console/state/console-audit.log"
+        ],
+        "lines": 50
       }
     },
     {

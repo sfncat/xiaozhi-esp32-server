@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 import adapters
 import auth
 import kinds
+import operations
 import schema
 
 ROOT = Path(__file__).resolve().parent
@@ -90,16 +92,65 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         sys.stderr.write("[his-console] %s - %s\n" % (self.address_string(), fmt % args))
 
     # ------------------------------------------------------------------ 基础
-    def _session_user(self):
+    def _session_token_value(self):
         jar = cookies.SimpleCookie()
         try:
             jar.load(self.headers.get("Cookie", ""))
         except cookies.CookieError:
-            return None
+            return ""
         morsel = jar.get(auth.SESSION_COOKIE)
+        return morsel.value if morsel else ""
+
+    def _session_user(self):
         return auth.verify_session(
-            os.environ.get(auth.SECRET_ENV, ""), morsel.value if morsel else ""
+            os.environ.get(auth.SECRET_ENV, ""), self._session_token_value(),
+            not_before=self._session_not_before(),
         )
+
+    def _session_not_before(self):
+        """改密后写入的撤销时刻；早于它的会话一律拒绝（评审 P0-2 会话撤销）。"""
+        path = getattr(self.server, "session_revoked_at", None)
+        if not path:
+            return None
+        try:
+            return int(path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return None
+
+    def _want_secure_cookie(self):
+        """behind TLS 反代（X-Forwarded-Proto=https）或显式配置时才发 Secure Cookie。
+
+        直连裸 HTTP 内网不受影响（否则会把自己锁在门外）。
+        """
+        console = self.server.cfg.get("console") or {}
+        if bool(console.get("secure_cookie")):
+            return True
+        return (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+
+    def _session_cookie(self, token, hours):
+        secure = "; Secure" if self._want_secure_cookie() else ""
+        return "{}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}".format(
+            auth.SESSION_COOKIE, token, int(hours) * 3600, secure
+        )
+
+    # ------------------------------------------------------------- 登录限速
+    def _login_blocked(self, ip):
+        window_s = float((self.server.cfg.get("console") or {}).get("login_window_s", 60))
+        max_fail = int((self.server.cfg.get("console") or {}).get("login_max_failures", 5))
+        with self.server.login_lock:
+            now = time.monotonic()
+            recent = [t for t in self.server.login_failures.get(ip, [])
+                      if now - t < window_s]
+            self.server.login_failures[ip] = recent
+            return len(recent) >= max_fail
+
+    def _record_login_failure(self, ip):
+        with self.server.login_lock:
+            self.server.login_failures.setdefault(ip, []).append(time.monotonic())
+
+    def _clear_login_failures(self, ip):
+        with self.server.login_lock:
+            self.server.login_failures.pop(ip, None)
 
     def _require_auth(self):
         missing = _env_ready(self.server)
@@ -111,11 +162,21 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return None
         return True
 
+    def _audit_path(self):
+        return getattr(self.server, "audit_log", None)
+
+    def _audit_writable(self):
+        """执行写动作前确认审计可写；不可写就拒绝开始（评审 P0-2 / 方案 §5.4）。"""
+        return self.server.audit_writable()
+
     def _audit(self, action, detail, result, ok=True):
-        """持久审计（时间 + 来源/经手 + 动作/参数 + 结果；失败也记，不含口令/hash）。"""
-        path = getattr(self.server, "audit_log", None)
+        """持久审计（时间 + 来源/经手 + 动作/参数 + 结果；失败也记，不含口令/hash）。
+
+        返回是否写成功；调用方不再吞掉失败（写动作执行前会先检查可写性）。
+        """
+        path = self._audit_path()
         if not path:
-            return
+            return False
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             record = {
@@ -133,8 +194,27 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 os.chmod(path, 0o600)
             except OSError:
                 pass
+            return True
         except OSError:
-            pass
+            return False
+
+    def _revoke_sessions(self):
+        """写入撤销时刻并返回它；早于它的会话在 `_session_user` 被拒。
+
+        取 `now + 1`：秒级粒度下，同一秒内签发的旧会话 iat 最大为 now，
+        必然小于撤销点；换发的新会话用返回值作 iat，恰好不被自己拒掉。
+        """
+        path = getattr(self.server, "session_revoked_at", None)
+        if not path:
+            return None
+        try:
+            value = int(time.time()) + 1
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(str(value), encoding="utf-8")
+            os.chmod(path, 0o600)
+            return value
+        except OSError:
+            return None
 
     def _read_json(self):
         try:
@@ -207,6 +287,17 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if path == "/api/kinds":
                 _send_json(self, 200, {"kinds": kinds.describe()})
                 return
+            if path == "/api/operations":
+                params = parse_qs(parsed.query)
+                try:
+                    limit = max(1, min(int((params.get("limit") or ["50"])[0]), 500))
+                except (TypeError, ValueError):
+                    limit = 50
+                pending = (params.get("pending") or ["0"])[0] in ("1", "true")
+                store = self.server.operations
+                items = store.pending(limit) if pending else store.recent(limit)
+                _send_json(self, 200, {"operations": items})
+                return
             _send_json(self, 404, {"error": "接口不存在"})
         except Exception as exc:  # noqa: BLE001
             _send_json(self, 500, {"error": adapters.redact(exc, cfg)})
@@ -222,23 +313,24 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if missing:
                 _send_json(self, 503, {"error": "未配置登录环境变量", "missing": missing})
                 return
+            ip = self.client_address[0] if self.client_address else ""
+            if self._login_blocked(ip):
+                _send_json(self, 429, {"error": "尝试过多，请稍后再试"})
+                return
             password = self._read_json().get("password")
             if not isinstance(password, str) or not auth.verify_password(
                 password, _password_hash(self.server)
             ):
+                self._record_login_failure(ip)
                 _send_json(self, 401, {"error": "口令错误"})
                 return
+            self._clear_login_failures(ip)
             hours = int((cfg.get("console") or {}).get("session_hours", 8))
             token = auth.sign_session(os.environ[auth.SECRET_ENV], "admin", hours)
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", "2")
-            self.send_header(
-                "Set-Cookie",
-                "{}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}".format(
-                    auth.SESSION_COOKIE, token, hours * 3600
-                ),
-            )
+            self.send_header("Set-Cookie", self._session_cookie(token, hours))
             self.end_headers()
             self.wfile.write(b"{}")
             return
@@ -252,7 +344,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "11")
                 self.send_header(
                     "Set-Cookie",
-                    "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0".format(auth.SESSION_COOKIE),
+                    "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}".format(
+                        auth.SESSION_COOKIE, "; Secure" if self._want_secure_cookie() else ""),
                 )
                 self.end_headers()
                 self.wfile.write(b'{"ok":true}')
@@ -265,6 +358,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                         or not current or not new_password):
                     self._audit("password.change", {"reason": "bad_input"}, "failed", ok=False)
                     _send_json(self, 400, {"error": "当前口令和新口令都必须填写"})
+                    return
+                if not self._audit_writable():
+                    _send_json(self, 503, {"error": "审计不可写，已拒绝执行"})
                     return
                 if len(new_password) < MIN_PASSWORD_LEN or len(new_password) > MAX_PASSWORD_LEN:
                     self._audit("password.change", {"reason": "bad_length"}, "failed", ok=False)
@@ -283,6 +379,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 if target is None:
                     _send_json(self, 500, {"error": "未配置文件保存位置"})
                     return
+                op_id = self.server.operations.begin(
+                    self._session_user() or "admin", "his-console", "password.change",
+                    {"file": str(target)})
+                if not op_id:
+                    self._audit("password.change", {"reason": "audit_unwritable"}, "failed", ok=False)
+                    _send_json(self, 503, {"error": "操作审计不可写，已拒绝执行"})
+                    return
                 try:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".pcw-", suffix=".tmp")
@@ -299,17 +402,72 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                             os.unlink(tmp)
                 except OSError as exc:
                     self._audit("password.change", {"reason": "write_failed"}, "failed", ok=False)
+                    self.server.operations.finish(op_id, "failed", "write_failed", ok=False)
                     _send_json(self, 500, {"error": "口令保存失败：" + adapters.redact(exc, cfg)})
                     return
                 self._audit("password.change", {"file": str(target)}, "ok", ok=True)
-                _send_json(self, 200, {"ok": True})
+                self.server.operations.finish(op_id, "success", "password changed", ok=True)
+                # 改密后撤销所有旧会话，并给当前会话换发新令牌（否则用户会被自己登出）。
+                revoked = self._revoke_sessions()
+                hours = int((cfg.get("console") or {}).get("session_hours", 8))
+                token = auth.sign_session(os.environ[auth.SECRET_ENV], "admin", hours,
+                                          iat=revoked)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", "2")
+                self.send_header("Set-Cookie", self._session_cookie(token, hours))
+                self.end_headers()
+                self.wfile.write(b"{}")
                 return
             if path.startswith("/api/action/"):
                 parts = [p for p in path[len("/api/action/"):].split("/") if p]
                 if len(parts) != 2:
                     _send_json(self, 404, {"error": "动作路径应为 /api/action/<resource>/<action>"})
                     return
-                _send_json(self, 200, self.server.run_action(parts[0], parts[1]))
+                resource_id, action_id = parts
+                body = self._read_json()
+                resource = schema.find(cfg, resource_id)
+                meta = None
+                if resource is not None:
+                    meta = {item["id"]: item for item in
+                            schema.allowed_actions(cfg, resource)}.get(action_id)
+                if meta is None:
+                    _send_json(self, 200, {"ok": False,
+                                           "error": "动作未在白名单内（{}）".format(action_id)})
+                    return
+                summary = schema.action_summary(cfg, resource, action_id)
+                needs_confirm = (not meta.get("readonly", True)) or bool(meta.get("confirm"))
+                session_key = operations.ConfirmationStore.session_key(self._session_token_value())
+                if body.get("prepare"):
+                    if not needs_confirm:
+                        _send_json(self, 200, {"ok": False, "error": "该动作不需要二次确认"})
+                        return
+                    token = self.server.confirmations.issue(session_key, resource_id,
+                                                            action_id, summary)
+                    _send_json(self, 200, {"ok": True, "confirm_token": token,
+                                           "summary": summary, "resource": resource_id,
+                                           "action": action_id})
+                    return
+                token = body.get("confirm_token")
+                if needs_confirm and not token:
+                    _send_json(self, 200, {"ok": False, "error": "缺少有效确认",
+                                           "require_confirm": True, "summary": summary})
+                    return
+                if needs_confirm:
+                    reused, error = self.server.confirmations.consume(
+                        token, session_key, resource_id, action_id)
+                    if error:
+                        _send_json(self, 200, {"ok": False, "error": error,
+                                               "require_confirm": True, "summary": summary})
+                        return
+                    if reused is not None:  # 重复提交：复用结果，不重复执行
+                        _send_json(self, 200, reused)
+                        return
+                result = self.server.run_action(resource_id, action_id,
+                                                actor=self._session_user() or "admin")
+                if needs_confirm and token:
+                    self.server.confirmations.store_result(token, result)
+                _send_json(self, 200, result)
                 return
             _send_json(self, 404, {"error": "接口不存在"})
         except Exception as exc:  # noqa: BLE001
@@ -327,10 +485,32 @@ class ConsoleServer(ThreadingHTTPServer):
         base_dir = Path(config_path).resolve().parent if config_path else (ROOT / "run")
         self.password_file = base_dir / PASSWORD_FILE_NAME
         self.audit_log = base_dir / "state" / "console-audit.log"
+        self.session_revoked_at = base_dir / "state" / "session-revoked-at"
+        # 登录限速：内存固定窗口（进程级；重启即清空，不持久化失败计数）。
+        self.login_failures = {}
+        self.login_lock = threading.Lock()
+        # B2 操作审计：意图 / 结果成对落盘，以操作 ID 关联。
+        self.operations = operations.OperationStore(base_dir / "state", cfg)
+        # B3 二次确认：短期、一次性、绑定会话/对象/动作/参数摘要。
+        ttl = int((cfg.get("console") or {}).get("confirmation_ttl_s", 60))
+        self.confirmations = operations.ConfirmationStore(ttl_s=ttl)
 
     def ctx(self):
         return {"cfg": self.cfg, "console": self.cfg.get("console") or {},
                 "now": adapters.now_iso(), "clock": adapters.clock()}
+
+    def audit_writable(self):
+        """写动作执行前的审计可写检查（不可写即拒绝执行）。"""
+        path = self.audit_log
+        if not path:
+            return False
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8"):
+                pass
+            return True
+        except OSError:
+            return False
 
     def view_payload(self, group=None, refresh=False):
         key = group or "*"
@@ -347,23 +527,10 @@ class ConsoleServer(ThreadingHTTPServer):
             self.cache[key] = (now, payload)
         return payload
 
-    def run_action(self, resource_id, action_id):
-        resource = schema.find(self.cfg, resource_id)
-        if resource is None:
-            return {"ok": False, "error": "资源不存在"}
-        allowed = {item["id"] for item in schema.allowed_actions(self.cfg, resource)}
-        if action_id not in allowed:
-            return {"ok": False, "error": "动作未在白名单内（{}）".format(action_id)}
-        kind = kinds.get(resource.get("kind"))
-        if kind is None:
-            return {"ok": False, "error": "未知 kind"}
-        started = time.monotonic()
-        try:
-            result = kind.action(resource, action_id, self.ctx())
-        except Exception as exc:  # noqa: BLE001
-            result = {"ok": False, "error": adapters.redact(exc, self.cfg)}
+    def _postprocess_action(self, result, resource, action_id, started):
+        result = dict(result or {})
         result.setdefault("ok", False)
-        result["resource"] = resource_id
+        result["resource"] = resource.get("id")
         result["action"] = action_id
         result["duration_ms"] = int((time.monotonic() - started) * 1000)
         if result.get("output"):
@@ -371,6 +538,48 @@ class ConsoleServer(ThreadingHTTPServer):
         if result.get("error"):
             result["error"] = adapters.redact(result["error"], self.cfg)
         self.cache.clear()  # 动作之后下次拉取重新算
+        return result
+
+    def run_action(self, resource_id, action_id, actor=None):
+        resource = schema.find(self.cfg, resource_id)
+        if resource is None:
+            return {"ok": False, "error": "资源不存在"}
+        # 停用资源一律拒绝（评审 P0-2：执行入口要复核，不只在展示层过滤）。
+        if resource.get("enabled") is False:
+            return {"ok": False, "error": "资源已停用"}
+        allowed = {item["id"]: item for item in schema.allowed_actions(self.cfg, resource)}
+        meta = allowed.get(action_id)
+        if meta is None:
+            return {"ok": False, "error": "动作未在白名单内（{}）".format(action_id)}
+        kind = kinds.get(resource.get("kind"))
+        if kind is None:
+            return {"ok": False, "error": "未知 kind"}
+        started = time.monotonic()
+        if meta.get("readonly", True):
+            # 只读 / 纯预览：直接执行，不写操作审计（AGENTS.md：只读 status/probe 不写）。
+            try:
+                result = kind.action(resource, action_id, self.ctx())
+            except Exception as exc:  # noqa: BLE001
+                result = {"ok": False, "error": adapters.redact(exc, self.cfg)}
+            return self._postprocess_action(result, resource, action_id, started)
+        # 写动作：先过审计闸门，再用操作 ID 串联意图与结果（评审 P0-2 / 方案 §5.4）。
+        if not self.audit_writable():
+            return {"ok": False, "error": "审计不可写，已拒绝执行"}
+        op_id = self.operations.begin(actor or "admin", resource_id, action_id, {})
+        if not op_id:
+            return {"ok": False, "error": "操作审计不可写，已拒绝执行"}
+        try:
+            result = kind.action(resource, action_id, self.ctx())
+        except Exception as exc:  # noqa: BLE001 - 执行后失联 / 异常：标记 unknown，不自动重放
+            message = adapters.redact(exc, self.cfg)
+            self.operations.finish(op_id, "unknown", message, ok=False)
+            return {"ok": False, "error": message, "op_id": op_id, "status": "unknown"}
+        result = self._postprocess_action(result, resource, action_id, started)
+        status = "success" if result.get("ok") else "failed"
+        summary = str(result.get("error") or result.get("notice") or "")[:300]
+        self.operations.finish(op_id, status, summary, ok=bool(result.get("ok")))
+        result["op_id"] = op_id
+        result["status"] = status
         return result
 
 

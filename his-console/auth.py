@@ -47,14 +47,17 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
 
 
-def sign_session(secret: str, user: str, hours: int) -> str:
-    payload = {"u": user, "exp": int(time.time()) + int(hours) * 3600}
+def sign_session(secret: str, user: str, hours: int, iat: int = None) -> str:
+    now = int(time.time())
+    payload = {"u": user, "iat": now if iat is None else int(iat),
+               "exp": now + int(hours) * 3600}
     body = _b64e(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"))
     signature = _b64e(hmac.new(secret.encode("utf-8"), body.encode("ascii"), hashlib.sha256).digest())
     return body + "." + signature
 
 
-def verify_session(secret: str, value: str):
+def verify_session(secret: str, value: str, not_before: int = None):
+    """校验会话；`not_before` 给出「撤销时刻」，iat 早于它的旧会话一律拒绝。"""
     if not value or "." not in value:
         return None
     body, signature = value.rsplit(".", 1)
@@ -64,6 +67,10 @@ def verify_session(secret: str, value: str):
     try:
         payload = json.loads(_b64d(body).decode("utf-8"))
         if int(payload.get("exp", 0)) <= int(time.time()):
+            return None
+        # 缺 iat 的旧令牌视为「早于任何撤销点」，撤销后立即失效。
+        issued = int(payload.get("iat", 0))
+        if not_before is not None and issued < int(not_before):
             return None
         user = payload.get("u")
         return user if isinstance(user, str) and user else None

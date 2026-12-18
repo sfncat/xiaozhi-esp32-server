@@ -116,13 +116,37 @@ class SchemaTests(unittest.TestCase):
     def test_action_whitelist_requires_global_allow_and_readonly(self):
         cfg = base_cfg([
             {"id": "a", "name": "A", "group": "g1", "kind": "script_dryrun",
-             "spec": {"argv": ["true"]}},
+             "spec": {"argv": ["true"]}, "actions": ["dry-run"]},
         ])
         ids = [a["id"] for a in schema.allowed_actions(cfg, cfg["resources"][0])]
         self.assertEqual(ids, ["dry-run"])
 
         cfg["console"]["allow_actions"] = []
         self.assertEqual(schema.allowed_actions(cfg, cfg["resources"][0]), [])
+
+    def test_no_explicit_actions_means_no_actions(self):
+        """评审 P0-2：资源未声明/显式空 actions 不再回退到 kind 动作（默认拒绝）。"""
+        for declared in (None, [], "dry-run"):
+            resource = {"id": "a", "name": "A", "group": "g1", "kind": "script_dryrun",
+                        "spec": {"argv": ["true"]}}
+            if declared is not None:
+                resource["actions"] = declared
+            cfg = base_cfg([resource])
+            self.assertEqual(schema.allowed_actions(cfg, cfg["resources"][0]), [])
+
+    def test_disabled_resource_has_no_actions(self):
+        cfg = base_cfg([{"id": "a", "name": "A", "group": "g1", "kind": "script_dryrun",
+                         "enabled": False, "spec": {"argv": ["true"]},
+                         "actions": ["dry-run"]}])
+        self.assertEqual(schema.allowed_actions(cfg, cfg["resources"][0]), [])
+
+    def test_allow_write_string_is_strict(self):
+        """字符串 "false"/"0" 不得被真值化成允许写。"""
+        self.assertFalse(schema.allow_write({"allow_write": "false"}))
+        self.assertFalse(schema.allow_write({"allow_write": "0"}))
+        self.assertTrue(schema.allow_write({"allow_write": "true"}))
+        self.assertTrue(schema.allow_write({"allow_write": True}))
+        self.assertFalse(schema.allow_write({}))
 
     def test_error_is_isolated_per_resource(self):
         cfg = base_cfg([
@@ -345,6 +369,109 @@ class ServerTests(unittest.TestCase):
             self.assertFalse(server.run_action("missing", "dry-run")["ok"])
         finally:
             server.server_close()
+
+    def test_run_action_rejects_disabled_resource(self):
+        import console_server
+        cfg = base_cfg([{"id": "s", "name": "S", "group": "g1", "kind": "script_dryrun",
+                         "enabled": False, "spec": {"argv": ["true"]},
+                         "actions": ["dry-run"]}])
+        server = console_server.ConsoleServer(("127.0.0.1", 0), console_server.ConsoleHandler, cfg)
+        try:
+            result = server.run_action("s", "dry-run")
+            self.assertFalse(result["ok"])
+            self.assertIn("停用", result["error"])
+        finally:
+            server.server_close()
+
+    def _start_server(self, tmp, cfg):
+        import console_server
+        import threading
+        cfg_path = Path(tmp) / "config.json"
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        server = console_server.ConsoleServer(
+            ("127.0.0.1", 0), console_server.ConsoleHandler, cfg, config_path=str(cfg_path))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, thread
+
+    def test_login_rate_limit_blocks_after_failures(self):
+        import console_server
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = base_cfg([])
+            old = auth.hash_password("right-pass-1", iterations=1000)
+            env = {auth.PASSWORD_ENV: old, auth.SECRET_ENV: "unit-secret"}
+            server, thread = self._start_server(tmp, cfg)
+            with mock.patch.dict(os.environ, env):
+                try:
+                    port = server.server_address[1]
+                    for _ in range(5):
+                        status, _, _ = self._http(port, "POST", "/api/login", {"password": "wrong-pass"})
+                        self.assertEqual(status, 401)
+                    # 超限后即使口令正确也先被限速（429），避免爆破。
+                    status, _, _ = self._http(port, "POST", "/api/login", {"password": "right-pass-1"})
+                    self.assertEqual(status, 429)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=2)
+
+    def test_secure_cookie_only_behind_tls(self):
+        import console_server
+        import http.client
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = base_cfg([])
+            old = auth.hash_password("right-pass-1", iterations=1000)
+            env = {auth.PASSWORD_ENV: old, auth.SECRET_ENV: "unit-secret"}
+            server, thread = self._start_server(tmp, cfg)
+            with mock.patch.dict(os.environ, env):
+                try:
+                    port = server.server_address[1]
+                    status, _, cookie = self._http(port, "POST", "/api/login", {"password": "right-pass-1"})
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("Secure", cookie or "", "裸 HTTP 直连不应发 Secure Cookie")
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    try:
+                        conn.request("POST", "/api/login",
+                                     body=json.dumps({"password": "right-pass-1"}).encode("utf-8"),
+                                     headers={"Content-Type": "application/json",
+                                              "X-Forwarded-Proto": "https"})
+                        response = conn.getresponse()
+                        response.read()
+                        self.assertIn("Secure", response.getheader("Set-Cookie") or "")
+                    finally:
+                        conn.close()
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=2)
+
+    def test_password_change_revokes_old_sessions(self):
+        import console_server
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = base_cfg([])
+            old = auth.hash_password("old-pass-1", iterations=1000)
+            env = {auth.PASSWORD_ENV: old, auth.SECRET_ENV: "unit-secret"}
+            server, thread = self._start_server(tmp, cfg)
+            with mock.patch.dict(os.environ, env):
+                try:
+                    port = server.server_address[1]
+                    status, _, cookie = self._http(port, "POST", "/api/login", {"password": "old-pass-1"})
+                    self.assertEqual(status, 200)
+                    old_cookie = cookie.split(";", 1)[0]
+                    status, _, cookie = self._http(
+                        port, "POST", "/api/password",
+                        {"current_password": "old-pass-1", "new_password": "new-pass-1"}, old_cookie)
+                    self.assertEqual(status, 200)
+                    new_cookie = cookie.split(";", 1)[0]
+                    # 旧会话立即失效（401），换发的新会话可用（200）。
+                    status, _, _ = self._http(port, "GET", "/api/schema", None, old_cookie)
+                    self.assertEqual(status, 401)
+                    status, _, _ = self._http(port, "GET", "/api/schema", None, new_cookie)
+                    self.assertEqual(status, 200)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=2)
 
 
 if __name__ == "__main__":
