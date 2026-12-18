@@ -1,0 +1,14 @@
+[Unit]
+Description=pi-camera-service - Yi camera REST API + MCP
+After=network-online.target mediamtx.service
+Wants=network-online.target mediamtx.service
+
+[Service]
+User=kali
+WorkingDirectory=/home/kali/camera-service
+ExecStart=/home/kali/camera-service/venv/bin/uvicorn camera_api:app --host 0.0.0.0 --port 8100
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

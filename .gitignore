@@ -232,3 +232,8 @@ his-console/run/
 !info-hub/samples/*.json
 info-hub/run/
 audit/
+
+# xiaoyi: 相机固件/APK 大二进制不入库 (固件可从 OSS 重下, 见 xiaoyi/README.md 开发纪律)
+xiaoyi/*.gzip
+xiaoyi/*.apk
+xiaoyi/.tmp/

@@ -1,0 +1,13 @@
+[Unit]
+Description=MediaMTX - Yi camera RTSP fanout
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=kali
+ExecStart=/home/kali/camera-service/bin/mediamtx /home/kali/camera-service/mediamtx.yml
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+# MediaMTX: 小蚁相机 RTSP 收流转分发
+# 采集: rtsp://192.168.42.1/live (H264, UDP)
+# 输出: rtsp://<pi>:8554/cam | HLS http://<pi>:8888/cam | WebRTC :8889
+logLevel: warn
+rtsp: yes
+rtspAddress: :8554
+hls: yes
+hlsAddress: :8888
+hlsAllowOrigins: ['*']
+webrtc: yes
+webrtcAddress: :8889
+moq: no
+
+paths:
+  cam:
+    source: rtsp://192.168.42.1:554/live
