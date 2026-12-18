@@ -245,3 +245,85 @@ class InfoHubItems(Kind):
         return self.make(res, state="ok", detail="返回 %d 条%s" % (len(rows), "（已截断）" if truncated else ""),
                          metrics=metrics, sections=sections,
                          data={"items": items, "count": len(rows), "truncated": truncated})
+
+
+@register
+class InfoHubFacts(Kind):
+    """InfoHub fact 事件历史只读卡（签认单 §4.2：仅管理令牌；since 是筛选不是游标，
+    truncated 不称回放；不展示「当前故障」——本卡只列已入库的历史事件）。"""
+
+    name = "info_hub_facts"
+    label = "InfoHub fact 历史"
+    summary = "读取 InfoHub fact 事件历史（管理令牌只读；最多 50 条；不写/不推/不判当前故障）"
+    params = {"base_url": "str"}
+    actions = {}
+
+    def build(self, res, ctx):
+        missing = self.missing(res, self.params)
+        if missing:
+            return self.make(res, state="error", detail=missing)
+        spec = res.get("spec") or {}
+        base = str(spec.get("base_url") or "").rstrip("/")
+        token_env = str(spec.get("token_env") or DEFAULT_TOKEN_ENV)
+        token = os.environ.get(token_env, "")
+        if not token:
+            return self.make(res, state="muted",
+                             detail="未配置令牌（%s），未查询 fact 历史" % token_env,
+                             metrics=[self.metric("令牌", "未配置", "muted", token_env)])
+        try:
+            limit = max(1, min(int(spec.get("limit", 20)), 50))
+        except (TypeError, ValueError):
+            limit = 20
+        params = {"limit": limit}
+        if spec.get("source"):
+            params["source"] = str(spec["source"])
+        if spec.get("level"):
+            params["level"] = str(spec["level"])
+        url = base + "/api/info/facts?" + urllib.parse.urlencode(params)
+        cfg = ctx["cfg"]
+        resp = adapters.http_get(
+            url, headers={"Authorization": "Bearer " + token},
+            timeout=int(spec.get("timeout", 5)), cfg=cfg, expect=200, max_text=120000,
+        )
+        if not resp.get("ok"):
+            return self.make(res, state="warn",
+                             detail="fact 历史查询失败（HTTP %s）" % (resp.get("status") or 0),
+                             metrics=[self.metric("查询", "失败", "warn")],
+                             sections=[self.log_section("错误", adapters.redact(resp.get("body") or "", cfg))])
+        try:
+            payload = json.loads(resp.get("body") or "")
+        except (TypeError, ValueError):
+            return self.make(res, state="warn", detail="fact 历史响应不是合法 JSON（或过长）")
+        facts = payload.get("facts") if isinstance(payload, dict) else None
+        if not isinstance(facts, list):
+            return self.make(res, state="warn", detail="fact 历史响应结构异常")
+        rows = []
+        for f in facts:
+            if not isinstance(f, dict):
+                continue
+            pl = f.get("payload") if isinstance(f.get("payload"), dict) else {}
+            rows.append([
+                f.get("ts") or "-",
+                f.get("occurred_at") or "-",
+                f.get("source") or "-",
+                f.get("type") or "-",
+                pl.get("level") or "-",
+                pl.get("title") or "-",
+                pl.get("node") or "-",
+                f.get("id") or "-",
+            ])
+        truncated = bool(payload.get("truncated")) if isinstance(payload, dict) else False
+        metrics = [
+            self.metric("事件数", len(rows)),
+            self.metric("截断", "是" if truncated else "否", "warn" if truncated else "ok"),
+        ]
+        filters = [v for v in (params.get("source"), params.get("level")) if v]
+        if filters:
+            metrics.append(self.metric("筛选", " / ".join(filters), "muted"))
+        sections = [self.table_section(
+            "fact 事件历史（只读；since 为筛选条件，非回放游标）",
+            ("入库", "发生", "来源", "type", "级", "标题", "节点", "id"), rows)]
+        return self.make(res, state="ok",
+                         detail="返回 %d 条%s" % (len(rows), "（已截断）" if truncated else ""),
+                         metrics=metrics, sections=sections,
+                         data={"facts": facts, "count": len(rows), "truncated": truncated})

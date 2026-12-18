@@ -229,6 +229,21 @@
         "limit": 10,
         "status": "active"
       }
+    },
+    {
+      "id": "info-hub-facts",
+      "name": "HIS InfoHub fact 历史",
+      "group": "access",
+      "kind": "info_hub_facts",
+      "enabled": true,
+      "tags": ["InfoHub", "fact 接入"],
+      "note": "管理令牌只读 fact 事件历史（签认单 §4.2：只列历史不判当前故障；不写/不推）",
+      "spec": {
+        "base_url": "http://127.0.0.1:10098",
+        "token_env": "HIS_INFO_CONSOLE_TOKEN",
+        "limit": 20,
+        "source": "netwatch"
+      }
     }
   ]
 }

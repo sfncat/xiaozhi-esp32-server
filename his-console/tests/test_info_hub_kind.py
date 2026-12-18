@@ -197,3 +197,68 @@ class InfoHubItemsTests(unittest.TestCase):
         self.assertEqual(schema.validate(cfg), [])
         self.assertTrue(any(r.get("kind") == "info_hub_items" for r in cfg["resources"]))
         self.assertIsNotNone(kinds.get("info_hub_items"))
+
+
+class InfoHubFactsTests(unittest.TestCase):
+    def _cfg(self):
+        cfg = base_cfg()
+        cfg["resources"][0]["id"] = "info-hub-facts"
+        cfg["resources"][0]["kind"] = "info_hub_facts"
+        cfg["resources"][0]["spec"] = {
+            "base_url": "http://unit-hub", "token_env": "HIS_INFO_CONSOLE_TOKEN",
+            "limit": 20, "source": "netwatch",
+        }
+        return cfg
+
+    def _facts_body(self):
+        return {"ok": True, "facts": [
+            {"id": "nw-1", "source": "netwatch", "type": "wan_redial_failed",
+             "key": "netwatch:wan", "occurred_at": "2026-12-18T15:00:01+08:00",
+             "ts": "2026-12-18T15:00:02+08:00",
+             "payload": {"level": "P0", "title": "WAN 重拨后仍不通",
+                         "node": "route50"}},
+        ], "count": 1, "limit": 20, "truncated": False,
+           "note": "since 为筛选条件（ts>=since），不是回放游标"}
+
+    def test_facts_list_bearer_and_filters(self):
+        cfg = self._cfg()
+        with mock.patch.dict(os.environ, {"HIS_INFO_CONSOLE_TOKEN": "super-secret"}), \
+             mock.patch.object(adapters, "http_get", return_value={
+                 "ok": True, "status": 200, "latency_ms": 3,
+                 "body": json.dumps(self._facts_body(), ensure_ascii=False)}) as call:
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        url = call.call_args.args[0]
+        self.assertIn("/api/info/facts?", url)
+        self.assertIn("limit=20", url)
+        self.assertIn("source=netwatch", url)
+        self.assertEqual(call.call_args.kwargs["headers"]["Authorization"],
+                         "Bearer super-secret")
+        self.assertEqual(view["state"], "ok")
+        metrics = {m["label"]: m["value"] for m in view["metrics"]}
+        self.assertEqual(metrics["事件数"], 1)
+        self.assertEqual(metrics["筛选"], "netwatch")
+        table = [s for s in view["sections"] if s["type"] == "table"][0]
+        self.assertEqual(table["rows"][0][3], "wan_redial_failed")
+        self.assertEqual(table["rows"][0][4], "P0")
+        self.assertNotIn("super-secret", json.dumps(view, ensure_ascii=False))
+
+    def test_facts_missing_token_muted_bad_json_warn(self):
+        cfg = self._cfg()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HIS_INFO_CONSOLE_TOKEN", None)
+            with mock.patch.object(adapters, "http_get") as call:
+                view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "muted")
+        call.assert_not_called()
+        with mock.patch.dict(os.environ, {"HIS_INFO_CONSOLE_TOKEN": "tok"}), \
+             mock.patch.object(adapters, "http_get", return_value={
+                 "ok": True, "status": 200, "body": "not-json", "latency_ms": 1}):
+            view2 = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view2["state"], "warn")
+        self.assertIn("JSON", view2["detail"])
+
+    def test_example_has_facts_resource_and_validates(self):
+        cfg = schema.load(str(Path(__file__).resolve().parent.parent / "config.example.json"))
+        self.assertEqual(schema.validate(cfg), [])
+        self.assertTrue(any(r.get("kind") == "info_hub_facts" for r in cfg["resources"]))
+        self.assertIsNotNone(kinds.get("info_hub_facts"))

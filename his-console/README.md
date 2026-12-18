@@ -30,6 +30,7 @@ config.json ──► schema.py（校验/归一化）
 | `dailystack_subscriber` | `subscriber.py --status` | `preview`（`--dry-run --once`） | DailyStack 订阅游标/事件 |
 | `info_hub` | HIS InfoHub `/health` + `/api/info/sources`（Bearer 管理令牌从 env 读） | —（只读 GET） | 旁路试点源新鲜度/条目数/健康（不推送） |
 | `info_hub_items` | HIS InfoHub `/api/info/query`（管理令牌；limit≤50） | —（只读 GET） | 旁路试点条目只读浏览（不写/不推） |
+| `info_hub_facts` | HIS InfoHub `/api/info/facts`（管理令牌；limit≤50，source/level 筛选） | —（只读 GET） | fact 事件历史（签认单 §4.2：只列历史不判当前故障；不写/不推） |
 | `notice_gateway` | HIS 通知出口的审计 / outbox / 价目表 | `probe` | 统一出口积压与上游可达 |
 | `http_endpoint` | 任意 HTTP 健康端点 | `probe` | HB、网关、外部业务服务 |
 | `tcp_port` | 任意 host:port | `probe` | 端口台账巡检 |
