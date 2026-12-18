@@ -1,7 +1,7 @@
 # info-hub · HIS 信息中心（正式生产，HA 纳管）
 
 > **定位：正式生产（2026-12-18 转正）。** 统一查询 + 受控投递闸门；四路通知推送（展览/速报/游戏/摩天轮）已全量接管、走唯一出口 `notifier.publish()`；服务 `mode=ha`，随 VIP 在 230/212 双机启停。
-> 五路真实源在线（飞书展览/活动/游戏 + AirMonitor + schedule-view；样例源已下线）。查询侧仍是窄的只读列表契约（无事件流/游标分页/模式 C/`delta`），投递侧通过独立令牌的 `POST /api/info/deliver` 受控开放。
+> 五路真实源在线（飞书展览/活动/游戏 + AirMonitor + schedule-view；样例源已下线）。查询侧仍是窄的只读列表契约（无事件流/游标分页/`delta`），投递侧通过独立令牌的 `POST /api/info/deliver` 受控开放；fact 事件接入（`POST /api/info/fact`，2026-12-18 签认契约）**代码已实现、生产未部署未启用**。
 > SQLite 是局部物化/查询索引 + 投递账本 + 源水位，**恢复点由 HA datasync 管理**（不 rsync 活库/WAL）；长期汇总层落点仍是首期边界外的待拍板项。
 > 纯 Python 标准库（无第三方依赖、无 Node/前端构建）。入 HA 的运维步骤见 `docs/design/InfoHub入HA纳管交接单-2026-12-18.md`。
 
@@ -70,11 +70,11 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 - 初次结论：`query_info` 直述展览/文章路由可用、JSON 100% 合法、P50 774ms；但组合 L2+L3+L6 78.6% < 85% 门槛（L4 多轮 0%、部分既有工具词与 ASR 错字未命中）。追加提示词规则 4 的对照更差，**不修改 `airmonitor-base-prompt.txt`**；工具描述保留「展览、文章、资讯」。
 - **口径更正**：生产 `connection.py` 有裸 JSON 工具调用兜底，评测已计入（2026-12-17 17:1x 复跑）：L5 5/6（「把客厅电视打开」→ 只读 `query_info(category=空气, keyword=电视)`，无写副作用但答非所问），L3 3/4。**仍不达生产准入**；生产按「查一下…」显式说法使用，语音自动路由未切全量/未改提示词（与 InfoHub 服务转正无关）。详见 `EVAL-voice-1.7b-2026-12-17.md`。
 
-### 接口（只读查询 + 一个受控投递端点）
+### 接口（只读查询 + 受控投递 + fact 事件接入）
 
 | 路径 | 鉴权 | 用途 |
 |---|---|---|
-| `GET /health` | 公开 | 存活、`version=1.0.0`、`mode=production` |
+| `GET /health` | 公开 | 存活、`version=1.1.0`、`mode=production` |
 | `GET /` 或 `/pilot` | 公开（页面壳） | 通用只读页（兼容旧 `/pilot`；数据接口仍需令牌） |
 | `GET /api/info/query?kind=&source=&q=&window=&status=&sort=&order=&limit=` | 消费方令牌 | 统一有上限只读列表 + freshness + truncated |
 | `GET /api/info/preset/{name}` | 消费方令牌 | 配置化预设（`upcoming_exhibitions` / `recent_articles` / `recent_collected`） |
@@ -82,9 +82,16 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 | `GET /api/info/sources` | 消费方令牌 | 可见来源新鲜度（非管理方隐藏地址/原始错误） |
 | `GET /api/info/shadow-notices` | 仅管理令牌 | 影子通知意图（兼容只读入口，无副作用） |
 | `GET /api/info/voice/answer?preset=...` | 消费方令牌 | 固定语音只读入口（模板 ≤500 字） |
+| `GET /api/info/facts?source=&level=&since=&limit=` | **仅管理令牌** | fact 历史只读查询（`since` 是筛选不是游标；`truncated` 不称回放；不展示「当前故障」） |
 | `POST /api/info/deliver` | **独立投递令牌** `HIS_INFO_DELIVERY_TOKEN` | 受控投递闸门：内容指纹去重 + 唯一出口 `notifier.publish()`（默认关闭，白名单 notice id 前缀匹配） |
+| `POST /api/info/fact` | **独立 fact 令牌**（如 `HIS_INFO_FACT_NETWATCH`，令牌↔source 绑定） | fact 事件接入（2026-12-18 签认契约）：幂等三分（同 id 同内容 `duplicate` / 同 id 异内容 `409 conflict` / 永久拒绝 `400` 隔离落审计），commit 后才 `200`，默认关闭，**不触发任何通知** |
 
-查询接口其余 `POST/PUT/DELETE` 一律 405 `READ_ONLY`；模式 C ingest 不存在。
+查询接口其余 `POST/PUT/DELETE` 一律 405 `READ_ONLY`（`deliver`/`fact` 两个受控写路径除外）。
+
+**fact 契约**：信封 `{v,id,source,type,key,occurred_at,payload}`，`ts` 由服务端赋值（请求携带即 400）；
+`key` 语义=故障折叠键（对规范 §3.1「源侧主键」的**已签认偏离**，源侧主键=id 本身）；首批仅 route50
+`netwatch` 的 9 类 P0/P1 + 对应 `_recovered` 关闭记录（只入历史不投递，允许乱序）；扩 type/扩生产者走
+双仓评审 + 来源注册。契约真值：`docs/design/InfoHub-fact接入-HIS签认单-2026-12-18.md`（network 回签单在其仓 `docs/netmon-his-fact-network-signoff-2026-12-18.md`）。
 
 ## 3.1 真实只读源适配（代码/离线验证 + 生产已启用）
 
@@ -114,17 +121,19 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 ## 5. 开发纪律
 
 1. **正式生产 / 投递边界**：查询侧只读（不写 HB/Pi，业务不直推展示层）；通知只经受控闸门 + 唯一出口 `notifier.publish()` 发 HB，四个发送点命中闸门后本进程不再本地发（单发送者）；新增推送源/扩白名单须走变更 + 审计。生产变更一律备份 + 审计 + 回退说明。
+   - **fact 接入边界**（2026-12-18 签认契约）：fact 是外部推入的写路径，与 notice 闸门**完全独立**——独立路由/独立令牌（令牌↔source 绑定，授权不看请求体自报）/独立限流/独立审计；**fact 入库不触发通知、不产生 HB 卡片**；`payload.action` 任何下游不得执行；扩 type/扩生产者走双仓评审 + 来源注册，不随代码放开；跨来源/未注册来源拒绝并落审计。
 2. **零依赖**：只用 Python 标准库 + `sqlite3`；不引 pip 包、不加 Node/前端构建。
 3. **凭据**：令牌只走环境变量（配置只写 `token_env` 名字）；`info-hub/run/`（DB、本地 env）不入库、不提交；样例不得含真实令牌/真实源地址。
 4. **配置不可越权**：只用白名单 engine；非法配置加载时拒绝、不替换运行中有效配置；源配置不能提高推送等级/扩大可见性；不执行任意脚本/表达式/SQL/模板。
 5. **写入纪律**：所有 connector 走统一写入路径；快照必须声明 scope 且完整才提交；不完整/畸形/失败保留旧快照与水位；`rolling_window` 滚出 ≠ 删除；无可靠版本不冒充 delta；通知影子试算只写 `delivery_intents(status='shadow')`，**正式投递只走 `POST /api/info/deliver` + 唯一出口**，不得在 InfoHub 内自带 HTTP/MQTT 发送。
 6. **权限默认拒绝**：非管理消费方必须显式 source/kind/字段白名单；查询/预设/kinds/sources/voice 同一授权过滤；`sources` 对非管理方不返回地址/凭据引用/原始错误。
-7. **范围边界**：仍不做事件流/游标分页/模式 C/`delta`/跨源比价/历史归档；通知切流与 HA 生产化已完成（2026-12-18）。SQLite 恢复/断电两阶段演练见交接单，未做前不宣称 exactly-once（见设计文档 §6）。
+7. **范围边界**：查询侧仍不做事件流/游标分页/`delta`/跨源比价；fact 接入已实现（2026-12-18 签认契约，见上表）但**生产未部署未启用**——启用随 O01（`ih.669915.xyz` vhost + 双机令牌 + G1–G4 门槛）。fact 与 notice 闸门完全独立：**fact 入库不触发 `notifier.publish()`、不产生 HB 卡片**；扩 type 走双仓评审。通知切流与 HA 生产化已完成（2026-12-18）；SQLite 恢复/断电两阶段演练见交接单，未做前不宣称 exactly-once（见设计文档 §6）。
 8. **测试**：任何行为改动补离线用例；提交前跑 `info-hub/tests` 与根仓 `main/xiaozhi-server` 基线；文档/索引/`PROJECT_STATUS.md` 同批更新。
 
 ## 6. 尚未实现（后续阶段，按设计文档另批）
 
-- `delta` connector（契约占位）、事件流/独立消费位点、模式 C 统一 ingest；
+- `delta` connector（契约占位）、事件流/独立消费位点；
+- **fact 接入的生产部署与真发**（接收端/查询端已实现并过离线用例；O01 vhost + 双机令牌 + G1 隔离联调 → G2 影子 ≥1 周 → G3 HA 切换演练 → G4 灰度，批准人=用户）；fact 的 console 历史卡（查询端点已就绪，卡片未做）；
 - 跨源比价迁移、历史归档；摩天轮演出列表只读接入（通知侧已走闸门，只读投影未接）；
 - SQLite 恢复点/断电两阶段演练（见 `docs/design/InfoHub转正收尾交接单-2026-12-18.md`）——未做前不宣称 exactly-once，不影响当前单发送者不双发；
 - 固定语音入口的 1.7B 真机评测/现网配置启用（插件 `query_info` 已启用，显式「查一下…」可用；省略式路由未达标）；

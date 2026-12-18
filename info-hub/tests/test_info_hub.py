@@ -507,7 +507,7 @@ class ServerTests(unittest.TestCase):
         st, body = self._get("/health")
         self.assertEqual(st, 200)
         self.assertIn("production", body)
-        self.assertIn("1.0.0", body)
+        self.assertIn(info_hub.HUB_VERSION, body)  # 跟随版本号，不写死（fact 接入已升 1.1.0）
         st, body = self._get("/")
         self.assertEqual(st, 200)
         self.assertIn("InfoHub", body)

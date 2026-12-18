@@ -7,7 +7,9 @@
 - 同步语义三选一：`snapshot` / `delta`（首期不实现，配置拒绝）/ `rolling_window`；
 - 配置白名单校验 + 版本 + 失败保留上一有效；不执行任意脚本/表达式/SQL/模板；
 - 权限按消费方凭据 + source/kind/字段白名单；非管理方不看地址/凭据引用/原始错误；
-- 通知只生成影子投递意图（`delivery_intents.status='shadow'`），无任何网络发送。
+- 通知只生成影子投递意图（`delivery_intents.status='shadow'`），无任何网络发送；
+- fact 事件接入（2026-12-18 签认单冻结契约）：外部推入的写路径，独立路由/令牌/账本，
+  不触发任何通知（`fact.py` 实现，本文件只做配置白名单校验）。
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-HUB_VERSION = "1.0.0"
+HUB_VERSION = "1.1.0"
 
 CST = timezone(timedelta(hours=8))
 
@@ -52,13 +54,18 @@ ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
 ALLOWED_TOP_KEYS = {
     "config_version", "timezone", "db_path", "server", "kinds",
-    "sources", "presets", "consumers", "description", "delivery",
+    "sources", "presets", "consumers", "description", "delivery", "fact",
 }
 # 受控投递闸门（单发送者切流）：默认不存在=关闭；开启时由 endpoint 走唯一出口。
 ALLOWED_DELIVERY_KEYS = {
     "enabled", "token_env", "token_file", "notice_config",
     "allowed_notice_ids", "audit_log", "description", "source",
 }
+# fact 事件接入（签认单冻结契约）：独立路由/令牌/账本，不触发通知。
+ALLOWED_FACT_KEYS = {
+    "enabled", "sources", "rate_limit_per_min", "audit_log", "retain_days", "description",
+}
+ALLOWED_FACT_SOURCE_KEYS = {"token_env", "types", "href_prefixes", "description"}
 ALLOWED_SERVER_KEYS = {"bind", "port"}
 ALLOWED_KIND_KEYS = {
     "display_name", "required", "fields", "time", "aliases",
@@ -521,6 +528,48 @@ def validate_config(raw, base_dir):
                 if delivery.get(ek) is not None and not isinstance(delivery.get(ek), str):
                     errors.append("delivery.%s 必须是字符串" % ek)
 
+    # fact：事件接入（签认单冻结契约；独立路由/令牌/账本，默认关闭）
+    fact = raw.get("fact")
+    if fact is not None:
+        if not isinstance(fact, dict):
+            errors.append("fact 必须是对象")
+        else:
+            if not _check_keys(fact, ALLOWED_FACT_KEYS, "fact", errors):
+                pass
+            if not isinstance(fact.get("enabled", False), bool):
+                errors.append("fact.enabled 必须是布尔值")
+            if fact.get("enabled"):
+                sources = fact.get("sources")
+                if not isinstance(sources, dict) or not sources:
+                    errors.append("fact.enabled=true 时必须配置非空 sources")
+                else:
+                    for fname, fsrc in sources.items():
+                        if not isinstance(fsrc, dict) or not _check_keys(
+                                fsrc, ALLOWED_FACT_SOURCE_KEYS, "fact.sources.%s" % fname, errors):
+                            continue
+                        if not isinstance(fsrc.get("token_env"), str) or not fsrc["token_env"]:
+                            errors.append("fact.sources.%s 必须配置 token_env（只写环境变量名）" % fname)
+                        types = fsrc.get("types")
+                        if not isinstance(types, list) or not types or not all(
+                                isinstance(x, str) and x for x in types):
+                            errors.append("fact.sources.%s.types 必须是非空字符串数组" % fname)
+                        prefixes = fsrc.get("href_prefixes")
+                        if prefixes is not None and (
+                            not isinstance(prefixes, list)
+                            or not all(isinstance(x, str) and x for x in prefixes)
+                        ):
+                            errors.append("fact.sources.%s.href_prefixes 必须是非空字符串数组" % fname)
+            rlm = fact.get("rate_limit_per_min")
+            if rlm is not None and (not isinstance(rlm, int) or isinstance(rlm, bool)
+                                    or not (1 <= rlm <= 60000)):
+                errors.append("fact.rate_limit_per_min 必须是 1..60000 的整数")
+            rdays = fact.get("retain_days")
+            if rdays is not None and (not isinstance(rdays, int) or isinstance(rdays, bool)
+                                      or not (1 <= rdays <= 3650)):
+                errors.append("fact.retain_days 必须是 1..3650 的整数")
+            if fact.get("audit_log") is not None and not isinstance(fact.get("audit_log"), str):
+                errors.append("fact.audit_log 必须是字符串")
+
     if errors:
         raise ConfigError("；".join(errors))
 
@@ -546,6 +595,13 @@ def validate_config(raw, base_dir):
         d.setdefault("allowed_notice_ids", [])
         if d.get("notice_config"):
             d["notice_config"] = _resolve(base_dir, d["notice_config"])
+    if fact is not None and cfg.get("fact"):
+        f = cfg["fact"]
+        f.setdefault("enabled", False)
+        f.setdefault("rate_limit_per_min", 60)
+        f.setdefault("retain_days", 90)
+        if f.get("audit_log"):
+            f["audit_log"] = _resolve(base_dir, f["audit_log"])
     return cfg
 
 

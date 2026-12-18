@@ -162,5 +162,29 @@
     "allowed_notice_ids": ["games-update", "expo-*", "culture-*", "motianlun:digest"],
     "audit_log": "run/delivery-audit.log",
     "source": "infohub"
+  },
+  "fact": {
+    "enabled": false,
+    "description": "fact 事件接入（契约见 docs/design/InfoHub-fact接入-HIS签认单-2026-12-18.md；令牌↔source 绑定，不触发通知）",
+    "sources": {
+      "netwatch": {
+        "token_env": "HIS_INFO_FACT_NETWATCH",
+        "types": [
+          "wan_hard_fail", "wan_hard_fail_recovered",
+          "wan_soft_fail", "wan_soft_fail_recovered",
+          "wan_redial_failed", "wan_redial_failed_recovered",
+          "ipv6_hard_fail", "ipv6_hard_fail_recovered",
+          "dns_unavailable", "dns_unavailable_recovered",
+          "proxy_node_fail", "proxy_node_fail_recovered",
+          "proxy_total_fail", "proxy_total_fail_recovered",
+          "agh_upstream_drift", "agh_upstream_drift_recovered",
+          "ddns_check_fail", "ddns_check_fail_recovered"
+        ],
+        "href_prefixes": ["/#tab-netmon"]
+      }
+    },
+    "rate_limit_per_min": 60,
+    "retain_days": 90,
+    "audit_log": "run/fact-audit.log"
   }
 }

@@ -33,6 +33,14 @@ from info_hub import (
     sync_due_sources,
 )
 from delivery import DeliveryLedger, publish_once
+from fact import (  # noqa: F401  fact 接入（签认单冻结契约）；MAX_BODY_BYTES 供端点用
+    FactError,
+    FactLedger,
+    MAX_BODY_BYTES,
+    RateLimiter,
+    normalize_since,
+    validate_fact,
+)
 
 HERE = Path(__file__).resolve().parent
 
@@ -68,8 +76,9 @@ def _json_bytes(obj):
     return json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
 
 
-def make_handler(cfg, store, delivery_ctx=None):
+def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
     delivery_ctx = delivery_ctx or {"enabled": False}
+    fact_ctx = fact_ctx or {"enabled": False}
 
     class HubHandler(BaseHTTPRequestHandler):
         server_version = "his-info-hub/" + HUB_VERSION
@@ -93,8 +102,9 @@ def make_handler(cfg, store, delivery_ctx=None):
             self.end_headers()
             self.wfile.write(body)
 
-        def _error(self, status, code, message):
-            self._send(status, {"ok": False, "error": {"code": code, "message": message}})
+        def _error(self, status, code, message, extra=None):
+            self._send(status, {"ok": False, "error": {"code": code, "message": message}},
+                       extra=extra)
 
         def _consumer(self):
             auth = self.headers.get("Authorization", "")
@@ -145,6 +155,8 @@ def make_handler(cfg, store, delivery_ctx=None):
                         preset = params.pop("preset", None)
                         return self._send(200, render_voice_answer(
                             store, cfg, consumer, raw_params=params, preset_name=preset))
+                    if path == "/api/info/facts":
+                        return self._handle_facts_query(consumer, params)
                 raise ApiError(404, "NOT_FOUND", "未知路径")
             except ApiError as exc:
                 self._error(exc.status, exc.code, exc.message)
@@ -153,10 +165,14 @@ def make_handler(cfg, store, delivery_ctx=None):
                 self._error(500, "INTERNAL", "内部错误")
 
         def do_POST(self):
-            """受控投递端点：默认关闭；开启后只接受独立 delivery 令牌，走唯一出口。"""
+            """受控写路径：/api/info/deliver（通知闸门）与 /api/info/fact（fact 接入）。
+            两者凭据、账本、限流完全独立；其余路径一律 405 只读。"""
             path, _ = self._params()
+            if path == "/api/info/fact":
+                return self._handle_fact()
             if path != "/api/info/deliver":
-                return self._error(405, "READ_ONLY", "查询服务只读；仅 /api/info/deliver 可受控调用")
+                return self._error(405, "READ_ONLY",
+                                   "查询服务只读；仅 /api/info/deliver 与 /api/info/fact 可受控调用")
             if not delivery_ctx.get("enabled"):
                 return self._error(403, "DELIVERY_DISABLED", "受控投递未启用")
             # 独立令牌：不复用消费方 token，避免 console/HB 凭据意外获得推送能力
@@ -221,6 +237,147 @@ def make_handler(cfg, store, delivery_ctx=None):
                     fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
             except Exception as exc:  # noqa: BLE001 —— 审计失败不影响投递结果
                 sys.stderr.write("[info-hub] deliver audit failed: %s\n" % exc)
+
+        def _handle_fact(self):
+            """fact 接入端点（签认单 §2/§3 冻结契约）：令牌↔source 绑定、幂等三分、
+            持久化成功才确认；fact 不触发任何通知（与 notice 闸门完全独立）。"""
+            import hmac
+            import sqlite3
+            if not fact_ctx.get("enabled"):
+                return self._error(403, "FACT_DISABLED", "fact 接入未启用")
+            # 授权只看令牌：令牌在服务端绑定唯一 source，请求体自报来源不参与授权
+            auth = self.headers.get("Authorization", "")
+            token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
+            bound_source = None
+            if token:
+                for src_name, src_cfg in (fact_ctx.get("sources") or {}).items():
+                    expected = os.environ.get(src_cfg.get("token_env") or "", "")
+                    if expected and hmac.compare_digest(expected, token):
+                        bound_source = src_name
+                        break
+            if bound_source is None:
+                self._audit_fact(None, None, "rejected", reason="unauthorized", ok=False)
+                return self._error(401, "UNAUTHORIZED", "缺少或无效的 fact 令牌")
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if length <= 0 or length > MAX_BODY_BYTES:
+                return self._error(400, "BAD_REQUEST", "请求体为空或过大")
+            try:
+                raw = self.rfile.read(length)
+                body = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError) as exc:
+                return self._error(400, "BAD_REQUEST", "请求体不是合法 JSON: %s" % exc)
+            if not isinstance(body, dict):
+                # JSON 合法但不是对象：按契约 400 永久拒绝，不当跨来源
+                self._audit_fact(bound_source, None, "rejected", reason="BAD_REQUEST", ok=False)
+                return self._error(400, "BAD_REQUEST", "请求体必须是 JSON 对象")
+
+            src_cfg = fact_ctx["sources"][bound_source]
+            # 顶层 source 与令牌绑定不符 / 未注册来源：跨来源拒绝并落审计
+            body_source = body.get("source")
+            if body_source != bound_source:
+                self._audit_fact(body_source, None, "rejected",
+                                 reason="cross_source", ok=False)
+                return self._error(403, "CROSS_SOURCE",
+                                   "source 与令牌绑定不符: %s" % body_source)
+
+            # 限流独立于 notice 闸门（签认单 §3.3：背压 429/503 + Retry-After）
+            limiter = fact_ctx.get("limiter")
+            ok, retry_after = limiter.allow(bound_source, time.monotonic())
+            if not ok:
+                self._audit_fact(bound_source, body.get("id"),
+                                 "rate_limited", reason="rate_limit", ok=False)
+                return self._error(429, "RATE_LIMITED", "fact 限流，请按 Retry-After 退避",
+                                   extra={"Retry-After": str(retry_after)})
+            try:
+                rec = validate_fact(body, src_cfg)
+            except FactError as exc:
+                self._audit_fact(bound_source, body.get("id"),
+                                 "rejected", reason=exc.code, ok=False)
+                return self._error(exc.status, exc.code, exc.message)
+            ledger = fact_ctx.get("ledger")
+            try:
+                status = ledger.ingest(rec, bound_source, now_iso())
+            except sqlite3.OperationalError as exc:
+                # 库忙/锁超时 → 背压 503，发送方按 Retry-After 退避补发（同 id）
+                sys.stderr.write("[info-hub] fact store busy: %s\n" % exc)
+                return self._error(503, "STORE_BUSY", "存储暂不可用，请退避重试",
+                                   extra={"Retry-After": "5"})
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write("[info-hub] fact ingest error: %s\n" % exc)
+                self._audit_fact(bound_source, rec["id"], "error",
+                                 reason="%s: %s" % (type(exc).__name__, exc), ok=False)
+                return self._error(500, "FACT_ERROR", "入库失败")
+            self._audit_fact(bound_source, rec["id"], status, ok=(status != "conflict"))
+            if status == "conflict":
+                return self._error(409, "CONFLICT",
+                                   "同 id 但内容不一致，发送方应停止该 id 重试并告警")
+            return self._send(200, {"ok": True, "status": status, "id": rec["id"]})
+
+        def _handle_facts_query(self, consumer, params):
+            """fact 历史只读查询（签认单 §4.2）：一期仅管理令牌；since 是筛选不是游标；
+            truncated 不称回放；不展示「当前故障」。"""
+            if not consumer.admin:
+                raise ApiError(403, "FORBIDDEN", "fact 历史查询仅管理消费方可访问")
+            if not fact_ctx.get("enabled"):
+                raise ApiError(403, "FACT_DISABLED", "fact 接入未启用")
+            limit = params.get("limit", "20")
+            try:
+                limit = int(limit)
+            except ValueError:
+                raise ApiError(400, "BAD_REQUEST", "limit 必须是整数")
+            level = params.get("level")
+            if level is not None and level not in ("P0", "P1"):
+                raise ApiError(400, "BAD_REQUEST", "level 只允许 P0/P1")
+            since = params.get("since")
+            if since is not None:
+                try:
+                    since = normalize_since(since)  # 归一到库内 +08:00 形态再做字符串比较
+                except (ValueError, TypeError):
+                    raise ApiError(400, "BAD_REQUEST",
+                                   "since 必须为带时区的 ISO8601 时间（如 2026-12-18T00:00:00+08:00）")
+            try:
+                rows, truncated = fact_ctx["ledger"].query(
+                    source=params.get("source"), level=level,
+                    since=since, limit=limit)
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write("[info-hub] facts query error: %s\n" % exc)
+                raise ApiError(500, "INTERNAL", "查询失败")
+            facts = [{
+                "id": r["id"], "source": r["source"], "type": r["type"],
+                "key": r["key"], "occurred_at": r["occurred_at"], "ts": r["ts"],
+                "payload": json.loads(r["payload_json"]),
+            } for r in rows]
+            return self._send(200, {
+                "ok": True,
+                "facts": facts,
+                "count": len(facts),
+                "limit": max(1, min(50, limit)),
+                "truncated": truncated,
+                "note": "since 为筛选条件（ts>=since），不是回放游标；truncated 表示超过本页上限",
+            })
+
+        def _audit_fact(self, source, fact_id, status, reason=None, ok=True):
+            """fact 全量审计：accepted/duplicate/rejected/rate_limited/conflict/error 都记。"""
+            audit_path = fact_ctx.get("audit_log")
+            if not audit_path:
+                return
+            rec = {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "actor": "his-infohub",
+                "action": "fact.ingest",
+                "detail": {"source": source, "id": fact_id, "status": status},
+                "result": "ok" if ok else "fail",
+            }
+            if reason:
+                rec["reason"] = reason
+            try:
+                with open(audit_path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            except Exception as exc:  # noqa: BLE001 —— 审计失败不影响接收结果
+                sys.stderr.write("[info-hub] fact audit failed: %s\n" % exc)
 
         do_PUT = do_POST
         do_DELETE = do_POST
@@ -288,7 +445,7 @@ def make_handler(cfg, store, delivery_ctx=None):
     return HubHandler
 
 
-def _scheduler_loop(cfg, store, stop_event, synced_on_start=False):
+def _scheduler_loop(cfg, store, stop_event, synced_on_start=False, fact_ctx=None):
     """后台按 source.poll_every_s 定期刷新源（默认 900s）；失败不退出、不污染其它源。"""
     due_map = {}
     mono = time.monotonic()
@@ -296,6 +453,7 @@ def _scheduler_loop(cfg, store, stop_event, synced_on_start=False):
         for sid, s in cfg["sources"].items():
             if s.get("enabled", True):
                 due_map[sid] = mono + int(s.get("poll_every_s", 900))
+    last_purge_day = None
     while not stop_event.is_set():
         try:
             results = sync_due_sources(store, cfg, due_map, time.monotonic())
@@ -308,6 +466,15 @@ def _scheduler_loop(cfg, store, stop_event, synced_on_start=False):
                             r.get("source"), str(r.get("error"))[:200]))
         except Exception as exc:  # noqa: BLE001 —— 调度线程不能因单次异常退出
             sys.stderr.write("[info-hub] scheduler error: %s\n" % exc)
+        # fact 保留期：每日一次（跨天才跑，避免频繁 DELETE）
+        if fact_ctx and fact_ctx.get("enabled"):
+            today = time.strftime("%Y-%m-%d")
+            if today != last_purge_day:
+                last_purge_day = today
+                try:
+                    _purge_facts_daily(fact_ctx)
+                except Exception as exc:  # noqa: BLE001 —— 清理失败不影响同步
+                    sys.stderr.write("[info-hub] fact purge failed: %s\n" % exc)
         mono = time.monotonic()
         enabled = [sid for sid, s in cfg["sources"].items() if s.get("enabled", True)]
         if enabled:
@@ -342,12 +509,48 @@ def build_delivery_ctx(cfg):
     }
 
 
+def build_fact_ctx(cfg):
+    """从 fact 配置构建 fact 接入上下文；未启用返回 {enabled:False}（签认单 §4.1）。"""
+    f = cfg.get("fact") or {}
+    if not f.get("enabled"):
+        return {"enabled": False}
+    sources = f.get("sources") or {}
+    if not sources:
+        raise ConfigError("fact.enabled=true 但 fact.sources 为空")
+    return {
+        "enabled": True,
+        "sources": sources,  # {name: {token_env, types, href_prefixes}}；令牌在请求时从 env 读
+        "ledger": FactLedger(cfg["db_path"]),
+        "limiter": RateLimiter(f.get("rate_limit_per_min") or 60),
+        "audit_log": f.get("audit_log"),
+        "retain_days": f.get("retain_days") or 90,
+    }
+
+
+def _purge_facts_daily(fact_ctx):
+    """保留期清理：启动一次 + 调度线程每日一次（签认单 §3.4：HIS 侧 ≥90 天）。"""
+    import datetime as _dt
+    cutoff = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=fact_ctx["retain_days"]))
+    # 归一到库内 ts 同形态（+08:00 秒级）再做字符串比较，跨时区比较会误删
+    cutoff_iso = normalize_since(cutoff.isoformat(timespec="seconds"))
+    removed = fact_ctx["ledger"].purge_before(cutoff_iso)
+    if removed:
+        sys.stderr.write("[info-hub] fact purge: removed %d row(s) older than %dd\n"
+                         % (removed, fact_ctx["retain_days"]))
+    return removed
+
+
 def run_server(cfg, store, synced_on_start=False):
     delivery_ctx = build_delivery_ctx(cfg)
     if delivery_ctx.get("enabled"):
         sys.stderr.write("[info-hub] controlled delivery ENABLED (ids=%s)\n"
                          % (delivery_ctx["allowed_notice_ids"],))
-    handler = make_handler(cfg, store, delivery_ctx)
+    fact_ctx = build_fact_ctx(cfg)
+    if fact_ctx.get("enabled"):
+        _purge_facts_daily(fact_ctx)
+        sys.stderr.write("[info-hub] fact ingest ENABLED (sources=%s)\n"
+                         % sorted(fact_ctx["sources"]))
+    handler = make_handler(cfg, store, delivery_ctx, fact_ctx)
     bind = cfg["server"]["bind"]
     port = int(cfg["server"]["port"])
     httpd = ThreadingHTTPServer((bind, port), handler)
@@ -355,11 +558,14 @@ def run_server(cfg, store, synced_on_start=False):
     stop_event = threading.Event()
     scheduler = threading.Thread(
         target=_scheduler_loop, args=(cfg, store, stop_event, synced_on_start),
+        kwargs={"fact_ctx": fact_ctx},
         name="info-hub-scheduler", daemon=True,
     )
     scheduler.start()
-    sys.stderr.write("[info-hub] listening on http://%s:%s (delivery=%s)\n"
-                     % (bind, port, "on" if delivery_ctx.get("enabled") else "readonly"))
+    sys.stderr.write("[info-hub] listening on http://%s:%s (delivery=%s, fact=%s)\n"
+                     % (bind, port,
+                        "on" if delivery_ctx.get("enabled") else "readonly",
+                        "on" if fact_ctx.get("enabled") else "off"))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
