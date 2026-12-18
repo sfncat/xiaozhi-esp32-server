@@ -13,10 +13,13 @@ import json
 import os
 import pathlib
 import sys
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from feishu_gateway import notifier  # noqa: E402
+from feishu_gateway import notifier, server as gw_server  # noqa: E402
 
 
 def _notice(nid="games-update"):
@@ -80,3 +83,64 @@ def test_publish_via_gate_transport_failure(monkeypatch):
     res = notifier.publish_via_gate(_notice(), {"url": "http://x"})
     assert res["ok"] is False
     assert "502" in res["error"]
+
+
+# ── 网关 /docx/game-updates 分支：单发送者路由 ────────────────────
+
+def _run_game_endpoint(monkeypatch, gate, doc_content):
+    """起一个假网关，打桩飞书解析，返回 (响应 dict, 是否调了本地 publish, 是否调了 gate)。"""
+    import feishu_gateway.parsers as parsers
+    parsed = {"ok": True, "this_update": "2026-12-18", "last_update": "2026-12-17",
+              "new_total": 1, "new": [{"platform": "NS", "added": 1, "total": 173}],
+              "added_games": [{"cn": "叠层大陆", "en": "Stacklands", "date": "2026-12-15", "status": "可玩"}],
+              "tools": []}
+    monkeypatch.setattr(parsers, "parse_game_updates", lambda *a, **k: parsed)
+    # 打桩 URL 解析，避免走真实飞书 title 回补
+    monkeypatch.setattr(gw_server.resolver, "parse",
+                        lambda url: {"obj_type": "docx", "token": "tok"})
+    monkeypatch.setattr(gw_server.resolver, "resolve", lambda client, t: t)
+
+    calls = {"publish": [], "gate": []}
+    monkeypatch.setattr(notifier, "publish", lambda n, c: calls["publish"].append(n) or {"ok": True, "channel": "http"})
+    monkeypatch.setattr(notifier, "publish_via_gate", lambda n, g: calls["gate"].append(n) or {"ok": True, "channel": "gate"})
+
+    auth = type("A", (), {
+        "get_token": lambda self: "t",
+        "client": lambda self, app: type("C", (), {"get": lambda s, *a, **k: {}})(),
+    })()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), gw_server.make_server("127.0.0.1", 0, auth, None,
+                                  {"channel": "http"}, gate).RequestHandlerClass)
+    port = httpd.server_address[1]
+    th = threading.Thread(target=httpd.serve_forever, daemon=True)
+    th.start()
+    try:
+        url = "http://127.0.0.1:%d/docx/game-updates?url=https%%3A%%2F%%2Fx.feishu.cn%%2Fdocx%%2Ftok&push=1" % port
+        with urllib.request.urlopen(url, timeout=5) as r:
+            body = json.loads(r.read().decode("utf-8"))
+        return body, calls
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_game_endpoint_uses_gate_when_enabled(monkeypatch):
+    gate = {"enabled": True, "url": "http://127.0.0.1:10098/api/info/deliver",
+            "token_env": "T", "notice_ids": ["games-update"]}
+    body, calls = _run_game_endpoint(monkeypatch, gate, "doc")
+    assert body["push"]["via"] == "infohub-gate"
+    assert len(calls["gate"]) == 1
+    assert len(calls["publish"]) == 0  # 关键：不双发
+
+
+def test_game_endpoint_uses_gate_when_not_matched(monkeypatch):
+    gate = {"enabled": True, "url": "http://x", "notice_ids": ["other-id"]}
+    body, calls = _run_game_endpoint(monkeypatch, gate, "doc")
+    assert len(calls["publish"]) == 1  # 回退本地 publish
+    assert len(calls["gate"]) == 0
+
+
+def test_game_endpoint_local_when_gate_disabled(monkeypatch):
+    gate = {"enabled": False, "url": "http://x", "notice_ids": ["games-update"]}
+    body, calls = _run_game_endpoint(monkeypatch, gate, "doc")
+    assert len(calls["publish"]) == 1
+    assert len(calls["gate"]) == 0

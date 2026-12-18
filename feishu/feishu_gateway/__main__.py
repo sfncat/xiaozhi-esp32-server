@@ -55,11 +55,13 @@ def main(argv=None):
 
     auth = FeishuAuth(cfg.get("apps", {}), cfg.get("default_app"))
 
-    httpd = make_server(host, port, auth, api_token, cfg.get("notice"),
-                        cfg.get("delivery_gate"))
-    print("Feishu Doc Gateway 监听 http://%s:%d  （apps=%s, default=%s%s）"
+    gate = cfg.get("delivery_gate") or {}
+    httpd = make_server(host, port, auth, api_token, cfg.get("notice"), gate)
+    print("Feishu Doc Gateway 监听 http://%s:%d  （apps=%s, default=%s%s%s）"
           % (host, port, list(cfg.get("apps", {})), cfg.get("default_app"),
-             ", api_token=on" if api_token else ", api_token=off"), flush=True)
+             ", api_token=on" if api_token else ", api_token=off",
+             ", delivery_gate=on(ids=%s)" % gate.get("notice_ids") if gate.get("enabled")
+             else ", delivery_gate=off"), flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
