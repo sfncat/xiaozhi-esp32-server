@@ -17,6 +17,8 @@ fact 接入按建议稿 v0.2 骨架执行（独立路由 / 独立令牌 / 独立
 4. **授权只认令牌**；不把 `wan=off` / 仅内网解析当访问控制（评审 C01 要求）。`/api/info/query`、`/api/info/deliver` 不因新增 vhost 增加暴露面（路由鉴权不变）。
 5. **更正建议稿 §2.1**：InfoHub 已于 2026-12-18 转正并 `mode=ha` 纳管（registry `mode=ha`、两机 unit disabled、212 种子齐），**不存在「仅 230 运行」的常态**。对端 nginx 被直接打到时，其本机 InfoHub 因 fencing 停机 → 502/503，发送方按临时失败**同 id 退避补发**即可。InfoHub 自身 **E1/E2 切换演练未做**（转正收尾明确由 HA 统一管理）——归入 G3，真发前置，纳管与已验切换分开写。
 
+> **实施备注（2026-12-18 18:3x 已上线）**：本节链路已落地——registry `his-info-hub` 行 `domain=ih.669915.xyz`、`tls=on`、`upstream=127.0.0.1`（vhost `proxy_pass http://127.0.0.1:10098`，两机同构）；前置改动＝ha-toolkit 生成器允许 ha 行显式 loopback upstream（network 仓 `610334e`，两机已部署），否则 ha 模式固定代理 VIP 而后端只绑 loopback 会 502。备机拒收语义实测吻合本条（212 → 502）。部署记录见 `deploy/vip100/README.md` §11.3。
+
 ## 2. C02 信封：修订冻结版
 
 ### 2.1 请求

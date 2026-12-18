@@ -229,6 +229,14 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
   ```
 - **本轮未做**：真实通知推送接管、mode=ha 纳管/212 同步、1.7B 提示词/完整 WS 评测重跑、摩天轮源接 InfoHub。
 
+### 11.3 fact 事件接入上线（2026-12-18 18:3x，用户拍板部署；G0 已关，G1–G4 待走）
+
+- **契约**：`docs/design/InfoHub-fact接入-HIS签认单-2026-12-18.md`（HIS `ccb7cf23`，network 回签 + 9 类映射表随其回签单；发送端 `netwatch-fact.sh` 通道默认关闭零出站）。
+- **变更**：① 代码 1.0.0→1.1.0（`fact.py` 新增 + `server.py` `POST /api/info/fact`、`GET /api/info/facts`、保留期清理 + 配置白名单 `fact` 节），代码备份 `info-hub/{server,info_hub}.py.bak-20261218-1833-preFact`、打包 `/home/kali/info-hub-backup-20261218-1833-preFact.tgz`；② `/etc/his-info-hub.env` 追加 `HIS_INFO_FACT_NETWATCH`（600，备份 `.bak-20261218-1833-preFact`；**212 同名 env 双写归 HA 运维**，业务侧不 scp 备机）；③ 生产配置 `instances/info-hub/config.json` 新增 `fact` 节（enabled=true、netwatch 18 type、限流 60/min、保留 90 天、审计 `run/fact-audit.log`，备份 `.bak-20261218-1833-preFact`，`--check-config` 过）；④ 域名入口 `ih.669915.xyz`（**InfoHub 统一对外域名**，用户拍板）：registry 保存链 `his-info-hub` 行加 `domain=ih.669915.xyz`、`tls=on`、`upstream=127.0.0.1`（保存链 7 步全绿 ×2）；**ha-toolkit 生成器扩展**（network 仓 `610334e`，ha 行允许显式 loopback upstream，414 passed）已 `ha-deploy.sh` 部署两机并重启 `ha-view`。
+- **验证**：`/health`=1.1.0、横幅 `delivery=on, fact=on`、5 源全 ok；环回 smoke 六例（accepted/duplicate/conflict/401/403/400）+ `GET /api/info/facts` 全过；LAN 经 `https://ih.669915.xyz` POST → accepted、重发 → duplicate、泛证书校验通过（`ssl_verify=0`）；**备机拒收实测**：`--resolve` 打 212 → 502（备机 InfoHub 被 fencing 停着，发送方按临时失败退避补发，符合签认单 §1.5）；两机 vhost 同构（`proxy_pass http://127.0.0.1:10098`）；`fact-audit.log` 全量记录。审计 `deploy-audit.log` 追加 `info-hub.fact-deploy`。
+- **回退（仅关 fact，不动查询/投递）**：230 配置 `fact.enabled` 改 false → `sudo systemctl restart his-info-hub`；彻底回滚代码用 `.bak-20261218-1833-preFact` 三件套 + env 备份还原后重启。域名撤销 = registry 保存链去掉 domain/tls/upstream 三字段。
+- **本轮未做（门槛未到）**：G1 隔离联调（network 配 route50 `/root/.netwatch-fact` 用共享样例）→ G2 影子 ≥1 周 → G3 HA 切换演练（含 InfoHub 自身 E1/E2）→ G4 灰度真发，批准人=用户；212 env 双写；console fact 历史卡；**route50 通道保持关闭**。
+
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
 ```bash
