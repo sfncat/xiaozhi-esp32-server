@@ -3,7 +3,7 @@ project: HomeInfoServer
 path: /home/kali/workspace/homeinfoserver
 status: active
 owner_ai:
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 ## 下个会话开工（2026-12-18 交接）
@@ -29,7 +29,8 @@ updated: 2026-12-18
 - **1.7B 语音路由未达 §5.1 准入门槛**：计入裸 JSON 兜底后 L5 5/6（「把客厅电视打开」→ 只读 `query_info(category=空气)`，无写副作用但答非所问）、L3 3/4；省略式「卧室空气怎么样」仍可能不调工具。生产测试用显式「查一下…」；**不改提示词前先复测**。
 - **生产测试实例当前只有真实数据**：展览 158 条 / 活动速报 21 条（15 未过期）/ 游戏全表 173 条 / 空气 1 条 / 待办 pending 0 条；样例源只保留在示例配置与离线测试中（230 已下线）。`culture_feishu` 来自飞书「活动速报」docx（格式变化会拒收保旧标 stale）；`games_feishu` 是全表权威快照（移除条目会 tombstone）；`expo_feishu` 全量分页 + total 不一致整批拒收。
 - `query_info` 部署在 230 语音 drop-in 的 `HIS_INFO_VOICE_TOKEN`；`Intent.function_call.functions` 是整体替换不是追加。
-- his-console 改密后旧会话不强制失效（同 session secret）；需强制退出时重启 `his-console` 或轮换 `HIS_CONSOLE_SESSION_SECRET`；页面改密写 `console_password.json` 覆盖 env hash，回退时删该文件。
+- his-console 改密后**旧会话立即撤销**（`state/session-revoked-at` + 会话 `iat`），并给当前会话换发新令牌；如需强制退出也可重启 `his-console` 或轮换 `HIS_CONSOLE_SESSION_SECRET`。页面改密写 `console_password.json` 覆盖 env hash，回退时删该文件。
+- his-console 的**业务写仍全部关闭**（`console.allow_write=false`）；写动作的二次确认 / 操作审计 / unknown 告警框架已就位但**尚未放行任何生产写**（B4–B6 待 D2/D3 与 HA 执行边界）。
 
 ### 需要用户拍板 / 提供（挡后续）
 
@@ -51,7 +52,8 @@ updated: 2026-12-18
 
 - 根仓 `cd main/xiaozhi-server && uv run pytest -q`：**436 passed / 5 skipped**（2026-12-18 转正改动后复跑）
 - `info-hub/tests`：**35 passed / 18 subtests**（2026-12-18 身份字串转正后复跑）
-- `his-console/tests`：**33 passed**（2026-12-18 HEALTH mock 转正后复跑）
+- `his-console/tests`：**75 passed**（2026-12-19 HISC 一期 A/B 后复跑）
+- `motianlun/tests` **37 passed**；`dailystack-bridge/tests` **37 passed**（2026-12-19 同批）
 - HomeBrief panel：**158 passed**（`580917d` 时；本轮未改 HB 代码）
 
 ## 当前进展
@@ -118,6 +120,7 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 ## 最近完成
 
+- 2026-12-19 **HISC 业务管理台一期 A/B 通用能力（用户「继续全部开发任务」；已提交推送 `9e27da9a`）**：按 [任务分解](./docs/design/HISC业务管理台-任务分解-2026-12-18.md) 推进 **A1/A2/A3/B1/B2/B3**，**业务写仍全部关闭**（`console.allow_write=false`）。① **A1** 资源盘点文档（HIS 侧 8 类 + 外部 6 类，只读来源/字段/权限/覆盖/缺口）。② **A2** 只读摘要框架 + API 约束（评审 P0-6）：`audit_log` 审计摘要 kind（不返回原文）、`freshness_path`/`freshness_source` 新鲜度指标 + 总览「配置问题/数据陈旧」KPI、`/api/view` 的 `data` 只放行 `data_fields`（`json_file` 默认只给摘要）、section/整体体积上限。③ **A3** 预览副作用（评审 P0-3）：摩天轮 dry-run 不再写共享价目表（仅 `--push` 落盘）、DailyStack dry-run 三条路径均不写业务审计。④ **B1** 授权收紧（评审 P0-2）：资源**显式** `actions` 才出按钮（不再回退 kind）、严格 `allow_write`、停用资源执行端拒绝、登录限速、改密撤销旧会话并换发、HTTPS/代理下 `Secure` Cookie、写动作前审计可写检查。⑤ **B2** 操作审计：`state/operations.jsonl` 以操作 ID 关联意图/结果（操作者/节点/参数摘要），异常标 `unknown` 并写 `operations-alert.log`、**不自动重放**、超 `operations_max_records` 轮转；`GET /api/operations`。⑥ **B3** 二次确认 + 操作页：写动作走服务端短期一次性确认（绑定会话/对象/动作/参数摘要，重复提交复用结果），「操作」页按操作 ID 展示已受理/执行中/成功/失败/结果未知。测试：his-console **75 passed**、主仓 **436 passed / 5 skipped**、motianlun **37**、dailystack **37**；本地 `local-up.sh` 冒烟（登录/schema/view/operations/操作页渲染、`data` 默认空、无原文外泄）通过。**未部署生产**（G-A 门槛未过、A4 访问边界未核验；部署待用户确认）。**剩余被阻断**：B4（需 D3 HA 授权执行端）、B5（需 IH 受限同步端点 + 契约）、B6（需订阅器常驻接收拉取 + 契约）、C1–C4（需 D4 试点/字段）、E1–E2（另评）、A4（运维核验）。
 - 2026-12-18 **IH 对接指南成文 + 对外文档全部刷新到「已上线」口径（用户要求提交推送）**：新增 `docs/design/IH-fact推送对接指南-2026-12-18.md`（可整份转发：来源注册流程、信封与校验表、响应矩阵与发送方义务、恢复事件、边界"不"清单、自查清单；不含凭据）；`InfoHub能力说明-对外版.md` 7 处「生产未启用/届时」措辞刷为「已上线真发 + ih.669915.xyz 实测口径」；`AGENTS.md` 项目地图 InfoHub 条目补 fact 接入与指南指针。**HIS/IH 侧 fact 开发至此全部完成**（接收 H01 / 查询+控制台 H02 / 入口 O01 / 对接文档），真发运行中；余 HA 侧 G3 切换演练 + 212 env 双写（非开发项）。本批随仓推送。
 - 2026-12-18 **fact G1 生产端联调收口 + 真发激活确认（与 network 会话并行）**：① network 侧 `dae834d`：G1 隔离实例六类注入全过、G2 影子实例抓真 bug（EXIT trap 丢 flush → v3.18.1 修复 135 passed）、**用户拍板提前真发**（G2 影子提前终止，route50 → `ih.669915.xyz` 激活，合成激活标记生产 accepted ×2）。② HIS 生产端六类注入独立复验（route50 真发送方，样例事件全部 g1 标记）：replay 已确认 id → HIS `duplicate`（对账补发幂等）；乱序（outbox 两行对调，恢复先于开启到达）→ 双双 accepted；未注册 type → HIS 400 → quarantine 停手；同 id 篡改 payload → HIS 409 conflict → quarantine；断网（死端口 flush）→ HTTP 000 退避 120s、到期前跳过、到期后同 id 补发 accepted；**幽灵对账**——network 18:55/18:57 两条"confirmed 但 HIS 无审计"的合成标记（打到了别的实例），`replay` 补发 → HIS accepted 账本对齐（§3.3 对账流程实战验证）。③ 终态：route50 `pending=0 confirmed=7 quarantined=2 full=0`，HIS 10 条 fact 全部可查（console 卡实时可见），双侧审计一一对应。④ 未见异常：20:26 一条 unauthorized 为 network 配置期探测，拒绝+审计行为正确。⑤ 剩余：G3 HA 切换演练（含 InfoHub E1/E2）+ 212 env 双写（归 HA），放行批准人=用户。
 - 2026-12-18 **his-console fact 历史卡上线（H02 收口；HIS 侧 fact 交付全部完成）**：新增 kind `info_hub_facts`（只读 `GET /api/info/facts`，管理令牌 Bearer 不回显，limit≤50、source/level 筛选，只列历史不判当前故障）；`config.example.json` + 生产实例各加 `info-hub-facts` 资源（生产备份 `*.bak-20261218-2028-preFactCard`，16 资源）；测试 **36 passed**（+3：Bearer 头/筛选/缺令牌 muted/畸形 warn/示例校验）；230 部署后 live 渲染 2 条冒烟事件、无令牌泄漏；审计 `deploy-audit.log` 追加。 至此 HIS 侧 fact 交付（H01 接收 + H02 查询/控制台 + O01 入口）全部完成；剩余在 network 侧：route50 通道开启 → G1 联调 → G2 影子 ≥1 周 → G3 HA 演练 → G4 灰度（批准人=用户）。
