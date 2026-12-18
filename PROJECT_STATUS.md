@@ -10,11 +10,12 @@ updated: 2026-12-18
 
 **先看这里，再看历史。**
 
-### 当前线上状态（230 / vip100；旁路只读测试，可回退，非正式切流）
+### 当前线上状态（230 / vip100；InfoHub 已转正，正式生产 + HA 纳管）
 
+- **（2026-12-18）InfoHub 转正 + 进 HA**：服务身份去 pilot（`HUB_VERSION=1.0.0`、`/health mode=production`、unit Description 改 production）；registry 第 30 行 `mode=ha`、端口备注改生产口径、两机 unit disabled、212 五样种子齐、sync state fresh、网关 drop-in 加 `Wants/After=his-info-hub`。**切换演练由 HA 统一管理，业务侧不介入**；SQLite 恢复/断电两阶段见 `.workbuddy/memory/2026-12-18.md` 与转正收尾交接单，未做前不宣称 exactly-once。
 - **（2026-12-18 08:37）受控投递闸门：四路推送全量接管 + 全部重推一遍**：commit `01b805f6`/`8dadc2f9`（游戏单路灰度）→ `bab9e86d`（全量四路，本地已提交未 push）。InfoHub `delivery.py`（内容指纹 sha256 去重账本 `delivery_intents` 表，调唯一出口 `notifier.publish()`，不自带 HTTP/MQTT）+ `POST /api/info/deliver`（独立 `HIS_INFO_DELIVERY_TOKEN` 鉴权 + notice id 白名单，现支持 `前缀*` 通配、禁裸 `*` 全开）。统一入口 `notifier.deliver_or_publish()`：命中闸门委托 InfoHub 且本进程**不本地发**（单发送者），否则回退本地。四个发送点全接入：网关 `/docx/game-updates` + `/expo/notify` 分支、`feishu/culture_push.py`、`motianlun/notifier.py`。生产全量开启（两侧 ids=`[games-update, expo-*, culture-*, motianlun:digest]`），独立脚本靠 gate `token_file=secrets/feishu.env(600)` 取令牌。两服务 active，横幅 `delivery=on` / `delivery_gate=on(ids=[4项])`。**08:36 全量重推**：四路 28 条全部走闸门（展览20+速报6+游戏1+摩天轮1），`delivery-audit` 28 sent 与 `notice-audit` 28 条 `his-feishu notice.publish` **按 id 一一对应＝零双发零遗漏**，HB `/panel/notices` count=14 首位为本次摩天轮卡。备份 `*.bak-20261218-0815`/`*.bak-20261218-0835`。**回退**：两 config 的 `delivery.enabled`/`delivery_gate.enabled` 改 false 再重启两服务（回退后走老直发）。**剩余前置**：§6 SQLite 恢复演练/断电两阶段仍未做，未宣称 exactly-once。细节见 `.workbuddy/memory/2026-12-18.md`。
-- **工作副本**：`workspace/homeinfoserver`（分支 `my_version`）与 `workspace/HomeBrief`（`main`）都已提交推送、工作区应干净；生产测试改动均有备份 + 审计。本地试点进程已停，生产在 230。
-- **InfoHub**：`his-info-hub.service` active，`127.0.0.1:10098`；**2026-12-17 18:5x 起只用真实只读源**（样例源已下线、旧 DB 备份保留；commit `f970f901`）：`expo_feishu`（飞书展览多维表全量 158 条，page_token 全量 + total 核对）、`culture_feishu`（活动速报 21 条，15 条未过期）、`games_feishu`（nx2android 游戏全表 173 条，TitleID 稳定键）、`air_pilot`（AirMonitor 投影 1 条真实读数）、`schedule_pilot`（schedule-view pending 当前 0 条），**5/5 ok**；服务后台按 `poll_every_s` 周期刷新（air/schedule 120s、三飞书源 3600s，18:53 实测调度同步 2 源 ok）。**未纳管 mode=ha，212 无副本**。
+- **工作副本**：`workspace/homeinfoserver`（分支 `my_version`）与 `workspace/HomeBrief`（`main`）生产改动均已提交推送；生产改动均有备份 + 审计。本地试点进程已停，生产在 230（双机 212 待命）。
+- **InfoHub**：`his-info-hub.service` active，`127.0.0.1:10098`；**2026-12-17 18:5x 起只用真实只读源**（样例源已下线、旧 DB 备份保留；commit `f970f901`）：`expo_feishu`（飞书展览多维表全量 158 条，page_token 全量 + total 核对）、`culture_feishu`（活动速报 21 条，15 条未过期）、`games_feishu`（nx2android 游戏全表 173 条，TitleID 稳定键）、`air_pilot`（AirMonitor 投影 1 条真实读数）、`schedule_pilot`（schedule-view pending 当前 0 条），**5/5 ok**；服务后台按 `poll_every_s` 周期刷新（air/schedule 120s、三飞书源 3600s，18:53 实测调度同步 2 源 ok）。**已纳管 mode=ha，212 有副本随 VIP 启停**。
 - **HB**：`https://hb.669915.xyz/pilot/feed`（数据 `/panel/feed`）通用只读列表，`/health` 含 `info_hub=ok`；生产实测 `?kind=展览` `ok 20/131`、`?kind=游戏` `ok 20/173` 均为真实数据；旧 `/dashboard`、`/kiosk`、Pi 路径未改。
 - **his-console**：`https://his.669915.xyz/`，15 资源 / 0 配置问题 active；InfoHub 健康卡 + 条目卡读同一实例（真实源 5/5、条目随真实源刷新）；侧栏「设置 → 修改管理口令」已上线。**登录口令已由用户要求重置并验证；口令不写仓库**，凭据在 `/etc/his-console.env`（初始 hash）与页面改密后的 `instances/his-console/console_password.json`（600 override）；改密审计 `instances/his-console/state/console-audit.log`。
 - **语音**：230 voiceserver 已启用 `get_weather` + `query_info`；生产 WS 实测「查一下卧室空气」→ ASR→`query_info`→真实读数（CO2/PM2.5/温度/等级/建议）；InfoHub 固定语音入口实测**展览（131 条 total）/活动（15）/游戏（173）/空气**均返回真实数据；「最近有什么展览」生产 WS 未在本轮重跑（1.7B 省略式/误触发限制仍未解决）。**未改 `airmonitor-base-prompt.txt`**。
@@ -22,7 +23,7 @@ updated: 2026-12-18
 
 ### 已定边界 / 已知限制（下个会话别踩）
 
-- **InfoHub 数据查询侧仍是旁路只读**：无事件流/游标分页/模式 C/`delta`；所有查询/权限/新鲜度过滤在服务端；凭据只走 600 env/drop-in，不打印/不入库。
+- **InfoHub 查询侧仍是窄的只读契约**（服务整体已转正，此处说的是查询能力边界）：无事件流/游标分页/模式 C/`delta`；所有查询/权限/新鲜度过滤在服务端；凭据只走 600 env/drop-in，不打印/不入库。
 - **InfoHub 通知推送侧已上线（2026-12-18）**：受控投递闸门已全量接管四路真实推送（展览/速报/游戏/摩天轮），单发送者 + 内容指纹幂等账本，命中闸门则本进程不本地发；老直发路径保留为 `enabled=false` 回退。**"不接真实通知推送、不切旧链"的旧说法已作废**；仅剩 SQLite 恢复演练/断电两阶段未做，不宣称 exactly-once。
 - **1.7B 语音路由未达 §5.1 准入门槛**：计入裸 JSON 兜底后 L5 5/6（「把客厅电视打开」→ 只读 `query_info(category=空气)`，无写副作用但答非所问）、L3 3/4；省略式「卧室空气怎么样」仍可能不调工具。生产测试用显式「查一下…」；**不改提示词前先复测**。
 - **生产测试实例当前只有真实数据**：展览 158 条 / 活动速报 21 条（15 未过期）/ 游戏全表 173 条 / 空气 1 条 / 待办 pending 0 条；样例源只保留在示例配置与离线测试中（230 已下线）。`culture_feishu` 来自飞书「活动速报」docx（格式变化会拒收保旧标 stale）；`games_feishu` 是全表权威快照（移除条目会 tombstone）；`expo_feishu` 全量分页 + total 不一致整批拒收。
@@ -33,7 +34,7 @@ updated: 2026-12-18
 
 1. **1.7B 路由方案**：保持显式「查一下…」/ 改提示词再评 / 换模型或加服务端判路。
 2. **真实源已上线后的验收**：飞书展览/活动速报/游戏全表三源已接 InfoHub 并在 230 只读运行（见当前状态）；待你验收数据口径。可选后续：摩天轮演出是否也接 InfoHub、活动速报 docx 的源 owner 维护节奏。
-3. **InfoHub 生产化**：是否纳管 mode=ha + 212 备机同步；
+3. ~~**InfoHub 生产化**~~（**2026-12-18 已完成并转正**：mode=ha + 212 备机同步 + registry/端口/drop-in/种子全绿；切换演练由 HA 统一管理）；
 4. ~~**通知切流**~~（**2026-12-18 已完成：受控投递闸门 + 内容指纹账本，四路推送全量接管并全部重推一遍、零双发**）；剩余非阻断项：SQLite 恢复演练/断电两阶段等 §6 验收**仍未做**（若要宣称 exactly-once 才需补，不影响当前单发送者不双发）；1.7B L4 多轮门槛是否放宽。
 5. 仍然挂着的旧决策：DailyStack 令牌范围/拉全量过滤、测试环境细节、汇总层落点、HTTP 文本入口鉴权、v1 TLS 反代；以及「合一客户端与 HB 多终端方案」§7 的 9 项待拍板（Android 语音模块已先合入 control，未真机/未发版）。
 
@@ -42,14 +43,14 @@ updated: 2026-12-18
 1. 先做只读体检：`ssh linux230` 看 `systemctl is-active his-info-hub his-console homebrief-panel voiceserver`、InfoHub `/health` 与 `/api/info/sources`（5 真实源应全 ok）、HB `/pilot/feed`、console `--check-config`；不要先动生产。
 2. 若继续 InfoHub：真实展览/活动/游戏只读源已上线（5 源真实数据、周期调度），先按用户验收处理口径问题；后续再按拍板做摩天轮源、通知切流或 HA 纳管（改 connector/配置/测试→备份→部署→验证→审计）。
 3. 若继续语音：先复跑 `info-hub/scripts/voice_eval.py` 做基线，再决定是否改描述/提示词或服务端判路；改完复测 L2+L3+L6 + L5 误调用，仍建议显式说法兜底。
-4. 生产化前置（等用户拍板后再动）：mode=ha 纳管、通知单发送者/去重账本、SQLite 恢复演练。
+4. 已闭环：mode=ha 纳管（2026-12-18）、通知单发送者/去重账本（08:37 全量接管）。剩余：SQLite 恢复/断电两阶段演练——属 HA 统一管理范畴，业务侧已出交接单，未做前不宣称 exactly-once。
 5. 收尾纪律：改代码必跑 `main/xiaozhi-server/.venv/bin/python -m pytest ...`、`info-hub/tests`、`his-console`（在 `his-console/` 目录跑，借主仓 venv）；生产动作一律备份 + 持久审计 + 回退说明，凭据不落盘。
 
 ### 测试基线（最近一次）
 
-- 根仓 `cd main/xiaozhi-server && uv run pytest -x -q`：**396 passed / 5 skipped**
-- `info-hub/tests`：**18 passed / 18 subtests**（12-17 真实飞书源 + 调度器改动后复跑）
-- `his-console/tests`：**33 passed**
+- 根仓 `cd main/xiaozhi-server && uv run pytest -q`：**436 passed / 5 skipped**（2026-12-18 转正改动后复跑）
+- `info-hub/tests`：**35 passed / 18 subtests**（2026-12-18 身份字串转正后复跑）
+- `his-console/tests`：**33 passed**（2026-12-18 HEALTH mock 转正后复跑）
 - HomeBrief panel：**158 passed**（`580917d` 时；本轮未改 HB 代码）
 
 ## 当前进展

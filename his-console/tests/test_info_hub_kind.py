@@ -9,8 +9,8 @@ import kinds
 import schema
 
 HEALTH = {
-    "ok": True, "name": "his-info-hub", "version": "0.1.0-pilot",
-    "mode": "pilot-readonly", "server_time": "2026-12-17T09:00:00+08:00",
+    "ok": True, "name": "his-info-hub", "version": "1.0.0",
+    "mode": "production", "server_time": "2026-12-17T09:00:00+08:00",
 }
 SOURCES = {
     "ok": True,
@@ -63,8 +63,8 @@ class InfoHubKindTests(unittest.TestCase):
         # stale 来源 → 整体 warn，但健康信息与表格完整
         self.assertEqual(view["state"], "warn")
         metrics = {m["label"]: m for m in view["metrics"]}
-        self.assertEqual(metrics["版本"]["value"], "0.1.0-pilot")
-        self.assertEqual(metrics["模式"]["value"], "pilot-readonly")
+        self.assertEqual(metrics["版本"]["value"], "1.0.0")
+        self.assertEqual(metrics["模式"]["value"], "production")
         self.assertEqual(metrics["来源数"]["value"], 2)
         self.assertEqual(metrics["正常来源"]["value"], 1)
         self.assertIn("stale=1", metrics["待关注"]["value"])
@@ -88,7 +88,7 @@ class InfoHubKindTests(unittest.TestCase):
              mock.patch.object(adapters, "http_get", side_effect=fake):
             view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
         self.assertEqual(view["state"], "ok")
-        self.assertIn("InfoHub 0.1.0-pilot", view["detail"])
+        self.assertIn("InfoHub 1.0.0（production）", view["detail"])
 
     def test_missing_token_is_muted_and_skips_sources(self):
         cfg = base_cfg()

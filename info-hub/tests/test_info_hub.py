@@ -506,7 +506,8 @@ class ServerTests(unittest.TestCase):
     def test_http_readonly_auth_endpoints(self):
         st, body = self._get("/health")
         self.assertEqual(st, 200)
-        self.assertIn("pilot-readonly", body)
+        self.assertIn("production", body)
+        self.assertIn("1.0.0", body)
         st, body = self._get("/")
         self.assertEqual(st, 200)
         self.assertIn("InfoHub", body)

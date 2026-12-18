@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""InfoHub 旁路试点 HTTP 服务（只读 + 配置校验 + 本地样例同步）。
+"""InfoHub 正式服务（统一查询 + 受控投递 + 配置校验，HA 纳管）。
 
-- 默认只绑定 127.0.0.1:10098（config 可改）；这是旁路试点，不接生产、不真实推送；
-- 只有 GET 只读接口 + 本地静态页；没有写入/推送/控制端点；
+- 默认只绑定 127.0.0.1:10098（config 可改）；同机消费，由 HA 随 VIP 启停；
+- GET 只读查询接口 + 本地静态页，另开放 POST /api/info/deliver 受控投递端点（独立令牌）；
 - 凭据只在环境变量里（config 只写 token_env 名字），未配置令牌的消费方一律 401；
 - 所有数据/错误都按 consumer 白名单过滤（source/kind/字段），非管理方看不到源地址/原始错误。
 """
@@ -118,7 +118,7 @@ def make_handler(cfg, store, delivery_ctx=None):
                 if path == "/health":
                     return self._send(200, {
                         "ok": True, "name": "his-info-hub", "version": HUB_VERSION,
-                        "mode": "pilot-readonly", "server_time": now_iso(),
+                        "mode": "production", "server_time": now_iso(),
                     })
                 if path in ("/", "/pilot"):
                     return self._pilot_page()
@@ -138,7 +138,7 @@ def make_handler(cfg, store, delivery_ctx=None):
                             raise ApiError(403, "FORBIDDEN", "影子通知仅管理消费方可查看")
                         return self._send(200, {
                             "ok": True, "status": "shadow-only",
-                            "note": "无生产推送副作用；used only for pilot dry-run",
+                            "note": "影子试算，无生产推送副作用（兼容只读入口，正式投递走 /api/info/deliver）",
                             "intents": store.list_shadow_notices(source=params.get("source")),
                         })
                     if path == "/api/info/voice/answer":
@@ -156,7 +156,7 @@ def make_handler(cfg, store, delivery_ctx=None):
             """受控投递端点：默认关闭；开启后只接受独立 delivery 令牌，走唯一出口。"""
             path, _ = self._params()
             if path != "/api/info/deliver":
-                return self._error(405, "READ_ONLY", "只读试点；仅 /api/info/deliver 可受控调用")
+                return self._error(405, "READ_ONLY", "查询服务只读；仅 /api/info/deliver 可受控调用")
             if not delivery_ctx.get("enabled"):
                 return self._error(403, "DELIVERY_DISABLED", "受控投递未启用")
             # 独立令牌：不复用消费方 token，避免 console/HB 凭据意外获得推送能力
@@ -370,11 +370,11 @@ def run_server(cfg, store, synced_on_start=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="HIS InfoHub pilot (read-only, bypass)")
+    parser = argparse.ArgumentParser(description="HIS InfoHub (production, HA-managed; query + controlled delivery)")
     parser.add_argument("--config", required=True)
     parser.add_argument("--check-config", action="store_true", help="只校验配置，不启动/不改数据")
     parser.add_argument("--sync", action="store_true", help="同步 enabled 源一次后退出")
-    parser.add_argument("--serve", action="store_true", help="起只读服务（默认动作）")
+    parser.add_argument("--serve", action="store_true", help="起查询/投递服务（默认动作）")
     parser.add_argument("--sync-on-start", action="store_true", help="先同步再起服务")
     args = parser.parse_args(argv)
     try:

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""HIS 信息中心旁路试点（InfoHub pilot）——零依赖标准库实现。
+"""HIS 信息中心（InfoHub）——零依赖标准库实现（正式生产，HA 纳管）。
 
 范围（严格按 `docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md` 评审修订版 v2）：
-- **不接生产、不真实推送、不切旧链**；SQLite 只是局部物化/查询索引；
+- **正式生产**：统一查询 + 受控投递；SQLite 是局部物化/查询索引（恢复点由 HA datasync 管理）；
 - 首期只做窄的只读列表契约，有上限 + `truncated` 标记，不做游标分页/事件流/模式 C；
 - 同步语义三选一：`snapshot` / `delta`（首期不实现，配置拒绝）/ `rolling_window`；
 - 配置白名单校验 + 版本 + 失败保留上一有效；不执行任意脚本/表达式/SQL/模板；
@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-HUB_VERSION = "0.1.0-pilot"
+HUB_VERSION = "1.0.0"
 
 CST = timezone(timedelta(hours=8))
 

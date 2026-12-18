@@ -1,9 +1,10 @@
-# HIS InfoHub bypass pilot (127.0.0.1:10098, read-only pre-production test)
-# 2026-12-17 production test; samples only, no production truth/push.
+# HIS InfoHub production service (127.0.0.1:10098; HA-managed, starts with VIP)
+# Query + controlled delivery gate; DB/restore point managed by HA datasync.
 # Tokens: /etc/his-info-hub.env (600 root:root); DB/state: instances/info-hub/run/info.db
-# Rollback: sudo systemctl disable --now his-info-hub && rm unit && daemon-reload
+# Unit is disabled on both nodes; HA promote/demote controls start/stop.
+# Rollback: HA demote + sudo systemctl disable --now his-info-hub && rm unit && daemon-reload
 [Unit]
-Description=HIS InfoHub bypass pilot (127.0.0.1:10098, read-only pre-production test)
+Description=HIS InfoHub production (127.0.0.1:10098, HA-managed query + delivery)
 After=network-online.target
 Wants=network-online.target
 
