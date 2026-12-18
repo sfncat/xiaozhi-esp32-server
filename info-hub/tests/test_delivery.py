@@ -189,6 +189,24 @@ class DeliveryEndpointTests(_HandlerHarness):
         self.assertEqual(st, 403)
         self.assertIn("NOTICE_NOT_ALLOWED", body)
 
+    def test_prefix_allowlist_admits_dynamic_ids(self):
+        # 展览 id 是动态的 expo-new-<rec> / expo-soon-<rec>，用 expo-* 前缀放行
+        self.start(["games-update", "expo-*", "culture-*", "motianlun:digest"],
+                   {"ok": True, "channel": "http"})
+        for nid in ("expo-new-rec123", "expo-soon-rec456", "culture-today",
+                    "motianlun:digest", "games-update"):
+            st, body = self._post(sample_notice(nid=nid))
+            self.assertEqual(st, 200, "%s -> %s %s" % (nid, st, body))
+        # 未放行的前缀仍拒绝
+        st, body = self._post(sample_notice(nid="random-other"))
+        self.assertEqual(st, 403)
+
+    def test_bare_star_not_allow_all(self):
+        # 裸 * 不允许全开（校验层挡，运行层再兜底）
+        self.start(["*"], {"ok": True, "channel": "http"})
+        st, body = self._post(sample_notice(nid="anything"))
+        self.assertEqual(st, 403)
+
     def test_success_and_idempotent_via_http(self):
         self.start(["games-update"], {"ok": True, "channel": "http"})
         st, body = self._post(sample_notice())

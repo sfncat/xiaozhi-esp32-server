@@ -134,13 +134,9 @@ class Handler(BaseHTTPRequestHandler):
                 if do_push:
                     notice = notifier.build_games_notice(parsed, self.notice_cfg.get("source_games", "游戏雷达"))
                     if notice:
-                        gate = self.delivery_gate or {}
-                        if gate.get("enabled") and notice.get("id") in (gate.get("notice_ids") or []):
-                            # 单发送者：走 InfoHub 闸门后，本进程不再直接 publish
-                            out["push"] = notifier.publish_via_gate(notice, gate)
-                            out["push"]["via"] = "infohub-gate"
-                        else:
-                            out["push"] = notifier.publish(notice, self.notice_cfg)
+                        # 单发送者：命中闸门则委托 InfoHub，本进程不再直接 publish
+                        out["push"] = notifier.deliver_or_publish(
+                            notice, self.notice_cfg, self.delivery_gate)
                     else:
                         out["push"] = {"skipped": "本次无新增且无工具发布"}
                 return self._send(200, out)
@@ -160,9 +156,12 @@ class Handler(BaseHTTPRequestHandler):
                 out = {"ok": True, "count": parsed["count"], "scanned": parsed["scanned"], "items": parsed["items"]}
                 if (q.get("push") or ["0"])[0] in ("1", "true", "yes"):
                     notices = notifier.build_expo_item_notices(parsed, self.notice_cfg.get("source_expo", "展览雷达"))
-                    results = [notifier.publish(n, self.notice_cfg) for n in notices]
+                    # 单发送者：命中闸门则委托 InfoHub，本进程不再直接 publish
+                    results = [notifier.deliver_or_publish(n, self.notice_cfg, self.delivery_gate)
+                               for n in notices]
                     out["pushed"] = len(notices)
                     out["push_ok"] = sum(1 for r in results if r.get("ok"))
+                    out["push_via"] = sorted(set(r.get("via", "?") for r in results))
                 return self._send(200, out)
 
             return self._send(404, {"ok": False, "error": "未知路径", "paths": _PATHS})

@@ -41,6 +41,29 @@ _DELIVER_FIELDS = ("id", "title", "body", "url", "source", "level", "ttl_s",
                    "subtitle", "layout", "accent", "items", "expires_at")
 
 
+def notice_id_allowed(notice_id, allowed):
+    """白名单匹配：精确 id 或 `前缀*` 通配（如 expo-* / culture-*）。
+
+    - allowed 为空 = 不限制（兼容旧配置）；
+    - 条目含 * ：按 startswith 匹配，但拒绝裸 `*` 全开（校验层已挡，这里再兜底）；
+    - 条目无 * ：精确匹配。
+    """
+    if not allowed:
+        return True
+    for entry in allowed:
+        if not isinstance(entry, str) or not entry:
+            continue
+        if "*" in entry:
+            if entry.strip() == "*":
+                continue  # 禁止裸通配
+            prefix = entry.split("*", 1)[0]
+            if notice_id.startswith(prefix):
+                return True
+        elif notice_id == entry:
+            return True
+    return False
+
+
 def _json_bytes(obj):
     return json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
 
@@ -158,7 +181,7 @@ def make_handler(cfg, store, delivery_ctx=None):
             allowed = delivery_ctx.get("allowed_notice_ids") or []
             if not isinstance(notice_id, str) or not notice_id:
                 return self._error(400, "BAD_REQUEST", "notice.id 必填")
-            if allowed and notice_id not in allowed:
+            if not notice_id_allowed(notice_id, allowed):
                 return self._error(403, "NOTICE_NOT_ALLOWED", "notice.id 不在允许清单: %s" % notice_id)
             # 字段白名单：只透传 HB NoticeRequest 允许字段，杜绝任意字段注入
             clean = {k: notice[k] for k in _DELIVER_FIELDS if k in notice}

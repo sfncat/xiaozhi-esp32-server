@@ -515,6 +515,8 @@ def validate_config(raw, base_dir):
                 not isinstance(allowed, list) or not all(isinstance(x, str) and x for x in allowed)
             ):
                 errors.append("delivery.allowed_notice_ids 必须是非空字符串数组")
+            elif isinstance(allowed, list) and any(x.strip() == "*" for x in allowed):
+                errors.append("delivery.allowed_notice_ids 禁止裸 * 全开（须用前缀*，如 expo-*）")
             for ek in ("token_env", "token_file"):
                 if delivery.get(ek) is not None and not isinstance(delivery.get(ek), str):
                     errors.append("delivery.%s 必须是字符串" % ek)

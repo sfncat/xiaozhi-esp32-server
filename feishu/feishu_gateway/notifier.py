@@ -342,6 +342,44 @@ def publish_via_gate(notice, gate_cfg):
             "skipped": bool(res.get("skipped"))}
 
 
+def gate_id_allowed(notice_id, gate_cfg):
+    """闸门接管判定：gate.enabled 且 notice.id 命中 notice_ids（精确或 `前缀*`）。
+
+    语义与 info-hub `notice_id_allowed` 相反：这里的 notice_ids 为空 = 不接管任何 id，
+    走本地发送；InfoHub 侧 allowed 为空 = 不限制。两侧配置都会写全量 id。
+    """
+    ids = (gate_cfg or {}).get("notice_ids") or []
+    if not isinstance(notice_id, str) or not notice_id:
+        return False
+    for entry in ids:
+        if not isinstance(entry, str) or not entry:
+            continue
+        if "*" in entry:
+            if entry.strip() == "*":
+                continue  # 禁止裸通配
+            if notice_id.startswith(entry.split("*", 1)[0]):
+                return True
+        elif notice_id == entry:
+            return True
+    return False
+
+
+def deliver_or_publish(notice, notice_cfg, gate_cfg=None):
+    """单发送者统一入口：命中闸门则委托 InfoHub（本进程不再本地发），否则回退唯一出口。
+
+    返回结构对齐 publish，额外带 `via`（infohub-gate / local）便于审计核对。
+    gate_cfg 缺省/关闭 → 完全等价于直接 publish（老链路，可回退）。
+    """
+    gate = gate_cfg or {}
+    if gate.get("enabled") and gate_id_allowed(notice.get("id"), gate):
+        res = publish_via_gate(notice, gate)
+        res["via"] = "infohub-gate"
+        return res
+    res = publish(notice, notice_cfg)
+    res["via"] = "local"
+    return res
+
+
 def replay_outbox(notice_cfg, limit=None):
     """只读重放入口：把 outbox 里的失败载荷重投一次。返回逐条结果。
 

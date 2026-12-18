@@ -174,6 +174,16 @@ def _load_notice_cfg(path):
     return c.get("notice") or c
 
 
+def _load_gate_cfg(path):
+    """读网关 config 顶层的 delivery_gate（单发送者闸门）；缺省=关闭。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            c = json.load(f)
+        return c.get("delivery_gate") or {}
+    except Exception:
+        return {}
+
+
 def main(argv=None):
     import argparse
     p = argparse.ArgumentParser(description="摩天轮演出 → HIS 通知（模式 B 适配器）")
@@ -192,6 +202,7 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     notice_cfg = _load_notice_cfg(args.notice_config)
+    gate_cfg = _load_gate_cfg(args.notice_config)
     base_dir = os.path.dirname(os.path.abspath(args.notice_config))
     prices_path = args.prices or os.path.join(base_dir, "run", "show-prices.json")
 
@@ -222,8 +233,8 @@ def main(argv=None):
         return 0
 
     from feishu_gateway import notifier as outlet
-    r = outlet.publish(notice, notice_cfg)
-    out["push"] = {k: r.get(k) for k in ("ok", "channel", "error", "http_error")}
+    r = outlet.deliver_or_publish(notice, notice_cfg, gate_cfg)
+    out["push"] = {k: r.get(k) for k in ("ok", "channel", "via", "error", "http_error")}
     audit_path = notice_cfg.get("audit_log")
     if audit_path:
         audit(audit_path, "摩天轮折扣", "notice.publish",

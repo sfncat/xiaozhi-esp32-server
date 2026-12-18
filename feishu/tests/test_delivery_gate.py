@@ -144,3 +144,47 @@ def test_game_endpoint_local_when_gate_disabled(monkeypatch):
     body, calls = _run_game_endpoint(monkeypatch, gate, "doc")
     assert len(calls["publish"]) == 1
     assert len(calls["gate"]) == 0
+
+
+# ── 全量接管：前缀匹配 + 统一入口 + token_file 兜底 ──────────────
+
+def test_gate_id_allowed_prefix_and_exact():
+    gate = {"enabled": True, "notice_ids":
+            ["games-update", "expo-*", "culture-*", "motianlun:digest"]}
+    for nid in ("games-update", "expo-new-rec1", "expo-soon-rec9",
+                "culture-today", "motianlun:digest"):
+        assert notifier.gate_id_allowed(nid, gate) is True, nid
+    assert notifier.gate_id_allowed("random-thing", gate) is False
+    # 裸 * 不放行
+    assert notifier.gate_id_allowed("anything", {"notice_ids": ["*"]}) is False
+    # 空清单=不接管
+    assert notifier.gate_id_allowed("games-update", {"notice_ids": []}) is False
+
+
+def test_deliver_or_publish_routes(monkeypatch):
+    calls = {"publish": [], "gate": []}
+    monkeypatch.setattr(notifier, "publish", lambda n, c: calls["publish"].append(n) or {"ok": True})
+    monkeypatch.setattr(notifier, "publish_via_gate", lambda n, g: calls["gate"].append(n) or {"ok": True})
+    gate = {"enabled": True, "notice_ids": ["games-update", "expo-*"]}
+    r = notifier.deliver_or_publish(_notice("expo-new-r1"), {}, gate)
+    assert r["via"] == "infohub-gate"
+    assert len(calls["gate"]) == 1 and len(calls["publish"]) == 0
+    r = notifier.deliver_or_publish(_notice("culture-today"), {}, gate)
+    assert r["via"] == "local"
+    assert len(calls["publish"]) == 1 and len(calls["gate"]) == 1
+
+
+def test_publish_via_gate_token_file_fallback(monkeypatch, tmp_path):
+    # 独立脚本进程无 env 令牌时，从 600 token_file 读（速报/摩天轮场景）
+    monkeypatch.delenv("HIS_INFO_DELIVERY_TOKEN", raising=False)
+    tf = tmp_path / "secrets.env"
+    tf.write_text("HIS_INFO_DELIVERY_TOKEN=from-file-tok\n")
+    tf.chmod(0o600)
+    seen = {}
+    def fake_post(url, payload, headers=None, timeout=20):
+        seen["auth"] = headers["Authorization"]
+        return True, {"ok": True, "status": "sent"}
+    monkeypatch.setattr(notifier.common, "http_post_json", fake_post)
+    res = notifier.publish_via_gate(_notice(), {"url": "http://x", "token_file": str(tf)})
+    assert res["ok"] is True
+    assert seen["auth"] == "Bearer from-file-tok"

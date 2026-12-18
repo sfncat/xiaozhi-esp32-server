@@ -266,6 +266,15 @@ def load_notice_cfg(path):
                          "topic": os.environ.get("HB_MQTT_TOPIC", "homebrief/notice")}}
 
 
+def load_gate_cfg(path):
+    """读网关 config 顶层的 delivery_gate（单发送者闸门）；缺省=关闭。"""
+    try:
+        c = json.load(open(path, encoding="utf-8"))
+        return c.get("delivery_gate") or {}
+    except Exception:
+        return {}
+
+
 def record_prices(secs, prices_path):
     """把飞书速报里各场的最低票价写进价目表（供摩天轮侧跨源比价）。
 
@@ -389,14 +398,16 @@ def main():
     except Exception as e:                          # noqa: BLE001 —— 价目表失败不阻断推送
         print("[WARN] 价目表写入失败（不阻断推送）：%s" % e, file=sys.stderr)
 
-    # 真推：复用 gateway.notifier.publish
-    sys.path.insert(0, "/home/kali/workspace/homeinfoserver/feishu")
+    # 真推：复用 gateway.notifier 统一入口（命中闸门则委托 InfoHub，否则本地唯一出口）
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from feishu_gateway import notifier
     cfg = load_notice_cfg(a.notice_config)
+    gate = load_gate_cfg(a.notice_config)
     res = []
     for n in notices:
-        r = notifier.publish(n, cfg)
-        res.append({"id": n["id"], "ok": r.get("ok"), "title": n["title"], "items": len(n["items"])})
+        r = notifier.deliver_or_publish(n, cfg, gate)
+        res.append({"id": n["id"], "ok": r.get("ok"), "via": r.get("via", "local"),
+                    "title": n["title"], "items": len(n["items"])})
     print(json.dumps({"mode": a.mode, "pushed": len(notices), "expired": len(expired),
                       "yielded": len(yielded), "results": res}, ensure_ascii=False))
 
