@@ -16,6 +16,7 @@ class Handler(BaseHTTPRequestHandler):
     auth = None          # set in make_server
     api_token = None     # optional gateway access token
     notice_cfg = {}      # HomeBrief 推送配置（config.notice）
+    delivery_gate = None # InfoHub 受控投递闸门（config.delivery_gate，可选）
     games_snapshot = None  # 游戏全表快照路径（算具体新增名单用）
 
     def log_message(self, fmt, *args):
@@ -132,7 +133,16 @@ class Handler(BaseHTTPRequestHandler):
                 out = {"ok": True, "parsed": parsed}
                 if do_push:
                     notice = notifier.build_games_notice(parsed, self.notice_cfg.get("source_games", "游戏雷达"))
-                    out["push"] = notifier.publish(notice, self.notice_cfg) if notice else {"skipped": "本次无新增且无工具发布"}
+                    if notice:
+                        gate = self.delivery_gate or {}
+                        if gate.get("enabled") and notice.get("id") in (gate.get("notice_ids") or []):
+                            # 单发送者：走 InfoHub 闸门后，本进程不再直接 publish
+                            out["push"] = notifier.publish_via_gate(notice, gate)
+                            out["push"]["via"] = "infohub-gate"
+                        else:
+                            out["push"] = notifier.publish(notice, self.notice_cfg)
+                    else:
+                        out["push"] = {"skipped": "本次无新增且无工具发布"}
                 return self._send(200, out)
 
             if path == "/expo/notify":
@@ -170,10 +180,11 @@ def _brief(t):
     return {k: t.get(k) for k in ("obj_type", "token", "title", "table_id", "space_id") if t.get(k) is not None}
 
 
-def make_server(host, port, auth, api_token=None, notice_cfg=None):
+def make_server(host, port, auth, api_token=None, notice_cfg=None, delivery_gate=None):
     Handler.auth = auth
     Handler.api_token = api_token
     Handler.notice_cfg = notice_cfg or {}
+    Handler.delivery_gate = delivery_gate or {"enabled": False}
     # 游戏快照落 run 目录（与 outbox/审计同处，持久且非 /tmp）：优先显式配置，
     # 否则从 notice.outbox 同目录推导，两者都没配则不做快照 diff（只是不列名，不影响推送）。
     ncfg = Handler.notice_cfg

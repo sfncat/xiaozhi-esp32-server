@@ -16,5 +16,12 @@
       "app_id": "${FEISHU_APP_ID_DEFAULT}",
       "app_secret": "${FEISHU_APP_SECRET_DEFAULT}"
     }
+  },
+  "delivery_gate": {
+    "enabled": false,
+    "url": "http://127.0.0.1:10098/api/info/deliver",
+    "token_env": "HIS_INFO_DELIVERY_TOKEN",
+    "notice_ids": ["games-update"],
+    "timeout_s": 15
   }
 }

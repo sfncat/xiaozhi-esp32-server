@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -31,15 +32,22 @@ from info_hub import (
     sync_all,
     sync_due_sources,
 )
+from delivery import DeliveryLedger, publish_once
 
 HERE = Path(__file__).resolve().parent
+
+# HB NoticeRequest 允许的投递字段（对齐 feishu/feishu_gateway/notifier.py 的 _HTTP_FIELDS）
+_DELIVER_FIELDS = ("id", "title", "body", "url", "source", "level", "ttl_s",
+                   "subtitle", "layout", "accent", "items", "expires_at")
 
 
 def _json_bytes(obj):
     return json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
 
 
-def make_handler(cfg, store):
+def make_handler(cfg, store, delivery_ctx=None):
+    delivery_ctx = delivery_ctx or {"enabled": False}
+
     class HubHandler(BaseHTTPRequestHandler):
         server_version = "his-info-hub/" + HUB_VERSION
         protocol_version = "HTTP/1.1"
@@ -122,7 +130,74 @@ def make_handler(cfg, store):
                 self._error(500, "INTERNAL", "内部错误")
 
         def do_POST(self):
-            self._error(405, "READ_ONLY", "旁路试点只读；不存在写入/推送/ingest 接口")
+            """受控投递端点：默认关闭；开启后只接受独立 delivery 令牌，走唯一出口。"""
+            path, _ = self._params()
+            if path != "/api/info/deliver":
+                return self._error(405, "READ_ONLY", "只读试点；仅 /api/info/deliver 可受控调用")
+            if not delivery_ctx.get("enabled"):
+                return self._error(403, "DELIVERY_DISABLED", "受控投递未启用")
+            # 独立令牌：不复用消费方 token，避免 console/HB 凭据意外获得推送能力
+            import hmac
+            expected = os.environ.get(delivery_ctx.get("token_env") or "", "")
+            auth = self.headers.get("Authorization", "")
+            token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
+            if not expected or not token or not hmac.compare_digest(expected, token):
+                return self._error(401, "UNAUTHORIZED", "缺少或无效的投递令牌")
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 65536:
+                    return self._error(400, "BAD_REQUEST", "请求体为空或过大")
+                raw = self.rfile.read(length)
+                notice = json.loads(raw.decode("utf-8"))
+                if not isinstance(notice, dict):
+                    return self._error(400, "BAD_REQUEST", "请求体必须是 JSON 对象")
+            except (ValueError, UnicodeDecodeError) as exc:
+                return self._error(400, "BAD_REQUEST", "请求体不是合法 JSON: %s" % exc)
+
+            notice_id = notice.get("id")
+            allowed = delivery_ctx.get("allowed_notice_ids") or []
+            if not isinstance(notice_id, str) or not notice_id:
+                return self._error(400, "BAD_REQUEST", "notice.id 必填")
+            if allowed and notice_id not in allowed:
+                return self._error(403, "NOTICE_NOT_ALLOWED", "notice.id 不在允许清单: %s" % notice_id)
+            # 字段白名单：只透传 HB NoticeRequest 允许字段，杜绝任意字段注入
+            clean = {k: notice[k] for k in _DELIVER_FIELDS if k in notice}
+
+            try:
+                res = publish_once(
+                    clean,
+                    delivery_ctx["notice_cfg"],
+                    delivery_ctx["ledger"],
+                    delivery_ctx.get("source") or "infohub",
+                    now_iso(),
+                )
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write("[info-hub] deliver error: %s\n" % exc)
+                return self._error(500, "DELIVER_ERROR", "投递失败: %s" % exc)
+            self._audit_delivery(delivery_ctx, clean, res)
+            return self._send(200 if res.get("ok") else 502, res)
+
+        def _audit_delivery(self, ctx, notice, res):
+            audit_path = ctx.get("audit_log")
+            if not audit_path:
+                return
+            rec = {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "actor": "his-infohub",
+                "action": "notice.deliver",
+                "detail": {"id": notice.get("id"), "status": res.get("status"),
+                           "fingerprint": res.get("fingerprint"),
+                           "skipped": bool(res.get("skipped")),
+                           "channel": res.get("channel")},
+                "result": "ok" if res.get("ok") else "fail",
+            }
+            if res.get("error"):
+                rec["reason"] = res["error"]
+            try:
+                with open(audit_path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            except Exception as exc:  # noqa: BLE001 —— 审计失败不影响投递结果
+                sys.stderr.write("[info-hub] deliver audit failed: %s\n" % exc)
 
         do_PUT = do_POST
         do_DELETE = do_POST
@@ -219,8 +294,37 @@ def _scheduler_loop(cfg, store, stop_event, synced_on_start=False):
         stop_event.wait(wait)
 
 
+def build_delivery_ctx(cfg):
+    """从 delivery 配置构建投递上下文；未启用返回 {enabled:False}。"""
+    d = cfg.get("delivery") or {}
+    if not d.get("enabled"):
+        return {"enabled": False}
+    notice_cfg = {}
+    ncpath = d.get("notice_config")
+    if ncpath and os.path.exists(ncpath):
+        with open(ncpath, encoding="utf-8") as fh:
+            full = json.load(fh)
+        notice_cfg = full.get("notice") or {}
+    else:
+        raise ConfigError("delivery.enabled=true 但 notice_config 不存在: %s" % ncpath)
+    ledger = DeliveryLedger(cfg["db_path"])
+    return {
+        "enabled": True,
+        "token_env": d.get("token_env"),
+        "allowed_notice_ids": d.get("allowed_notice_ids") or [],
+        "notice_cfg": notice_cfg,
+        "ledger": ledger,
+        "source": d.get("source") or "infohub",
+        "audit_log": d.get("audit_log"),
+    }
+
+
 def run_server(cfg, store, synced_on_start=False):
-    handler = make_handler(cfg, store)
+    delivery_ctx = build_delivery_ctx(cfg)
+    if delivery_ctx.get("enabled"):
+        sys.stderr.write("[info-hub] controlled delivery ENABLED (ids=%s)\n"
+                         % (delivery_ctx["allowed_notice_ids"],))
+    handler = make_handler(cfg, store, delivery_ctx)
     bind = cfg["server"]["bind"]
     port = int(cfg["server"]["port"])
     httpd = ThreadingHTTPServer((bind, port), handler)
@@ -231,7 +335,8 @@ def run_server(cfg, store, synced_on_start=False):
         name="info-hub-scheduler", daemon=True,
     )
     scheduler.start()
-    sys.stderr.write("[info-hub] listening on http://%s:%s (pilot readonly)\n" % (bind, port))
+    sys.stderr.write("[info-hub] listening on http://%s:%s (delivery=%s)\n"
+                     % (bind, port, "on" if delivery_ctx.get("enabled") else "readonly"))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

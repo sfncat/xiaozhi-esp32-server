@@ -55,7 +55,8 @@ def main(argv=None):
 
     auth = FeishuAuth(cfg.get("apps", {}), cfg.get("default_app"))
 
-    httpd = make_server(host, port, auth, api_token, cfg.get("notice"))
+    httpd = make_server(host, port, auth, api_token, cfg.get("notice"),
+                        cfg.get("delivery_gate"))
     print("Feishu Doc Gateway 监听 http://%s:%d  （apps=%s, default=%s%s）"
           % (host, port, list(cfg.get("apps", {})), cfg.get("default_app"),
              ", api_token=on" if api_token else ", api_token=off"), flush=True)

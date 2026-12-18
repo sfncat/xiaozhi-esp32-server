@@ -154,5 +154,13 @@
       "token_env": "HIS_INFO_CONSOLE_TOKEN",
       "admin": true
     }
-  ]
+  ],
+  "delivery": {
+    "enabled": false,
+    "token_env": "HIS_INFO_DELIVERY_TOKEN",
+    "notice_config": "instances/feishu-gateway/config.json",
+    "allowed_notice_ids": ["games-update"],
+    "audit_log": "run/delivery-audit.log",
+    "source": "infohub"
+  }
 }

@@ -310,6 +310,38 @@ def publish(notice, notice_cfg, dry=False):
     return res
 
 
+def publish_via_gate(notice, gate_cfg):
+    """把 notice 交给 InfoHub 受控投递闸门（单发送者切流用）。
+
+    仅做传输委托 + 审计；幂等/去重/出口仍由 InfoHub 侧完成。
+    返回结构对齐 publish：{ok, channel, gate, ...}；失败 return ok=False 并带 error，
+    由调用方决定是否记录（本函数不落 outbox——避免同 id 两头重放，见设计 §3.4）。
+    """
+    url = gate_cfg.get("url")
+    if not url:
+        return {"ok": False, "error": "delivery_gate.url 未配置"}
+    token_env = gate_cfg.get("token_env") or "HIS_INFO_DELIVERY_TOKEN"
+    token = os.environ.get(token_env, "")
+    if not token:
+        token_file = gate_cfg.get("token_file")
+        if token_file:
+            try:
+                token = common.load_env(token_file).get(token_env, "")
+            except Exception as e:              # noqa: BLE001
+                return {"ok": False, "error": "读投递令牌失败: %s" % e}
+    if not token:
+        return {"ok": False, "error": "缺少 %s（投递闸门需要）" % token_env}
+    headers = {"Authorization": "Bearer " + token}
+    ok, res = common.http_post_json(url, notice, headers=headers,
+                                    timeout=int(gate_cfg.get("timeout_s", 15)))
+    if not ok:
+        return {"ok": False, "channel": "gate", "error": res}
+    res = res or {}
+    return {"ok": bool(res.get("ok")), "channel": "gate",
+            "gate_status": res.get("status"), "fingerprint": res.get("fingerprint"),
+            "skipped": bool(res.get("skipped"))}
+
+
 def replay_outbox(notice_cfg, limit=None):
     """只读重放入口：把 outbox 里的失败载荷重投一次。返回逐条结果。
 

@@ -52,7 +52,12 @@ ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
 ALLOWED_TOP_KEYS = {
     "config_version", "timezone", "db_path", "server", "kinds",
-    "sources", "presets", "consumers", "description",
+    "sources", "presets", "consumers", "description", "delivery",
+}
+# 受控投递闸门（单发送者切流）：默认不存在=关闭；开启时由 endpoint 走唯一出口。
+ALLOWED_DELIVERY_KEYS = {
+    "enabled", "token_env", "token_file", "notice_config",
+    "allowed_notice_ids", "audit_log", "description", "source",
 }
 ALLOWED_SERVER_KEYS = {"bind", "port"}
 ALLOWED_KIND_KEYS = {
@@ -490,6 +495,30 @@ def validate_config(raw, base_dir):
                 if ff not in CORE_ITEM_FIELDS and not ff.startswith("attributes."):
                     errors.append("%s.fields 只允许公共字段或 attributes.<key>: %s" % (where, ff))
 
+    # delivery：受控投递闸门（默认关闭；开启要求显式令牌 env + 通知配置路径）
+    delivery = raw.get("delivery")
+    if delivery is not None:
+        if not isinstance(delivery, dict):
+            errors.append("delivery 必须是对象")
+        else:
+            if not _check_keys(delivery, ALLOWED_DELIVERY_KEYS, "delivery", errors):
+                pass
+            if not isinstance(delivery.get("enabled", False), bool):
+                errors.append("delivery.enabled 必须是布尔值")
+            if delivery.get("enabled"):
+                if not isinstance(delivery.get("token_env"), str) or not delivery["token_env"]:
+                    errors.append("delivery.enabled=true 时必须配置 token_env（只写环境变量名）")
+                if not isinstance(delivery.get("notice_config"), str) or not delivery["notice_config"]:
+                    errors.append("delivery.enabled=true 时必须配置 notice_config（唯一出口配置路径）")
+            allowed = delivery.get("allowed_notice_ids")
+            if allowed is not None and (
+                not isinstance(allowed, list) or not all(isinstance(x, str) and x for x in allowed)
+            ):
+                errors.append("delivery.allowed_notice_ids 必须是非空字符串数组")
+            for ek in ("token_env", "token_file"):
+                if delivery.get(ek) is not None and not isinstance(delivery.get(ek), str):
+                    errors.append("delivery.%s 必须是字符串" % ek)
+
     if errors:
         raise ConfigError("；".join(errors))
 
@@ -509,6 +538,12 @@ def validate_config(raw, base_dir):
             s["path"] = _resolve(base_dir, s["path"])
         s.setdefault("mapping", {})
         s["mapping"].setdefault("pagination", {"type": "none"})
+    if delivery is not None and cfg.get("delivery"):
+        d = cfg["delivery"]
+        d.setdefault("enabled", False)
+        d.setdefault("allowed_notice_ids", [])
+        if d.get("notice_config"):
+            d["notice_config"] = _resolve(base_dir, d["notice_config"])
     return cfg
 
 
