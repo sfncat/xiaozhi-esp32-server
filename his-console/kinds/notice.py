@@ -1,6 +1,7 @@
-"""HIS 统一通知出口（feishu_gateway/notifier.py）的只读视图。
+"""HIS 统一通知出口（feishu_gateway/notifier.py）的视图 + 重推积压。
 
-不重放 outbox、不真推：这里只看审计、看 outbox 积压、看价目表、探上游可达。
+默认只看审计、看 outbox 积压、看价目表、探上游可达；写动作 `replay` 把 outbox 里
+双通道失败的载荷经网关 `/admin/replay-outbox` 重投一次（人工触发、走唯一出口）。
 """
 
 import os
@@ -15,10 +16,12 @@ from .registry import register
 class NoticeGateway(Kind):
     name = "notice_gateway"
     label = "HIS 通知出口"
-    summary = "读 notifier 的审计/outbox/价目表并可探上游；不做重放、不发通知"
+    summary = "读 notifier 的审计/outbox/价目表、探上游；可人工重推积压（写动作）"
     params = {"audit_path": "str"}
     actions = {
         "probe": {"label": "探上游", "readonly": True, "note": "只 GET 上游只读端点"},
+        "replay": {"label": "重推积压", "readonly": False, "confirm": True,
+                    "note": "把 outbox 里双通道失败的载荷经唯一出口重投一次（人工触发）"},
     }
 
     def _price_rows(self, path):
@@ -92,9 +95,25 @@ class NoticeGateway(Kind):
                                                  "price_sources": len(rows)})
 
     def action(self, res, action_id, ctx):
+        spec = res.get("spec") or {}
+        if action_id == "replay":
+            base = str(spec.get("admin_url") or "").rstrip("/")
+            token = os.environ.get(str(spec.get("token_env") or ""), "")
+            if not base:
+                return {"ok": False, "error": "spec.admin_url 未配置"}
+            resp = adapters.http_post(
+                base + "/admin/replay-outbox",
+                headers={"X-API-Token": token} if token else None,
+                timeout=int(spec.get("replay_timeout", 120)), cfg=ctx["cfg"])
+            return {
+                "ok": resp.get("ok"),
+                "notice": "已请求网关重推积压（走唯一出口；只重投 outbox 里失败的载荷）",
+                "data": {"status": resp.get("status")},
+                "output": resp.get("body"),
+            }
         if action_id != "probe":
             return {"ok": False, "error": "不支持的动作"}
-        url = (res.get("spec") or {}).get("probe_url")
+        url = spec.get("probe_url")
         if not url:
             return {"ok": False, "error": "spec.probe_url 未配置"}
         resp = adapters.http_get(url, timeout=int((res.get("spec") or {}).get("probe_timeout", 5)),

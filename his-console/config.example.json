@@ -17,7 +17,8 @@
       "probe",
       "preview",
       "dry-run",
-      "start"
+      "start",
+      "replay"
     ],
     "allow_write": false,
     "cache_seconds": 8,
@@ -214,16 +215,20 @@
         "notifier",
         "outbox"
       ],
-      "note": "审计/outbox/价目表只读；重放与真推未开放",
+      "note": "审计/outbox/价目表只读；重推积压=人工重投 outbox 失败载荷（写动作，走唯一出口）",
       "spec": {
         "audit_path": "/home/kali/t2/testspace/feishu-gateway/run/notice-audit.log",
         "outbox_path": "/home/kali/t2/testspace/feishu-gateway/run/notice-outbox.jsonl",
         "prices_path": "/home/kali/t2/testspace/feishu-gateway/run/show-prices.json",
         "probe_url": "http://192.168.5.100:10060/health",
-        "audit_lines": 30
+        "audit_lines": 30,
+        "admin_url": "http://127.0.0.1:10093",
+        "token_env": "GATEWAY_API_TOKEN",
+        "replay_timeout": 120
       },
       "actions": [
-        "probe"
+        "probe",
+        "replay"
       ]
     },
     {

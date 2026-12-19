@@ -9,7 +9,7 @@ from urllib.parse import urlparse, parse_qs
 from . import resolver, adapters, parsers, notifier
 
 _PATHS = ["/health", "/resolve", "/read", "/schema", "/bitable/records", "/sheets/values",
-          "/bitable/changes", "/docx/game-updates", "/expo/notify"]
+          "/bitable/changes", "/docx/game-updates", "/expo/notify", "/admin/replay-outbox"]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -171,7 +171,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
 
     def do_POST(self):
-        # 预留：/comment、/write（P3），当前未启用
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        path = u.path.rstrip("/") or "/"
+        if path == "/admin/replay-outbox":
+            # 人工触发的 outbox 重投（HISC「重推积压」按钮）：把双通道失败的载荷
+            # 经唯一出口重投一次；不自动重放，必须显式调用（notifier.replay_outbox）。
+            if not self._authed(q):
+                return self._send(401, {"ok": False, "error": "unauthorized"})
+            try:
+                res = notifier.replay_outbox(self.notice_cfg)
+            except Exception as e:  # noqa: BLE001
+                return self._send(500, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
+            return self._send(200 if res.get("ok") else 502, res)
+        # 其余 POST（/comment、/write 等，P3）未启用
         return self._send(501, {"ok": False, "error": "POST 接口（评论/写入）尚未启用"})
 
 
