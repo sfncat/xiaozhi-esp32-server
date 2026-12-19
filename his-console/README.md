@@ -45,7 +45,7 @@ config.json ──► schema.py（校验/归一化）
 | `count_file` | jsonl / 日志行数 | — | 事件积压量 |
 | `json_file` | JSON 快照（**默认只给摘要**；`keys` 投影或 `show_content` 才展示内容） | — | 价目表、状态文件 |
 | `audit_log` | 多份审计/日志文件（`paths`） | — | 审计摘要：文件数/条目数/失败数/最近动作，**不返回原文** |
-| `stream_log` | 多个 jsonl 事件源（`sources`：`path`/`direction`/`label`/`parser`） | — | 收发流水时间线：按时间混排、点条目看**脱敏原文**（接收 `ds_event` / 发送 `notice_audit`·`outbox`） |
+| `stream_log` | 多个 jsonl 事件源（`sources`：`path`/`direction`/`label`/`target`/`parser`） | — | 收发流水时间线：中文摘要 + 同批聚合（`group_window_s`），点条目看**脱敏原文**（接收 `ds_event` / 发送 `notice_audit`·`outbox`）；整页显示用 group `kind: full` |
 | `info_hub_admin` | InfoHub `/api/info/admin/sync`（独立同步令牌） | `sync`（写） | 向 InfoHub 请求受限来源的手动同步（B5；不触发投递；需 `allow_write` + 二次确认） |
 | `script_dryrun` | 命令（强制剥 `--push`） | `dry-run` | cron 脚本预览与排障 |
 | `plugin_dir` | 插件源码目录（AST） | — | 工具名单 |
@@ -89,7 +89,7 @@ config.json ──► schema.py（校验/归一化）
 |---|---|---|---|
 | 总览 | 全部资源的聚合（`kind: summary`） | KPI（含配置问题 / 数据陈旧）+ 状态表，配置体检 | 不判断业务正确性 |
 | 订阅 | `dailystack-bridge --status`、`events.jsonl`、`audit.log` | 游标/事件数/尾部；`--dry-run --once` 试跑 | 不重置游标、不启停 unit |
-| 流水 | `events.jsonl`（接收）+ 通知出口 `notice-audit.log`·`outbox`（发送） | 收发事件按时间混排成时间线；点条目展开看**脱敏原文** | 不重放、不真推；发送审计本身只记 id/成败（正文只在失败的 outbox 里） |
+| 流水 | `events.jsonl`（接收）+ 通知出口 `notice-audit.log`·`outbox`（发送） | **整页全宽**时间线；中文摘要 + 同批聚合（`group_window_s` 默认 10s → 「共 N 条」）；点条目展开看**脱敏原文** | 不重放、不真推；发送审计本身只记 id/成败（正文只在失败的 outbox 里） |
 | 推送 | 通知出口审计/outbox/价目表、网关 `/health`、脚本 dry-run | 看积压、预览载荷、日志 | **不真推**（无 `push=1`、无 `--push`） |
 | 接入 | 插件源码 AST、MCP 配置、共享目录、端口、凭据 | 名单 / 服务 / 可达 / 存在性 | 不显示凭据值、不在线改配置 |
 | 操作 | `state/operations.jsonl`（`/api/operations`） | 写动作的操作 ID / 已受理 / 执行中 / 成功 / 失败 / 结果未知 | 不把「已受理」当成功；不自动重放 |
