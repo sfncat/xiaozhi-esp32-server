@@ -180,6 +180,7 @@ def allowed_actions(cfg, resource):
             "label": meta.get("label", action_id),
             "readonly": bool(meta.get("readonly", True)),
             "confirm": bool(meta.get("confirm", False)),
+            "params": bool(meta.get("params", False)),
             "note": meta.get("note", ""),
         })
     return result

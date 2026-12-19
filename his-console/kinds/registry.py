@@ -47,5 +47,5 @@ def describe():
 
 def load_all():
     """导入所有内置 kind 模块（导入即注册）。"""
-    from . import access, audit, command, files, info_hub, notice, probe, subscription, systemd  # noqa: F401
+    from . import access, audit, command, config_file, files, info_hub, notice, probe, subscription, systemd  # noqa: F401
     return KINDS

@@ -95,6 +95,26 @@
       "actions": ["status", "restart"]
     },
     {
+      "id": "cfg-airmonitor-view",
+      "name": "空气视图配置（试点）",
+      "group": "runtime",
+      "kind": "config_management",
+      "enabled": true,
+      "tags": ["配置", "写动作"],
+      "note": "示例试点：受管 airmonitor-view 配置（ttl_s/timeout_s）；发布=备份→写入→校验→失败恢复",
+      "spec": {
+        "path": "/home/kali/t2/testspace/his-airmonitor-view/config.json",
+        "fields": [
+          { "key": "ttl_s", "label": "读数 TTL(s)" },
+          { "key": "timeout_s", "label": "上游超时(s)" }
+        ],
+        "check_command": ["python3", "-c", "import json,sys;json.load(open(sys.argv[1]))", "{path}"],
+        "check_timeout": 15,
+        "backup_keep": 10
+      },
+      "actions": ["status", "publish", "rollback"]
+    },
+    {
       "id": "notice-http",
       "name": "HomeBrief 通知入口",
       "group": "push",

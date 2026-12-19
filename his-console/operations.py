@@ -170,7 +170,7 @@ class ConfirmationStore:
                       if now - e["created"] > self.ttl_s]:
             del self.entries[token]
 
-    def issue(self, session_key, resource, action, summary):
+    def issue(self, session_key, resource, action, summary, params_digest=""):
         token = os.urandom(12).hex()
         with self.lock:
             self._expire_locked()
@@ -180,6 +180,7 @@ class ConfirmationStore:
                 del self.entries[oldest]
             self.entries[token] = {"session": session_key, "resource": resource,
                                    "action": action, "summary": str(summary)[:200],
+                                   "params": params_digest or "",
                                    "created": time.monotonic(), "consumed": False,
                                    "result": None}
         return token
@@ -189,7 +190,7 @@ class ConfirmationStore:
             entry = self.entries.get(token)
             return entry["summary"] if entry else None
 
-    def consume(self, token, session_key, resource, action):
+    def consume(self, token, session_key, resource, action, params_digest=""):
         """返回 (复用结果 或 None, 错误 或 None)。"""
         with self.lock:
             entry = self.entries.get(token)
@@ -199,6 +200,8 @@ class ConfirmationStore:
                 return None, "确认与当前会话不符"
             if entry["resource"] != resource or entry["action"] != action:
                 return None, "确认与操作不符"
+            if (entry.get("params") or "") != (params_digest or ""):
+                return None, "确认与参数不符（参数已变，请重新发起）"
             if time.monotonic() - entry["created"] > self.ttl_s:
                 del self.entries[token]
                 return None, "确认已过期，请重新发起"

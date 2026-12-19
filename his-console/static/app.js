@@ -189,6 +189,7 @@ function renderActions(resource) {
     <button type="button" class="btn btn--sm act" data-resource="${esc(resource.id)}"
             data-action="${esc(a.id)}" data-confirm="${a.confirm ? "1" : "0"}"
             data-readonly="${a.readonly ? "1" : "0"}"
+            data-params="${a.params ? "1" : "0"}"
             title="${esc(a.note || "")}">${icon("pulse")}${esc(a.label)}</button>`).join("")}</div>`;
 }
 
@@ -281,9 +282,36 @@ async function runAction(button) {
   renderView();
   const url = `/api/action/${encodeURIComponent(resourceId)}/${encodeURIComponent(actionId)}`;
   try {
+    // 需要参数的动作（C2 配置发布）：先要一份候选 JSON（试点用 prompt，后续可换表单）。
+    let params = null;
+    if (button.dataset.params === "1") {
+      const raw = window.prompt("输入候选参数（JSON 对象，只写要改的字段）", "{}");
+      if (raw === null) {
+        delete state.outputs[resourceId];
+        button.disabled = false;
+        renderView();
+        return;
+      }
+      try {
+        params = JSON.parse(raw);
+      } catch (exc) {
+        throw new Error("候选不是合法 JSON：" + exc.message);
+      }
+      if (typeof params !== "object" || params === null || Array.isArray(params)) {
+        throw new Error("候选必须是 JSON 对象");
+      }
+    }
+    const payload = (token) => {
+      const body = {};
+      if (token) body.confirm_token = token;
+      if (params) body.params = params;
+      return body;
+    };
     let token = null;
     if (needsConfirm) {
-      const prepared = await api(url, { method: "POST", body: JSON.stringify({ prepare: true }) });
+      const preparedBody = { prepare: true };
+      if (params) preparedBody.params = params;
+      const prepared = await api(url, { method: "POST", body: JSON.stringify(preparedBody) });
       if (!prepared || !prepared.ok) throw new Error((prepared && prepared.error) || "确认发起失败");
       if (!window.confirm(`确认执行：${prepared.summary}？`)) {
         delete state.outputs[resourceId];
@@ -293,9 +321,7 @@ async function runAction(button) {
       }
       token = prepared.confirm_token;
     }
-    const data = await api(url, {
-      method: "POST", body: JSON.stringify(token ? { confirm_token: token } : {}),
-    });
+    const data = await api(url, { method: "POST", body: JSON.stringify(payload(token)) });
     const lines = [
       data.ok ? "OK" : "FAILED",
       data.status ? `状态：${opStatusText(data.status)}` : "",

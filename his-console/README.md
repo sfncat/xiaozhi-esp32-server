@@ -6,6 +6,8 @@
 > **定位升级（2026-12-18，评审中）**：HISC 的目标是 **HIS 业务管理台**——业务接入调通后，通过界面管理和配置 HIS 自己的业务。当前实现仍是只读 + dry-run；升级方案见 `docs/design/HISC业务管理台-方案-2026-12-18.md`。
 >
 > **升级进度（2026-12-18，按 [任务分解](../docs/design/HISC业务管理台-任务分解-2026-12-18.md) 启动）**：A1 资源盘点已出（[资源盘点](../docs/design/HISC业务管理台-资源盘点-2026-12-18.md)）；A3 预览副作用已修——摩天轮 dry-run 不再写共享价目表、DailyStack dry-run 停滞/异常不再写业务审计；A2 只读摘要框架已落地——`audit_log` 审计摘要 kind、`freshness_path`/`freshness_source` 新鲜度指标、API 响应约束（`data` 默认不外露 + `data_fields` 白名单 + section/整体体积上限），总览加「配置问题 / 数据陈旧」KPI；B1 授权收紧——资源**显式** `actions` 才出按钮（不再回退 kind）、严格 `allow_write`、停用资源执行端拒绝、登录限速、改密撤销旧会话并换发、HTTPS/代理下 `Secure` Cookie、写动作前审计可写检查；B2 操作审计——`state/operations.jsonl` 以**操作 ID** 成对记「意图 / 结果」（操作者、节点、参数摘要），写动作前先确认审计可写，异常标 `unknown` 并写 `operations-alert.log`、**不自动重放**，超 `operations_max_records` 行轮转；B3 二次确认 + 操作页——写动作（或标 `confirm` 的动作）走服务端短期一次性确认（绑定会话/对象/动作/参数摘要），重复提交复用结果不重复执行；「操作」页按操作 ID 展示已受理 / 执行中 / 成功 / 失败 / 结果未知。业务写仍全部关闭（`console.allow_write=false`）。
+>
+> **决策与进度（2026-12-19）**：**D1** = 明文 HTTP 直接转 HTTPS（`console.https_redirect_host`，反代带 `X-Forwarded-Proto` 不受影响）；**D2** = 登录即可管理（单一登录口令，不再分角色）；**D3** = 全部视图 unit 可重启（受限执行端 `/usr/local/bin/his-view-ctl`：unit 白名单 + 执行时刻校验 MASTER/VIP + 审计；成功以健康恢复为准）；**D4** = 全部业务配置纳入（C2 `config_management`：版本/差异、备份→写→校验→失败恢复、回滚；参数经二次确认绑定）。已部署：B4 受限执行端 + `systemd_unit`、D1 跳转；C2 框架 + 首个试点示例（airmonitor-view 配置）已入库，生产按业务逐个登记。
 
 ## 1. 配置驱动是怎么回事
 
@@ -27,7 +29,7 @@ config.json ──► schema.py（校验/归一化）
 - **改展示**：`fields` 用路径表达式从 kind 的产出里挑值（如 `data.cursors.schedule.seq`），不用改代码。
 - **改能点的动作**：资源**显式** `actions` + kind 声明 + `console.allow_actions` 全局白名单，三方取交集才出现按钮；资源没声明就是没有（默认拒绝，评审 P0-2）。
 
-### 内置 kind（18 个）
+### 内置 kind（19 个）
 
 | kind | 接什么 | 动作 | 典型用途 |
 |---|---|---|---|
@@ -50,6 +52,7 @@ config.json ──► schema.py（校验/归一化）
 | `mcp_catalog` | 共享 MCP 目录（签 Bearer） | `probe` | 共享服务是否可达 |
 | `env_presence` | 环境变量名列表 | — | 凭据**是否存在** |
 | `systemd_unit` | 受限执行端 `/usr/local/bin/his-view-ctl`（unit 白名单） | `status`（只读）/ `restart`（写） | 受管视图 unit 状态 / 授权重启（B4；成功以健康恢复为准，超时标未知） |
+| `config_management` | 归属组件的配置文件（`path`） | `status`（只读）/ `publish`·`rollback`（写，需参数） | 受管配置：版本/差异、备份→写入→校验→失败恢复、回滚（C2） |
 
 ### 接入新业务：三步
 

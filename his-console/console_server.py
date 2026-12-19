@@ -11,6 +11,7 @@
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import sys
@@ -461,7 +462,16 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     _send_json(self, 200, {"ok": False,
                                            "error": "动作未在白名单内（{}）".format(action_id)})
                     return
+                params = body.get("params")
+                if not isinstance(params, dict):
+                    params = {}
+                params_digest = hashlib.sha256(
+                    json.dumps(params, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                ).hexdigest()[:16]
                 summary = schema.action_summary(cfg, resource, action_id)
+                if params:
+                    summary += "；参数 " + adapters.redact(
+                        json.dumps(params, ensure_ascii=False, sort_keys=True), cfg)[:120]
                 needs_confirm = (not meta.get("readonly", True)) or bool(meta.get("confirm"))
                 session_key = operations.ConfirmationStore.session_key(self._session_token_value())
                 if body.get("prepare"):
@@ -469,10 +479,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                         _send_json(self, 200, {"ok": False, "error": "该动作不需要二次确认"})
                         return
                     token = self.server.confirmations.issue(session_key, resource_id,
-                                                            action_id, summary)
+                                                            action_id, summary, params_digest)
                     _send_json(self, 200, {"ok": True, "confirm_token": token,
-                                           "summary": summary, "resource": resource_id,
-                                           "action": action_id})
+                                           "summary": summary, "params": params,
+                                           "resource": resource_id, "action": action_id})
                     return
                 token = body.get("confirm_token")
                 if needs_confirm and not token:
@@ -481,7 +491,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     return
                 if needs_confirm:
                     reused, error = self.server.confirmations.consume(
-                        token, session_key, resource_id, action_id)
+                        token, session_key, resource_id, action_id, params_digest)
                     if error:
                         _send_json(self, 200, {"ok": False, "error": error,
                                                "require_confirm": True, "summary": summary})
@@ -490,7 +500,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                         _send_json(self, 200, reused)
                         return
                 result = self.server.run_action(resource_id, action_id,
-                                                actor=self._session_user() or "admin")
+                                                actor=self._session_user() or "admin",
+                                                params=params)
                 if needs_confirm and token:
                     self.server.confirmations.store_result(token, result)
                 _send_json(self, 200, result)
@@ -566,7 +577,7 @@ class ConsoleServer(ThreadingHTTPServer):
         self.cache.clear()  # 动作之后下次拉取重新算
         return result
 
-    def run_action(self, resource_id, action_id, actor=None):
+    def run_action(self, resource_id, action_id, actor=None, params=None):
         resource = schema.find(self.cfg, resource_id)
         if resource is None:
             return {"ok": False, "error": "资源不存在"}
@@ -581,21 +592,24 @@ class ConsoleServer(ThreadingHTTPServer):
         if kind is None:
             return {"ok": False, "error": "未知 kind"}
         started = time.monotonic()
+        ctx = self.ctx()
+        ctx["params"] = params or {}
         if meta.get("readonly", True):
             # 只读 / 纯预览：直接执行，不写操作审计（AGENTS.md：只读 status/probe 不写）。
             try:
-                result = kind.action(resource, action_id, self.ctx())
+                result = kind.action(resource, action_id, ctx)
             except Exception as exc:  # noqa: BLE001
                 result = {"ok": False, "error": adapters.redact(exc, self.cfg)}
             return self._postprocess_action(result, resource, action_id, started)
         # 写动作：先过审计闸门，再用操作 ID 串联意图与结果（评审 P0-2 / 方案 §5.4）。
         if not self.audit_writable():
             return {"ok": False, "error": "审计不可写，已拒绝执行"}
-        op_id = self.operations.begin(actor or "admin", resource_id, action_id, {})
+        op_id = self.operations.begin(actor or "admin", resource_id, action_id,
+                                      params or {})
         if not op_id:
             return {"ok": False, "error": "操作审计不可写，已拒绝执行"}
         try:
-            result = kind.action(resource, action_id, self.ctx())
+            result = kind.action(resource, action_id, ctx)
         except Exception as exc:  # noqa: BLE001 - 执行后失联 / 异常：标记 unknown，不自动重放
             message = adapters.redact(exc, self.cfg)
             self.operations.finish(op_id, "unknown", message, ok=False)
