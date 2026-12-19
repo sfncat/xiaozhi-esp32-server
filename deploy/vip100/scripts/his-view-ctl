@@ -10,7 +10,7 @@
 # 切换进行中的极端竞态由 HA 侧 fencing 兜底（备机 unit 被停，重启无副作用）。
 set -eu
 
-ALLOW="his-schedule-view.service his-airmonitor-view.service"
+ALLOW="his-schedule-view.service his-airmonitor-view.service his-dailystack-subscriber.service"
 BASE=${HA_BASE:-/home/kali/runspace/haServer}
 ROLE="$BASE/state/ha-role.state"
 VIP=${HA_VIP:-192.168.5.100}

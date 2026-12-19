@@ -15,6 +15,7 @@
 import hashlib
 import json
 import os
+import time
 
 import adapters
 
@@ -90,6 +91,29 @@ class ConfigManagement(Kind):
         text = ((proc.get("stdout") or "") + (proc.get("stderr") or "")).strip()[:300]
         return bool(proc.get("ok")), text
 
+    def _restart(self, spec, ctx):
+        """经受限执行端重启组件（仅当 spec.restart_unit 配了）。"""
+        unit = spec.get("restart_unit")
+        if not unit:
+            return True, ""
+        helper = str(spec.get("helper") or "/usr/local/bin/his-view-ctl")
+        proc = adapters.run_command(
+            ["sudo", "-n", helper, "restart", str(unit)],
+            timeout=int(spec.get("restart_timeout", 60)), cfg=ctx["cfg"])
+        text = ((proc.get("stdout") or "") + (proc.get("stderr") or "")).strip()[:200]
+        return bool(proc.get("ok")), text
+
+    def _healthy(self, spec, ctx):
+        url = spec.get("health_url")
+        if not url:
+            return True, ""
+        deadline = time.time() + float(spec.get("health_timeout", 30))
+        while time.time() < deadline:
+            if adapters.http_get(url, timeout=3, cfg=ctx["cfg"], expect=200).get("ok"):
+                return True, ""
+            time.sleep(1.0)
+        return False, "健康检查未通过"
+
     def _project(self, spec, data):
         fields = spec.get("fields") or []
         if not fields:
@@ -160,6 +184,15 @@ class ConfigManagement(Kind):
         except OSError as exc:
             return {"ok": False, "error": "写入失败：" + adapters.redact(exc, ctx["cfg"])}
         ok, detail = self._run_check(spec, path, ctx)
+        # 生效：配了 restart_unit 就重启组件并等健康恢复（成功以健康为准）。
+        if ok and spec.get("restart_unit"):
+            rok, rdetail = self._restart(spec, ctx)
+            if not rok:
+                ok, detail = False, "重启失败：" + rdetail
+            else:
+                hok, hdetail = self._healthy(spec, ctx)
+                if not hok:
+                    ok, detail = False, "健康未恢复：" + hdetail
         if not ok:
             # 生效失败 → 自动恢复旧版本并再次核验（不自动重试发布）。
             try:
@@ -167,12 +200,21 @@ class ConfigManagement(Kind):
                 recovered = True
             except OSError:
                 recovered = False
+            if recovered and spec.get("restart_unit"):
+                self._restart(spec, ctx)      # 恢复旧版本后重启
+                self._healthy(spec, ctx)      # 再次核验
             return {"ok": False, "unknown": not recovered,
-                    "error": "校验失败，已恢复旧版本" if recovered else "校验失败且恢复失败",
+                    "error": "生效失败，已恢复旧版本" if recovered else "生效失败且恢复失败",
                     "check": detail, "version": old_version, "restored": recovered}
-        return {"ok": True, "notice": "已发布并校验通过",
+        if not spec.get("restart_unit"):
+            # 写了也校验了，但没有自动生效路径 → 标「未生效/待重启」，不谎报成功。
+            return {"ok": True, "unknown": True, "applied": False,
+                    "notice": "已写入并通过校验；未配置 restart_unit，需重启组件后生效",
+                    "version": new_version, "previous": old_version,
+                    "backup": backup, "changed": True, "check": detail}
+        return {"ok": True, "notice": "已发布、校验通过并已重启生效",
                 "version": new_version, "previous": old_version,
-                "backup": backup, "changed": True, "check": detail}
+                "backup": backup, "changed": True, "check": detail, "applied": True}
 
     def _rollback(self, res, ctx, spec, path):
         backups = self._backups(spec, path)
@@ -188,5 +230,13 @@ class ConfigManagement(Kind):
         except OSError as exc:
             return {"ok": False, "error": "回滚写入失败：" + adapters.redact(exc, ctx["cfg"])}
         ok, detail = self._run_check(spec, path, ctx)
+        if ok and spec.get("restart_unit"):
+            rok, rdetail = self._restart(spec, ctx)
+            if not rok:
+                ok, detail = False, "重启失败：" + rdetail
+            else:
+                hok, hdetail = self._healthy(spec, ctx)
+                if not hok:
+                    ok, detail = False, "健康未恢复：" + hdetail
         return {"ok": bool(ok), "unknown": not ok, "notice": "已回滚到 " + latest,
                 "version": self._version(data), "check": detail}

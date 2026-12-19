@@ -73,6 +73,38 @@ class ConfigManagementTests(unittest.TestCase):
             data = json.loads(Path(path).read_text(encoding="utf-8"))
             self.assertEqual(data["ttl_s"], 15.0, "校验失败必须恢复旧版本")
 
+    def test_publish_restarts_and_health_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "component-config.json")
+            cfg = _cfg(tmp, path=path)
+            cfg["resources"][0]["spec"]["restart_unit"] = "x.service"
+            cfg["resources"][0]["spec"]["health_url"] = "http://127.0.0.1:9/health"
+            with mock.patch.object(kinds.get("config_management"), "_restart",
+                                   return_value=(True, "active")) as rst, \
+                 mock.patch.object(kinds.get("config_management"), "_healthy",
+                                   return_value=(True, "")) as hl:
+                result = kinds.get("config_management").action(
+                    cfg["resources"][0], "publish", {"cfg": cfg, "params": {"ttl_s": 30.0}})
+            self.assertTrue(result["ok"])
+            rst.assert_called_once()
+            hl.assert_called_once()
+
+    def test_publish_health_failure_restores_and_restarts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "component-config.json")
+            cfg = _cfg(tmp, path=path)
+            cfg["resources"][0]["spec"]["restart_unit"] = "x.service"
+            with mock.patch.object(kinds.get("config_management"), "_restart",
+                                   return_value=(True, "active")) as rst, \
+                 mock.patch.object(kinds.get("config_management"), "_healthy",
+                                   return_value=(False, "503")):
+                result = kinds.get("config_management").action(
+                    cfg["resources"][0], "publish", {"cfg": cfg, "params": {"ttl_s": 30.0}})
+            self.assertFalse(result["ok"])
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertEqual(data["ttl_s"], 15.0, "健康未恢复必须回到旧版本")
+            self.assertGreaterEqual(rst.call_count, 2, "恢复后应再重启一次")
+
     def test_rollback_restores_latest_backup(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "component-config.json")
