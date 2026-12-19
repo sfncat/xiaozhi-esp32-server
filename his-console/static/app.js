@@ -231,6 +231,25 @@ function renderCard(resource) {
   </article>`;
 }
 
+function renderFullCard(resource) {
+  const sections = resource.sections || [];
+  return `<article class="card card--${esc(resource.state)} card--full">
+    <header class="card__head">
+      <div>
+        <h3 class="card__title">${esc(resource.name)}</h3>
+        <p class="card__meta tiny"><code>${esc(resource.id)}</code> · ${esc(resource.kind)}</p>
+      </div>
+      ${stateBadge(resource.state)}
+    </header>
+    ${(resource.tags || []).length ? `<ul class="tags">${resource.tags.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+    ${renderMetrics(resource)}
+    ${resource.detail ? `<p class="card__detail">${esc(resource.detail)}</p>` : ""}
+    ${resource.note ? `<p class="card__note tiny">${esc(resource.note)}</p>` : ""}
+    ${renderActions(resource)}
+    ${sections.map(renderSection).join("")}
+  </article>`;
+}
+
 function renderSummaryTable() {
   const rows = (state.view.resources || []).filter(matchFilter).map((r) => `
     <tr>
@@ -280,6 +299,10 @@ function renderView() {
   if ((!group || group.kind === "summary") && !narrow) {
     $("cards").className = "cards cards--wide";
     $("cards").innerHTML = renderSummaryTable();
+  } else if (group && group.kind === "full") {
+    // 整页分组：单列全宽，明细默认铺开（流水这类时间线要看得全）。
+    $("cards").className = "cards cards--wide";
+    $("cards").innerHTML = resources.map(renderFullCard).join("");
   } else {
     $("cards").className = "cards";
     $("cards").innerHTML = resources.map(renderCard).join("");

@@ -160,6 +160,12 @@ class StreamKindTests(unittest.TestCase):
         view = self._build(max_entries=2)
         self.assertEqual(len(view["sections"][0]["items"]), 2)
 
+    def test_full_group_kind_accepted(self):
+        # 「流水」用整页分组（kind=full）：schema 不限制 group.kind，校验应 0 问题。
+        cfg = _cfg(self.paths)
+        cfg["groups"][0]["kind"] = "full"
+        self.assertEqual(schema.validate(cfg), [])
+
     def test_min_per_source_keeps_both_directions(self):
         # 接收源时间更近且量大，若不保底会把发送源整段挤掉。
         recv = [{"ts": "2026-12-19T12:{:02d}:00+0800".format(i),

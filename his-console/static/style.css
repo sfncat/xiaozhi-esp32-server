@@ -318,6 +318,8 @@ main { padding: var(--s5); display: flex; flex-direction: column; gap: var(--s5)
 }
 .tl-source { flex: none; font-family: var(--font-mono); font-size: 10px; color: var(--fg-dim); }
 .tl-detail { max-height: 240px; border-top: 1px solid rgb(71 85 105 / .22); }
+/* 整页分组（流水）：时间线铺满全宽，明细不折叠、不限高 */
+.card--full .tl-detail { max-height: none; }
 
 .kv { display: grid; grid-template-columns: minmax(80px, 30%) 1fr; gap: 4px var(--s3); margin: 0; font-size: 12px; }
 .kv dt { color: var(--fg-dim); }
