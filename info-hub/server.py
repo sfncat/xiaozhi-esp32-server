@@ -3,6 +3,8 @@
 
 - 默认只绑定 127.0.0.1:10098（config 可改）；同机消费，由 HA 随 VIP 启停；
 - GET 只读查询接口 + 本地静态页，另开放 POST /api/info/deliver 受控投递端点（独立令牌）；
+- GET /api/info/events 是变更门铃（SSE 长连接）：帧只当闹钟，内容仍回拉查询快照；
+- source.wake 订阅上游 SSE 同样只当闹钟（叫醒调度立刻拉快照），轮询 poll_every_s 仍是兜底；
 - 凭据只在环境变量里（config 只写 token_env 名字），未配置令牌的消费方一律 401；
 - 所有数据/错误都按 consumer 白名单过滤（source/kind/字段），非管理方看不到源地址/原始错误。
 """
@@ -16,12 +18,14 @@ import os
 import sys
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from info_hub import (
     ApiError,
+    DEFAULT_EVENTS_RETENTION_DAYS,
     ConfigError,
     HUB_VERSION,
     InfoStore,
@@ -30,6 +34,7 @@ from info_hub import (
     now_iso,
     query_items,
     render_voice_answer,
+    resolve_kind_id,
     sync_all,
     sync_due_sources,
     sync_source,
@@ -53,6 +58,107 @@ _SYNC_LOCK = threading.Lock()
 # HB NoticeRequest 允许的投递字段（对齐 feishu/feishu_gateway/notifier.py 的 _HTTP_FIELDS）
 _DELIVER_FIELDS = ("id", "title", "body", "url", "source", "level", "ttl_s",
                    "subtitle", "layout", "accent", "items", "expires_at")
+
+# 变更门铃 `GET /api/info/events`（形态/语义对齐 schedule-view `/api/schedule/events`）：
+# - 帧 event: change，id 为 events.seq；客户端拿 since / Last-Event-ID 续传；
+# - replay/tail 单批超过 SSE_MAX_EVENTS 发 gap 并断开，客户端取快照后带其 latest_seq 重连；
+# - 30s 无数据发注释心跳；连接满 10 分钟发 bye 正常轮换；
+# - events 表只服务续传，按 server.events_retention_days 清理（默认 30 天，0 = 不清理）；
+#   since 早于现存最早事件 → gap(replay_expired)，不假装追平；
+# - 连接级过滤 ?source=a,b&kind=x,y：只能在消费方白名单内再收窄（空气 15s 一响，
+#   只关心待办的连接不必被它吵）。
+SSE_MAX_EVENTS = 256
+SSE_HEARTBEAT_SEC = 30
+SSE_ROTATION_SEC = 600
+SSE_TAIL_POLL_SEC = 1.0
+SSE_MAX_STREAMS = 32  # 并发长连接上限（每条占一个线程，防线程被占满）
+_streams = threading.BoundedSemaphore(SSE_MAX_STREAMS)
+
+# 上游变更订阅（source.wake）：上游 SSE 只当闹钟，帧一到就请求立刻拉快照。
+WAKE_READ_TIMEOUT_SEC = 90      # 须大于上游心跳间隔（schedule-view 30s），否则空等也超时
+WAKE_BACKOFF_MAX_SEC = 30.0
+WAKE_CURSOR_WAIT_SEC = 15.0     # 冷启动时等首轮同步写出游标的最长时间，别抢着重复拉
+
+
+class _WakeSignals:
+    """订阅线程 → 调度线程的「立刻同步」信号：pending 集合天然合并同一源的连续帧。"""
+
+    def __init__(self):
+        self.pending = set()
+        self._lock = threading.Lock()
+        self.evt = threading.Event()
+
+    def request(self, source_id):
+        with self._lock:
+            self.pending.add(source_id)
+        self.evt.set()
+
+    def drain(self):
+        """先清事件再取集合：两步之间到达的请求仍留在 pending 里，不会被清掉。"""
+        self.evt.clear()
+        with self._lock:
+            out = set(self.pending)
+            self.pending.clear()
+        return out
+
+
+def _event_filter(cfg, consumer, params):
+    """门铃连接级过滤 `?source=a,b&kind=x,y`（kind 可写 id / 别名 / 显示名）→ (sources, kinds)。
+
+    只能在消费方白名单内再收窄：越权 403、名字不认识 400；两个都不给 = 白名单全集。
+    返回 None 表示该维度不过滤（只有管理消费方）。"""
+    def wanted(key):
+        raw = params.get(key)
+        if raw in (None, ""):
+            return []
+        out = []
+        for x in (raw if isinstance(raw, list) else str(raw).split(",")):
+            x = str(x).strip()
+            if x and x not in out:
+                out.append(x)
+        return out
+
+    want_src, want_kind = wanted("source"), wanted("kind")
+    if not want_src and not want_kind:
+        if consumer.admin:
+            return None, None
+        return set(consumer.sources), set(consumer.kinds)
+    sources = None
+    if want_src:
+        sources = set()
+        for sid in want_src:
+            if sid not in cfg["sources"]:
+                raise ApiError(400, "BAD_SOURCE", "未知 source: %s" % sid)
+            if not consumer.allows_source(sid):
+                raise ApiError(403, "FORBIDDEN", "当前消费方无权订阅该 source")
+            sources.add(sid)
+    elif not consumer.admin:
+        sources = set(consumer.sources)
+    kinds = None
+    if want_kind:
+        kinds = set()
+        for name in want_kind:
+            kid = resolve_kind_id(cfg, name)
+            if not consumer.allows_kind(kid):
+                raise ApiError(403, "FORBIDDEN", "当前消费方无权订阅该 kind")
+            kinds.add(kid)
+    elif not consumer.admin:
+        kinds = set(consumer.kinds)
+    return sources, kinds
+
+
+def _parse_since(params, last_event_id):
+    """since 取 query，缺省回落 Last-Event-ID（EventSource 自动重连带的是请求头）。"""
+    raw = params.get("since")
+    if raw is None or raw == "":
+        raw = (last_event_id or "").strip() or "0"
+    try:
+        since = int(raw)
+    except (TypeError, ValueError):
+        raise ApiError(400, "BAD_SINCE", "since 必须是整数")
+    if since < 0:
+        raise ApiError(400, "BAD_SINCE", "since 不能为负")
+    return since
 
 
 def notice_id_allowed(notice_id, allowed):
@@ -161,6 +267,8 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
                         preset = params.pop("preset", None)
                         return self._send(200, render_voice_answer(
                             store, cfg, consumer, raw_params=params, preset_name=preset))
+                    if path == "/api/info/events":
+                        return self._serve_events(consumer, params)
                     if path == "/api/info/facts":
                         return self._handle_facts_query(consumer, params)
                 raise ApiError(404, "NOT_FOUND", "未知路径")
@@ -169,6 +277,121 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
             except Exception as exc:  # noqa: BLE001
                 sys.stderr.write("[info-hub] internal error: %s\n" % exc)
                 self._error(500, "INTERNAL", "内部错误")
+
+        # ------------------------------------------------------- 变更门铃（SSE）--
+        def _serve_events(self, consumer, params):
+            """SSE 变更门铃。鉴权/游标校验失败走普通 JSON 错误；响应头一旦发出就只能断连。"""
+            since = _parse_since(params, self.headers.get("Last-Event-ID"))
+            sources, kinds = _event_filter(cfg, consumer, params)  # 越权 / 名字不对 → 普通 JSON 错误
+            if not _streams.acquire(blocking=False):
+                raise ApiError(503, "TOO_MANY_STREAMS", "并发订阅连接已达上限，稍后重试")
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-transform")
+                self.send_header("Connection", "close")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                self.close_connection = True
+            except Exception:  # noqa: BLE001 —— 连接已断
+                _streams.release()
+                return
+            try:
+                self._stream_events(since, sources, kinds)
+            except Exception as exc:  # noqa: BLE001 —— 长连接里出错只能断连，回不了 JSON
+                sys.stderr.write("[info-hub] events stream error: %s\n" % exc)
+            finally:
+                _streams.release()
+
+        def _stream_events(self, since, sources, kinds):
+            """先 replay `seq > since`，再 tail；帧只当闹钟，客户端回拉快照。
+
+            - 只送 (sources, kinds) 范围内的事件（None = 不过滤），范围由 `_event_filter` 按消费方
+              白名单收窄而来；
+            - 游标领先本机水位（HA 漂到另一台、库更小）→ gap，不假装追平；
+            - `ready` 的 `cursor` 是本连接已送到的最大 seq，断线后拿它续传——不能用全局水位，
+              否则白名单窄的消费方会跳过自己看得见、却还没送到的事件。
+            """
+            def write_raw(chunk):
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    return True
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return False
+
+            def sse_event(name, payload):
+                body = json.dumps(payload, ensure_ascii=False)
+                return write_raw(("event: %s\ndata: %s\n\n" % (name, body)).encode("utf-8"))
+
+            def sse_change(ev):
+                frame = ("id: %d\nevent: change\ndata: %s\n\n" % (
+                    int(ev["seq"]), json.dumps(ev, ensure_ascii=False))).encode("utf-8")
+                return write_raw(frame)
+
+            def sse_gap(reason, cursor):
+                return sse_event("gap", {
+                    "reason": reason, "since": cursor, "latest_seq": store.latest_seq(),
+                    "limit": SSE_MAX_EVENTS,
+                    "hint": "fetch /api/info/query snapshot then reconnect with its latest_seq",
+                })
+
+            tail_err = None
+
+            def fetch(after):
+                nonlocal tail_err
+                try:
+                    rows = store.events_after(after, limit=SSE_MAX_EVENTS + 1,
+                                              sources=sources, kinds=kinds)
+                    tail_err = None
+                    return rows
+                except Exception as exc:  # noqa: BLE001 —— 读失败当本轮无数据，保住长连接
+                    msg = "%s" % exc
+                    if msg != tail_err:  # 每秒一轮 tail：同一个错误只记一行，不刷屏
+                        sys.stderr.write("[info-hub] events tail error: %s\n" % msg)
+                        tail_err = msg
+                    return []
+
+            if not write_raw(b"retry: 3000\n\n"):
+                return
+            if since > store.latest_seq():
+                sse_gap("cursor_ahead", since)
+                return
+            if since + 1 < store.first_seq():
+                # since 之后最早的一段已被保留期清掉：不假装追平，让客户端重取快照
+                sse_gap("replay_expired", since)
+                return
+            last_seq = since
+            pending = fetch(last_seq)
+            if len(pending) > SSE_MAX_EVENTS:
+                sse_gap("replay_overflow", last_seq)
+                return
+            for ev in pending:
+                if not sse_change(ev):
+                    return
+                last_seq = ev["seq"]
+            if not sse_event("ready", {"since": since, "cursor": last_seq}):
+                return
+            last_write = time.time()
+            deadline = last_write + SSE_ROTATION_SEC
+            while time.time() < deadline:
+                time.sleep(SSE_TAIL_POLL_SEC)
+                new = fetch(last_seq)
+                if len(new) > SSE_MAX_EVENTS:
+                    sse_gap("replay_overflow", last_seq)
+                    return
+                for ev in new:
+                    if not sse_change(ev):
+                        return
+                    last_seq = ev["seq"]
+                now = time.time()
+                if new:
+                    last_write = now
+                elif now - last_write >= SSE_HEARTBEAT_SEC:
+                    if not write_raw(b": ping\n\n"):
+                        return
+                    last_write = now
+            sse_event("bye", {"reason": "rotation", "cursor": last_seq})
 
         def do_POST(self):
             """受控写路径：/api/info/deliver（通知闸门）与 /api/info/fact（fact 接入）。
@@ -514,8 +737,102 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
     return HubHandler
 
 
-def _scheduler_loop(cfg, store, stop_event, synced_on_start=False, fact_ctx=None):
-    """后台按 source.poll_every_s 定期刷新源（默认 900s）；失败不退出、不污染其它源。"""
+def _cursor_latest_seq(store, source_id):
+    """本源上次成功快照存的 latest_seq（没有 / 非法 → None），当上游 SSE 的续传游标。"""
+    state = store.get_source_state(source_id) or {}
+    try:
+        cursor = json.loads(state.get("cursor_json") or "{}")
+    except ValueError:
+        cursor = {}
+    seq = cursor.get("latest_seq") if isinstance(cursor, dict) else None
+    if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
+        return seq
+    return None
+
+
+def _wake_connect_once(store, source_id, url, token_env, request_wake, stop_event):
+    """连一次上游 SSE 并读到断开为止；返回错误描述（None = 正常结束）。只当闹钟用。
+
+    - 续传游标取本源上次成功快照存的 `latest_seq`，避免每次重连都从头 replay 到溢出；
+    - 连上、每收到一帧变更都请求一次同步（调度侧合并），落盘内容仍只来自快照拉取；
+    - gap / bye 是控制帧：直接重连（重连本身会补拉 + 换新游标）。
+    """
+    seq = _cursor_latest_seq(store, source_id)
+    if seq is None:
+        # 还没成功拉过快照：冷启动时先等调度的首轮同步把游标写出来，别抢着重复拉
+        deadline = time.monotonic() + WAKE_CURSOR_WAIT_SEC
+        while seq is None and not stop_event.is_set() and time.monotonic() < deadline:
+            time.sleep(0.5)
+            seq = _cursor_latest_seq(store, source_id)
+        if seq is None:
+            request_wake(source_id)  # 等不到（首轮同步一直没成）：叫醒调度去拉
+            return "no cursor yet"
+    target = url if "since=" in url else "%s%ssince=%d" % (url, "&" if "?" in url else "?", seq)
+    token = os.environ.get(token_env or "", "")
+    headers = {"Accept": "text/event-stream", "Cache-Control": "no-cache"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(target, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=WAKE_READ_TIMEOUT_SEC) as resp:
+        request_wake(source_id)  # 连上即补拉一次，覆盖断线窗口
+        event = None
+        while not stop_event.is_set():
+            raw = resp.readline()
+            if not raw:
+                return None  # 上游关连接（bye / 轮换）
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if not line:  # 空行 = 一帧结束
+                if event in ("gap", "bye"):
+                    return None
+                if event:
+                    request_wake(source_id)
+                event = None
+            elif not line.startswith(":"):  # `: ping` 注释心跳
+                field, _, value = line.partition(":")
+                if field == "event":
+                    event = value.lstrip(" ")
+    return None
+
+
+def _wake_subscriber(cfg, store, source_id, request_wake, stop_event):
+    """上游变更订阅线程（source.wake）：帧一到就叫醒调度立刻同步该源。
+
+    轮询（poll_every_s）仍是兜底——订阅挂了只影响快慢、不影响对错；同一错误只记一次日志，
+    恢复时记一行 recovered。退避 1s→30s，连上并撑满一个上限视为健康、归零。
+    """
+    s = cfg["sources"][source_id]
+    w = s.get("wake") or {}
+    url, token_env = w.get("url"), w.get("token_env") or s.get("token_env")
+    backoff = 1.0
+    last_err = None
+    while not stop_event.is_set():
+        started = time.monotonic()
+        try:
+            err = _wake_connect_once(store, source_id, url, token_env, request_wake, stop_event)
+        except Exception as exc:  # noqa: BLE001 —— 订阅线程不能因单次异常退出
+            request_wake(source_id)  # 断线窗口一律补拉
+            err = "%s: %s" % (type(exc).__name__, exc)
+        if stop_event.is_set():
+            break
+        if err:
+            if err != last_err:
+                sys.stderr.write("[info-hub] wake %s: %s（轮询兜底仍在）\n" % (source_id, err))
+            last_err = err
+        elif last_err:
+            sys.stderr.write("[info-hub] wake %s: recovered\n" % source_id)
+            last_err = None
+        if time.monotonic() - started >= WAKE_BACKOFF_MAX_SEC:
+            backoff = 1.0
+        else:
+            backoff = min(WAKE_BACKOFF_MAX_SEC, backoff * 2)
+        stop_event.wait(backoff)
+
+
+def _scheduler_loop(cfg, store, stop_event, synced_on_start=False, fact_ctx=None, wake=None):
+    """后台按 source.poll_every_s 定期刷新源（默认 900s）；失败不退出、不污染其它源。
+
+    wake（`_WakeSignals`，可为 None）：上游变更订阅叫醒时立刻同步对应源，不等下一个轮询点。
+    """
     due_map = {}
     mono = time.monotonic()
     if synced_on_start:
@@ -524,9 +841,10 @@ def _scheduler_loop(cfg, store, stop_event, synced_on_start=False, fact_ctx=None
                 due_map[sid] = mono + int(s.get("poll_every_s", 900))
     last_purge_day = None
     while not stop_event.is_set():
+        forced = wake.drain() if wake is not None else ()
         try:
             with _SYNC_LOCK:
-                results = sync_due_sources(store, cfg, due_map, time.monotonic())
+                results = sync_due_sources(store, cfg, due_map, time.monotonic(), force=forced)
             if results:
                 ok = sum(1 for r in results if r.get("ok"))
                 sys.stderr.write("[info-hub] scheduled sync: %d source(s), ok=%d\n" % (len(results), ok))
@@ -536,22 +854,36 @@ def _scheduler_loop(cfg, store, stop_event, synced_on_start=False, fact_ctx=None
                             r.get("source"), str(r.get("error"))[:200]))
         except Exception as exc:  # noqa: BLE001 —— 调度线程不能因单次异常退出
             sys.stderr.write("[info-hub] scheduler error: %s\n" % exc)
-        # fact 保留期：每日一次（跨天才跑，避免频繁 DELETE）
-        if fact_ctx and fact_ctx.get("enabled"):
-            today = time.strftime("%Y-%m-%d")
-            if today != last_purge_day:
-                last_purge_day = today
+        # 保留期清理：每日一次（跨天才跑，避免频繁 DELETE）
+        today = time.strftime("%Y-%m-%d")
+        if today != last_purge_day:
+            last_purge_day = today
+            if fact_ctx and fact_ctx.get("enabled"):
                 try:
                     _purge_facts_daily(fact_ctx)
                 except Exception as exc:  # noqa: BLE001 —— 清理失败不影响同步
                     sys.stderr.write("[info-hub] fact purge failed: %s\n" % exc)
+            try:
+                _purge_events_daily(
+                    store, cfg.get("server", {}).get(
+                        "events_retention_days", DEFAULT_EVENTS_RETENTION_DAYS))
+            except Exception as exc:  # noqa: BLE001 —— 门铃事件清理失败不影响同步
+                sys.stderr.write("[info-hub] events purge failed: %s\n" % exc)
         mono = time.monotonic()
         enabled = [sid for sid, s in cfg["sources"].items() if s.get("enabled", True)]
         if enabled:
-            wait = max(1.0, min(30.0, min(due_map.get(sid, mono) for sid in enabled) - mono))
+            deadline = mono + max(1.0, min(30.0, min(due_map.get(sid, mono) for sid in enabled) - mono))
         else:
-            wait = 30.0
-        stop_event.wait(wait)
+            deadline = mono + 30.0
+        while not stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if wake is None:
+                stop_event.wait(remaining)
+                break
+            if wake.evt.wait(min(remaining, 1.0)):  # 闹钟一响立刻回循环头；stop 后最多 1s 退出
+                break
 
 
 def build_delivery_ctx(cfg):
@@ -610,6 +942,21 @@ def _purge_facts_daily(fact_ctx):
     return removed
 
 
+def _purge_events_daily(store, retention_days):
+    """门铃事件保留期：启动后首个调度循环 + 每日一次；0 = 不清理。"""
+    if not retention_days:
+        return 0
+    import datetime as _dt
+    cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=retention_days)
+    # 归一到库内 observed_at 同形态（+08:00 秒级）再做字符串比较
+    cutoff_iso = normalize_since(cutoff.isoformat(timespec="seconds"))
+    removed = store.purge_events_before(cutoff_iso)
+    if removed:
+        sys.stderr.write("[info-hub] events purge: removed %d row(s) older than %dd\n"
+                         % (removed, retention_days))
+    return removed
+
+
 def run_server(cfg, store, synced_on_start=False):
     delivery_ctx = build_delivery_ctx(cfg)
     if delivery_ctx.get("enabled"):
@@ -626,9 +973,17 @@ def run_server(cfg, store, synced_on_start=False):
     httpd = ThreadingHTTPServer((bind, port), handler)
     httpd.daemon_threads = True
     stop_event = threading.Event()
+    # 上游变更订阅（source.wake）：每源一条线程，叫醒调度立刻拉快照；轮询仍是兜底
+    wake = _WakeSignals()
+    for sid, s in cfg["sources"].items():
+        if s.get("enabled", True) and s.get("wake"):
+            threading.Thread(
+                target=_wake_subscriber, args=(cfg, store, sid, wake.request, stop_event),
+                name="info-hub-wake-%s" % sid, daemon=True,
+            ).start()
     scheduler = threading.Thread(
         target=_scheduler_loop, args=(cfg, store, stop_event, synced_on_start),
-        kwargs={"fact_ctx": fact_ctx},
+        kwargs={"fact_ctx": fact_ctx, "wake": wake},
         name="info-hub-scheduler", daemon=True,
     )
     scheduler.start()

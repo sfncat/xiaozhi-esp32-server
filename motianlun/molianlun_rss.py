@@ -210,6 +210,9 @@ class MotianlunClient:
         seen_ids = set()
         offset = 0
         expected_total = None
+        # 完整性标记（供适配器判断能否把结果当「完整快照」交给 InfoHub 只读投影）：
+        # 上游报错、或页数耗尽仍没走到自然结束 = 不完整；空页 / 回绕 = 正常结束。
+        self.last_complete = False
         for page in range(max_pages):
             data = self.fetch_page(offset)
             if data.get("statusCode") != 200:
@@ -220,6 +223,7 @@ class MotianlunClient:
             d = data.get("data", {})
             shows = d.get("searchData", [])
             if not shows:
+                self.last_complete = True
                 break
 
             # 去重（边界页与前页有重叠；offset 回绕时整页重复）
@@ -243,6 +247,7 @@ class MotianlunClient:
 
             # 本页没有新条目 = 已回绕到重复区，停（防死循环）
             if not new_shows:
+                self.last_complete = True
                 break
 
             # 按**本页实际条数**推进，不信任 pagination.pageSize（边界页两者不一致）

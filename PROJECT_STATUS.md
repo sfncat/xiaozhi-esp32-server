@@ -24,7 +24,7 @@ updated: 2026-12-19
 ### 已定边界 / 已知限制（下个会话别踩）
 
 - **InfoHub fact 接入：代码已入库（1.1.0），生产未部署未启用**（2026-12-18 签认单 + network 回签，G0 已关）：`POST /api/info/fact` + `GET /api/info/facts` + `fact_events` 表（同一 info.db）已实现并过离线用例；**230 上跑的还是 1.0.0 旧代码**，启用随 O01（`ih.669915.xyz` vhost 走 registry 保存链 + 双机 `/etc/his-info-hub.env` 注入 `HIS_INFO_FACT_NETWATCH` + G1 联调 → G2 影子 ≥1 周 → G3 HA 切换演练（含 InfoHub 自身 E1/E2）→ G4 灰度，批准人=用户）。fact 不触发通知；跨来源/未注册来源拒绝并审计；扩 type 走双仓评审。
-- **InfoHub 查询侧仍是窄的只读契约**（服务整体已转正，此处说的是查询能力边界）：无事件流/游标分页/`delta`；受控写路径只有 `deliver`（已启用）与 `fact`（未启用）两个；所有查询/权限/新鲜度过滤在服务端；凭据只走 600 env/drop-in，不打印/不入库。
+- **InfoHub 查询侧仍是窄的只读契约**（服务整体已转正，此处说的是查询能力边界）：无游标分页/`delta`；变更走**门铃** `GET /api/info/events`（SSE，帧只当闹钟、内容回拉快照；2026-12-19 代码 `1.2.0` 已就绪并过用例，同批补了 air `attributes.linkage`、天气 `weather`、摩天轮 `shows_motianlun`；**生产仍是 1.1.0、待部署**，步骤见 `deploy/vip100/README.md` §11.4），不做可重放事件流；受控写路径只有 `deliver`（已启用）与 `fact`（已上线真发）两个；所有查询/权限/新鲜度过滤在服务端；凭据只走 600 env/drop-in，不打印/不入库。
 - **InfoHub 通知推送侧已上线（2026-12-18）**：受控投递闸门已全量接管四路真实推送（展览/速报/游戏/摩天轮），单发送者 + 内容指纹幂等账本，命中闸门则本进程不本地发；老直发路径保留为 `enabled=false` 回退。**"不接真实通知推送、不切旧链"的旧说法已作废**；仅剩 SQLite 恢复演练/断电两阶段未做，不宣称 exactly-once。
 - **1.7B 语音路由未达 §5.1 准入门槛**：计入裸 JSON 兜底后 L5 5/6（「把客厅电视打开」→ 只读 `query_info(category=空气)`，无写副作用但答非所问）、L3 3/4；省略式「卧室空气怎么样」仍可能不调工具。生产测试用显式「查一下…」；**不改提示词前先复测**。
 - **生产测试实例当前只有真实数据**：展览 158 条 / 活动速报 21 条（15 未过期）/ 游戏全表 173 条 / 空气 1 条 / 待办 pending 0 条；样例源只保留在示例配置与离线测试中（230 已下线）。`culture_feishu` 来自飞书「活动速报」docx（格式变化会拒收保旧标 stale）；`games_feishu` 是全表权威快照（移除条目会 tombstone）；`expo_feishu` 全量分页 + total 不一致整批拒收。
@@ -120,6 +120,14 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 ## 最近完成
 
+- 2026-12-19 **IH 补齐「推送通道」——变更门铃 + 上游订阅 + 开窗联动透传（用户转来 HB 评估改接 IH 的三条退化：待办即时性 / 开窗角标 / 新鲜度，问「IH 连推送通道都没有？」）**：**诊断**＝IH 往消费方只有「你来拉」（无 SSE / webhook），自己拉两个视图也是 120s 死轮询（README 明写不抓 SSE 帧）；`air` 投影只留 `advice` 一句。都是 12-17 方案「`GET /api/info/events` 首期不上线」的遗留，不是故障。
+  - **门铃 `GET /api/info/events`（`1.2.0`）**：SSE，契约对齐 schedule-view——帧只当闹钟（`data` 只有 `seq/source/kind/op`，内容回拉快照）；`ready.cursor` 续传、单批 >256 或游标领先水位发 `gap`、30s ping、10 分钟 bye、并发上限 32；`/api/info/query` 带全局水位 `latest_seq`（先读水位后读条目，不漏）；按消费方 source/kind 白名单过滤。
+  - **上游订阅 `source.wake`**：IH 订阅 schedule-view `/api/schedule/events`，帧到即拉快照（续传游标取本源 cursor 的 `latest_seq`；冷启动先等首轮同步）；轮询仍兜底（样例：`schedule_view` 120→60s、`air_view` 120→15s）。
+  - **门铃两项收尾（自查时发现）**：① 连接级过滤 `?source=a,b&kind=x,y`（只能在自己的白名单内再收窄）——空气读数 15s 一变，不过滤的话每条连接每 15s 都被吵一次；② `events` 表保留期 `server.events_retention_days`（默认 30 天，每日清一次 + `gap(replay_expired)`）——这张表原本「不清理」，而本轮把空气轮询从 120s 提到 15s，等于让它涨速最多 ×8（实测现网每次轮询都变：30 条/时 → 最多 240 条/时），再不设上限库会一直涨。
+  - **air `attributes.linkage` 原样透传**（`ventilation` / `reasons` / `outdoor_weather` / `temp_suitable`），`attributes.advice` 照旧。
+  - **同批「规划了没做」的其它两项（用户「还有什么规划了没做的？一次都做了」）**：① **天气预报进 IH**——新 connector `his_weather_view`（读空气视图 `/api/weather`）、kind `weather`、预设 `home_weather`（1 条，`attributes.today` / `tomorrow` 原样透传，形状与屏端直读视图一致）；② **摩天轮演出进 IH**——适配器真跑时把「通过筛选的折扣 / 低价演出」落 `run/shows-snapshot.json`（抓取不完整不落；另给 `--snapshot-only` 只落快照不推），IH 用现成的 `http_json` 读成 source `shows_motianlun`、预设 `discount_shows`；两源各留各的事实（让位场次带 `yield_to_feishu`），跨源「谁便宜谁做主」仍只在适配器里算。至此「摩天轮只接管了通知、数据源没进 IH」这条 12-17 方案遗留也关掉。
+  - **验证**：IH **103 passed / 23 subtests**（新增 20 例）；motianlun **44 passed**；feishu 50；根仓 **436 passed / 5 skipped**；两份样例配置 `--check-config` 通过。真进程实测（系统 python 3.12 + curl / http.client）：跨进程写入 → 约 1s 收到 `change`、`Last-Event-ID` 回放正确、坏令牌 401；**真 schedule-view + 真 IH 全链路**（IH 轮询故意设 600s）：往事件流追加待办 → 约 1s IH 门铃 `change`，追加「完成」→ `view_exit`。**230 生产机预演**（临时实例，投递 / fact / 飞书三源全关）：7 源 ok、`home_weather` 出「今天 小雨 11~19℃…」、`home_air` 的 `linkage` 整块透传、`discount_shows` 20/77、到 10091 的 wake 连接 ESTABLISHED、摩天轮真实抓取 149 条（完整）留 77 条。
+  - **文档同批**：`info-hub/README.md`、`motianlun/README.md`、`IH对接指南-消费方-只读查询`（新增 §5.5 + 天气 / 折扣演出）、`InfoHub能力说明-对外版.md`、设计方案 §3 接口表、`AGENTS.md`、`deploy/vip100/README.md` §11.4。**生产仍是 1.1.0、待部署**（步骤见 §11.4）。
 - 2026-12-19 **HISC 从「只读看板」落成一期管理（用户指出平台啥也管不了）**：**诊断**＝生产跑的是旧 14 资源子集（缺整个「运行」组、订阅只剩试跑、接入完全没有 InfoHub），且 `allow_write` 被 13:03 那次配置发布覆盖回 `false`（G-W 的开写状态丢失）。**处理**：生产配置补全为完整 **23 资源 / 6 组**，并按已评审的一期范围开写（`allow_write=true` + `allow_actions` 全量）。
   - **订阅**：DailyStack 手动拉取（`ds-pull`）+ 试跑；**接入**：InfoHub 健康/来源/条目/fact 只读 + **InfoHub 手动同步**（`info-hub-sync`，从订阅组移入接入组）；**运行**（新增组）：日程/空气视图 unit 状态+重启（受限执行端）、空气视图配置 查看/发布/回滚。
   - **推送**：按《HISC 方案》§4.4「一期只读查看 outbox/审计/价目表」；**2026-12-19 用户拍板「现在就给推送真管理」后已开放手动触发（见下条）**。

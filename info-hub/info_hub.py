@@ -3,7 +3,8 @@
 
 范围（严格按 `docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md` 评审修订版 v2）：
 - **正式生产**：统一查询 + 受控投递；SQLite 是局部物化/查询索引（恢复点由 HA datasync 管理）；
-- 首期只做窄的只读列表契约，有上限 + `truncated` 标记，不做游标分页/事件流/模式 C；
+- 只读列表契约，有上限 + `truncated` 标记，不做游标分页/模式 C；变更门铃走
+  `GET /api/info/events`（SSE，帧只当闹钟，内容一律回拉快照；2026-12-19 新增）；
 - 同步语义三选一：`snapshot` / `delta`（首期不实现，配置拒绝）/ `rolling_window`；
 - 配置白名单校验 + 版本 + 失败保留上一有效；不执行任意脚本/表达式/SQL/模板；
 - 权限按消费方凭据 + source/kind/字段白名单；非管理方不看地址/凭据引用/原始错误；
@@ -28,12 +29,14 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-HUB_VERSION = "1.1.0"
+HUB_VERSION = "1.2.0"
+# 门铃事件默认保留 30 天：events 表只服务续传（没有别的读者），空气 15s 一变时约 17 万行/月
+DEFAULT_EVENTS_RETENTION_DAYS = 30
 
 CST = timezone(timedelta(hours=8))
 
 CONNECTORS = (
-    "http_json", "rss_atom", "his_air_view", "his_schedule_view",
+    "http_json", "rss_atom", "his_air_view", "his_schedule_view", "his_weather_view",
     "feishu_bitable", "feishu_docx_culture", "feishu_docx_games",
 )
 FEISHU_CONNECTORS = ("feishu_bitable", "feishu_docx_culture", "feishu_docx_games")
@@ -72,7 +75,7 @@ ALLOWED_FACT_SOURCE_KEYS = {"token_env", "types", "href_prefixes", "description"
 ALLOWED_ADMIN_SYNC_KEYS = {
     "enabled", "token_env", "allowed_sources", "audit_log", "description",
 }
-ALLOWED_SERVER_KEYS = {"bind", "port"}
+ALLOWED_SERVER_KEYS = {"bind", "port", "events_retention_days"}
 ALLOWED_KIND_KEYS = {
     "display_name", "required", "fields", "time", "aliases",
     "default_query", "voice_template", "card_fields", "shadow_rule",
@@ -84,9 +87,11 @@ ALLOWED_SHADOW_KEYS = {"trigger", "level", "ttl_seconds", "body_template"}
 ALLOWED_SOURCE_KEYS = {
     "kind", "connector", "sync_mode", "enabled", "path", "url", "scope",
     "mapping", "identity", "poll_every_s", "retention_days", "timeout_s",
-    "shadow_notice", "token_env", "projection",
+    "shadow_notice", "token_env", "projection", "wake",
     "app_token", "table_id", "doc_token", "app_id_env", "app_secret_env", "api_base",
 }
+# 变更订阅（source.wake）：上游 SSE 只当闹钟，触发立刻拉快照；轮询仍是兜底。
+ALLOWED_WAKE_KEYS = {"url", "token_env"}
 ALLOWED_MAPPING_KEYS = {
     "items_path", "id", "title", "summary", "updated_at", "status",
     "start_at", "end_at", "published_at", "expires_at", "tags", "url",
@@ -275,6 +280,10 @@ def validate_config(raw, base_dir):
         port = server.get("port", 10098)
         if not isinstance(port, int) or not (1 <= port <= 65535):
             errors.append("server.port 必须在 1..65535")
+        # 门铃事件保留期（天）：events 只服务续传，过期即删；0 = 不清理
+        retain = server.get("events_retention_days", DEFAULT_EVENTS_RETENTION_DAYS)
+        if not isinstance(retain, int) or isinstance(retain, bool) or retain < 0:
+            errors.append("server.events_retention_days 必须是非负整数")
 
     kinds = raw.get("kinds")
     if not isinstance(kinds, dict) or not kinds:
@@ -364,7 +373,7 @@ def validate_config(raw, base_dir):
             errors.append("%s http_json 首期只支持 snapshot" % where)
         if conn in FEISHU_CONNECTORS and mode != "snapshot":
             errors.append("%s %s 只支持 snapshot" % (where, conn))
-        if conn in ("his_air_view", "his_schedule_view"):
+        if conn in ("his_air_view", "his_schedule_view", "his_weather_view"):
             if mode != "snapshot":
                 errors.append("%s %s 只支持 snapshot" % (where, conn))
             if not isinstance(s.get("url"), str) or not s.get("url"):
@@ -395,6 +404,13 @@ def validate_config(raw, base_dir):
                 errors.append("%s 需要 path 或 url 之一" % where)
             if s.get("path") and s.get("url"):
                 errors.append("%s path 与 url 只能给一个" % where)
+        if s.get("wake") is not None:
+            w = s["wake"]
+            if _check_keys(w, ALLOWED_WAKE_KEYS, where + ".wake", errors):
+                if not isinstance(w.get("url"), str) or not w["url"].startswith(("http://", "https://")):
+                    errors.append("%s.wake.url 必须是 http(s) 地址" % where)
+                if "token_env" in w and (not isinstance(w.get("token_env"), str) or not w["token_env"]):
+                    errors.append("%s.wake.token_env 必须是非空环境变量名" % where)
         if mode == "snapshot" and (not isinstance(s.get("scope"), str) or not s.get("scope")):
             errors.append("%s snapshot 必须声明 scope" % where)
         if not isinstance(s.get("enabled", True), bool):
@@ -611,6 +627,7 @@ def validate_config(raw, base_dir):
     cfg.setdefault("server", {"bind": "127.0.0.1", "port": 10098})
     cfg["server"].setdefault("bind", "127.0.0.1")
     cfg["server"].setdefault("port", 10098)
+    cfg["server"].setdefault("events_retention_days", DEFAULT_EVENTS_RETENTION_DAYS)
     for s in cfg["sources"].values():
         s.setdefault("enabled", True)
         s.setdefault("shadow_notice", False)
@@ -1033,6 +1050,68 @@ class InfoStore:
         try:
             row = conn.execute("SELECT * FROM sources WHERE id=?", (source_id,)).fetchone()
             return dict(row) if row else None
+        finally:
+            conn.close()
+
+    def latest_seq(self):
+        """全局事件水位（MAX(seq)，空表为 0）。
+
+        不按消费方过滤：快照 `latest_seq` 与门铃 `since` 用同一把尺子，否则白名单窄的
+        消费方会拿「别人家的水位」来对账。快照侧必须先读水位再读条目——之后提交的
+        变更一定落在水位之后，门铃会重放，至多多拉一次快照，不会漏。
+        """
+        conn = self._conn()
+        try:
+            row = conn.execute("SELECT MAX(seq) AS m FROM events").fetchone()
+            return int(row["m"] or 0)
+        finally:
+            conn.close()
+
+    def first_seq(self):
+        """现存最早的事件 seq（空表为 0）。`since + 1 < first_seq` = 续传区间已被保留期清掉。"""
+        conn = self._conn()
+        try:
+            row = conn.execute("SELECT MIN(seq) AS m FROM events").fetchone()
+            return int(row["m"] or 0)
+        finally:
+            conn.close()
+
+    def purge_events_before(self, cutoff_iso):
+        """删掉 observed_at 早于 cutoff 的事件（observed_at 一律是带偏移的 ISO 串，按字典序比）。"""
+        conn = self._conn()
+        try:
+            with conn:
+                cur = conn.execute("DELETE FROM events WHERE observed_at < ?", (cutoff_iso,))
+                return cur.rowcount
+        finally:
+            conn.close()
+
+    def events_after(self, seq, limit=257, sources=None, kinds=None):
+        """seq 之后的事件（升序），供变更门铃 replay/tail。
+
+        - sources/kinds 是消费方可见性过滤（None=不过滤，空集=什么都看不到）；
+        - 只回 seq/source/kind/op/observed_at：门铃只说「哪个源的哪类东西变了」，
+          不带 item_id/标题，内容一律回拉快照（快照侧另有字段白名单）。
+        """
+        sources = None if sources is None else sorted(sources)
+        kinds = None if kinds is None else sorted(kinds)
+        if (sources is not None and not sources) or (kinds is not None and not kinds):
+            return []
+        clauses = ["seq > ?"]
+        params = [int(seq)]
+        if sources is not None:
+            clauses.append("source IN (%s)" % ",".join("?" * len(sources)))
+            params.extend(sources)
+        if kinds is not None:
+            clauses.append("kind IN (%s)" % ",".join("?" * len(kinds)))
+            params.extend(kinds)
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT seq, source, kind, op, observed_at FROM events WHERE %s "
+                "ORDER BY seq LIMIT ?" % " AND ".join(clauses),
+                params + [int(limit)]).fetchall()
+            return [dict(r) for r in rows]
         finally:
             conn.close()
 
@@ -1499,7 +1578,10 @@ def _fetch_his_view_json(source_cfg, default_token_env, timeout=8):
 
 
 def sync_his_air_view(store, cfg, source_id, now=None, payload=None):
-    """Read-only projection from his-airmonitor-view `/api/view` (uses upstream level/advice only)."""
+    """Read-only projection from his-airmonitor-view `/api/view`.
+
+    房间读数 + 上游 level/advice；`air.linkage` 原样透传到 `attributes.linkage`
+    （开窗高亮 ventilation / reasons / 室外天气角标都在里面），不重算、不裁剪。"""
     s = cfg["sources"][source_id]
     attempted_at = now or now_iso()
     store.ensure_source(cfg, source_id)
@@ -1537,6 +1619,9 @@ def sync_his_air_view(store, cfg, source_id, now=None, payload=None):
             attrs = {"room": room, **metrics}
             if isinstance(advice, str) and advice.strip():
                 attrs["advice"] = advice.strip()
+            if linkage:
+                # 开窗联动整体透传：屏端不必因为走 IH 就退化成只剩一句建议文本
+                attrs["linkage"] = linkage
             items.append({
                 "source": source_id, "kind": s["kind"], "id": str(room),
                 "title": "%s空气" % label, "summary": "，".join(parts)[:120],
@@ -1600,6 +1685,67 @@ def sync_his_schedule_view(store, cfg, source_id, now=None, payload=None):
                                      complete=True,
                                      exit_op="view_exit" if s.get("projection") else None,
                                      source_meta=meta or None)
+    except IngestError as exc:
+        store.record_source_failure(source_id, "%s: %s" % (exc.code, exc.message), attempted_at)
+        return {"ok": False, "source": source_id, "error": "%s: %s" % (exc.code, exc.message)}
+
+
+def _weather_summary(item):
+    """今明两天预报 → 一句摘要（`今天 多云 12~21℃ 降水概率 10%；明天 …`），缺项跳过不编。"""
+    def day(label, d):
+        if not isinstance(d, dict):
+            return ""
+        bits = [label]
+        if d.get("text"):
+            bits.append(str(d["text"]))
+        high, low = d.get("high"), d.get("low")
+        if high is not None and low is not None:
+            bits.append("%s~%s℃" % (low, high))
+        elif high is not None:
+            bits.append("最高 %s℃" % high)
+        if d.get("precip") is not None:
+            bits.append("降水概率 %s%%" % d["precip"])
+        return " ".join(bits)
+
+    parts = [p for p in (day("今天", item.get("today")), day("明天", item.get("tomorrow"))) if p]
+    return "；".join(parts)[:120]
+
+
+def sync_his_weather_view(store, cfg, source_id, now=None, payload=None):
+    """Read-only projection from his-airmonitor-view `/api/weather`（今明两天预报）。
+
+    `today` / `tomorrow`（date/high/low/text/precip/precip_mm）与 `source` **原样透传**到
+    `attributes`，形状与视图一致（屏端从直读视图改读 IH 不用换解析）；视图降级时带的
+    `stale: true` 一并透传，让消费方知道这是最后一次成功值。单独成源（不并进空气条目）：
+    天气预报挂了只标这一个源 stale，房间读数照常。"""
+    s = cfg["sources"][source_id]
+    attempted_at = now or now_iso()
+    store.ensure_source(cfg, source_id)
+    try:
+        data = payload if payload is not None else _fetch_his_view_json(
+            s, "HIS_AM_TOKEN", timeout=int(s.get("timeout_s", 8)))
+        if not isinstance(data, dict):
+            raise IngestError("PARSE_ERROR", "weather 视图响应不是对象")
+        item = data.get("item")
+        if not isinstance(item, dict) or not isinstance(item.get("today"), dict):
+            raise IngestError("NO_DATA", "weather 视图缺少今日预报（不编造快照）")
+        updated = attempted_at
+        if isinstance(item.get("source_ts"), (int, float)):
+            try:
+                updated = parse_dt(item.get("source_ts"))
+            except IngestError:
+                updated = attempted_at
+        attrs = {k: item[k] for k in ("today", "tomorrow", "source") if item.get(k) is not None}
+        if item.get("stale"):
+            attrs["stale"] = True
+        items = [{
+            "source": source_id, "kind": s["kind"], "id": "forecast",
+            "title": "天气预报", "summary": _weather_summary(item), "status": "active",
+            "start_at": None, "end_at": None, "published_at": None,
+            "updated_at": updated, "observed_at": attempted_at, "expires_at": None,
+            "tags": [], "attributes": attrs, "url": None,
+        }]
+        return store.ingest_snapshot(cfg, source_id, items, observed_at=attempted_at, complete=True)
     except IngestError as exc:
         store.record_source_failure(source_id, "%s: %s" % (exc.code, exc.message), attempted_at)
         return {"ok": False, "source": source_id, "error": "%s: %s" % (exc.code, exc.message)}
@@ -2180,6 +2326,8 @@ def sync_source(store, cfg, source_id, now=None):
         return sync_his_air_view(store, cfg, source_id, now=now)
     if s["connector"] == "his_schedule_view":
         return sync_his_schedule_view(store, cfg, source_id, now=now)
+    if s["connector"] == "his_weather_view":
+        return sync_his_weather_view(store, cfg, source_id, now=now)
     if s["connector"] == "feishu_bitable":
         return sync_feishu_bitable(store, cfg, source_id, now=now)
     if s["connector"] == "feishu_docx_culture":
@@ -2198,16 +2346,18 @@ def sync_all(store, cfg, now=None):
     return results
 
 
-def sync_due_sources(store, cfg, due_map, now_mono, now=None):
+def sync_due_sources(store, cfg, due_map, now_mono, now=None, force=None):
     """按 source.poll_every_s（默认 900s）决定本轮该同步哪些源；供服务后台调度与离线测试用。
 
     due_map 由调用方持有：缺失/<= now_mono 表示到期；同步后写回 now_mono + poll_every_s。
+    force 里的源不看到期时间、本轮必同步（上游变更订阅叫醒），同步后同样重新计轮询周期。
     """
+    force = force or ()
     results = []
     for sid, s in cfg["sources"].items():
         if not s.get("enabled", True):
             continue
-        if sid in due_map and due_map[sid] > now_mono:
+        if sid in due_map and due_map[sid] > now_mono and sid not in force:
             continue
         results.append(sync_source(store, cfg, sid, now=now))
         due_map[sid] = now_mono + int(s.get("poll_every_s", 900))
@@ -2462,6 +2612,8 @@ def query_items(store, cfg, consumer, raw_params=None, preset_name=None, now=Non
                            "from": start_dt.isoformat(timespec="seconds"),
                            "to": end_dt.isoformat(timespec="seconds")}
     where_sql = " AND ".join(clauses) if clauses else "1=1"
+    # 水位先于条目读（见 InfoStore.latest_seq）：门铃至少一次语义，宁多拉不漏
+    latest_seq = store.latest_seq()
     rows, total = store.query_rows(
         where_sql, sql_params, params["sort"], params["order"],
         limit=params["limit"] + 1,
@@ -2518,6 +2670,7 @@ def query_items(store, cfg, consumer, raw_params=None, preset_name=None, now=Non
         "total": total,
         "truncated": truncated,
         "sources": sources_out,
+        "latest_seq": latest_seq,
     }
 
 

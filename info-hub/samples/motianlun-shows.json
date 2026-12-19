@@ -1,0 +1,111 @@
+{
+ "v": 1,
+ "source": "motianlun",
+ "scope": "motianlun:discount_shows",
+ "generated_at": "2026-12-19T08:10:00+08:00",
+ "city": "4403",
+ "city_name": "深圳",
+ "weeks": 4,
+ "low_price": 200,
+ "kept": 3,
+ "skipped_dedup": 1,
+ "items": [
+  {
+   "id": "6001",
+   "title": "卡农 · 经典名曲音乐会",
+   "summary": "12月20日-12月29日 · 深圳音乐厅 · ¥166 起 · 6.2折起",
+   "updated_at": "2026-12-19T08:10:00+08:00",
+   "status": "active",
+   "start_at": "2026-12-20T00:00:00+08:00",
+   "end_at": "2026-12-29T23:59:59+08:00",
+   "expires_at": "2026-12-29T23:59:59+08:00",
+   "date_text": "12月20日-12月29日",
+   "date_raw": "2026.12.20-2026.12.29",
+   "venue": "深圳音乐厅",
+   "city": "深圳",
+   "price": "¥166 起",
+   "min_price": 166,
+   "discount": "6.2折起",
+   "show_type": "音乐会",
+   "yield_to_feishu": false,
+   "feishu_price": null,
+   "tags": [
+    "6.2折起",
+    "≤¥200"
+   ],
+   "url": "https://www.motianlun.cn/show/6001?name=%E5%8D%A1%E5%86%9C%20%C2%B7%20%E7%BB%8F%E5%85%B8%E5%90%8D%E6%9B%B2%E9%9F%B3%E4%B9%90%E4%BC%9A"
+  },
+  {
+   "id": "6002",
+   "title": "开心麻花 · 旋转卡门",
+   "summary": "12月27日 · 深圳保利剧院 · ¥99 起",
+   "updated_at": "2026-12-19T08:10:00+08:00",
+   "status": "active",
+   "start_at": "2026-12-27T00:00:00+08:00",
+   "end_at": "2026-12-27T23:59:59+08:00",
+   "expires_at": "2026-12-27T23:59:59+08:00",
+   "date_text": "12月27日",
+   "date_raw": "2026.12.27",
+   "venue": "深圳保利剧院",
+   "city": "深圳",
+   "price": "¥99 起",
+   "min_price": 99,
+   "discount": "",
+   "show_type": "话剧",
+   "yield_to_feishu": false,
+   "feishu_price": null,
+   "tags": [
+    "≤¥200"
+   ],
+   "url": "https://www.motianlun.cn/show/6002?name=%E5%BC%80%E5%BF%83%E9%BA%BB%E8%8A%B1%20%C2%B7%20%E6%97%8B%E8%BD%AC%E5%8D%A1%E9%97%A8"
+  },
+  {
+   "id": "6000",
+   "title": "已结束的旧场次（过期样例）",
+   "summary": "12月1日 · 某剧院 · ¥120 起",
+   "updated_at": "2026-12-19T08:10:00+08:00",
+   "status": "expired",
+   "start_at": "2026-12-01T00:00:00+08:00",
+   "end_at": "2026-12-01T23:59:59+08:00",
+   "expires_at": "2026-12-01T23:59:59+08:00",
+   "date_text": "12月1日",
+   "date_raw": "2026.12.01",
+   "venue": "某剧院",
+   "city": "深圳",
+   "price": "¥120 起",
+   "min_price": 120,
+   "discount": "",
+   "show_type": "音乐会",
+   "yield_to_feishu": false,
+   "feishu_price": null,
+   "tags": [
+    "≤¥200"
+   ],
+   "url": "https://www.motianlun.cn/show/6000?name=%E5%B7%B2%E7%BB%93%E6%9D%9F%E7%9A%84%E6%97%A7%E5%9C%BA%E6%AC%A1%EF%BC%88%E8%BF%87%E6%9C%9F%E6%A0%B7%E4%BE%8B%EF%BC%89"
+  },
+  {
+   "id": "6003",
+   "title": "《爱乐之城》经典电影作品音乐会",
+   "summary": "12月24日 · 南山文体中心 · ¥166 起",
+   "updated_at": "2026-12-19T08:10:00+08:00",
+   "status": "active",
+   "start_at": "2026-12-24T00:00:00+08:00",
+   "end_at": "2026-12-24T23:59:59+08:00",
+   "expires_at": "2026-12-24T23:59:59+08:00",
+   "date_text": "12月24日",
+   "date_raw": "2026.12.24",
+   "venue": "南山文体中心",
+   "city": "深圳",
+   "price": "¥166 起",
+   "min_price": 166,
+   "discount": "",
+   "show_type": "音乐会",
+   "yield_to_feishu": true,
+   "feishu_price": 50,
+   "tags": [
+    "≤¥200"
+   ],
+   "url": "https://www.motianlun.cn/show/6003?name=%E3%80%8A%E7%88%B1%E4%B9%90%E4%B9%8B%E5%9F%8E%E3%80%8B%E7%BB%8F%E5%85%B8%E7%94%B5%E5%BD%B1%E4%BD%9C%E5%93%81%E9%9F%B3%E4%B9%90%E4%BC%9A"
+  }
+ ]
+}

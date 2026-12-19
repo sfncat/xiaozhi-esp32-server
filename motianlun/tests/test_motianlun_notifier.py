@@ -431,3 +431,142 @@ def test_push_writes_price_table(tmp_path, monkeypatch):
     assert prices.exists(), "真推必须落盘价目表（供飞书侧对称裁决）"
     table = mt.PriceTable(str(prices))
     assert table.get(mt.normalize_name("某演出"), "motianlun") == 100
+
+
+# ── InfoHub 只读投影快照（2026-12-19）──────────────────────────────
+#
+# 快照给 IH 的 http_json connector 按路径读：字段在这里预整形；让位的场次也进快照
+# （带 yield_to_feishu 标记）；抓取不完整不落盘。规则见 notifier 顶部说明。
+
+TODAY = rss.datetime(2026, 12, 19).date()
+
+
+def test_snapshot_entry_fields_and_flags():
+    s = _show("s1", "卡农音乐会", price=166, disc="6.2", date="2026.12.20-2026.12.29")
+    s["venueName"] = "深圳音乐厅"
+    s["showType"] = {"name": "Concert", "displayName": "音乐会"}
+    e = mt.snapshot_entry(s, "深圳", 200, TODAY, "2026-12-19T08:10:00+08:00")
+
+    assert e["id"] == "s1" and e["title"] == "卡农音乐会"
+    assert e["summary"] == "12月20日-12月29日 · 深圳音乐厅 · ¥166 起 · 6.2折起"
+    assert e["updated_at"] == "2026-12-19T08:10:00+08:00"
+    assert e["status"] == "active"
+    assert e["start_at"] == "2026-12-20T00:00:00+08:00"
+    # expires_at = 场次结束日 23:59:59：IH 的 active 查询据此滤掉已结束的场
+    assert e["expires_at"] == "2026-12-29T23:59:59+08:00" and e["end_at"] == e["expires_at"]
+    assert e["price"] == "¥166 起" and e["min_price"] == 166
+    assert e["discount"] == "6.2折起" and e["show_type"] == "音乐会"
+    assert e["tags"] == ["6.2折起", "≤¥200"]          # 166 ≤ 200 → 低价标签
+    assert e["yield_to_feishu"] is False and e["feishu_price"] is None
+    assert e["url"].startswith("https://www.motianlun.cn/show/s1?name=")
+
+
+def test_snapshot_entry_expired_and_missing_price():
+    gone = mt.snapshot_entry(_show("s0", "已散场", date="2026.12.01"), "深圳", 200, TODAY, "t")
+    assert gone["status"] == "expired"
+    noprice = _show("s2", "待定票价")
+    noprice["priceInfo"] = {}
+    e = mt.snapshot_entry(noprice, "深圳", 200, TODAY, "t")
+    assert e["price"] == "" and e["min_price"] is None and e["tags"] == []
+    assert e["status"] == "active"
+
+
+def test_build_snapshot_keeps_yielded_with_flag_and_feishu_price(tmp_path):
+    """两源各留各的事实：让位给飞书的场次也进快照，只是带标记 + 对方价。"""
+    kept = [_show("s1", "摩天轮独有线", price=99)]
+    skipped = [_show("s2", "《爱乐之城》经典电影作品音乐会", price=166)]
+    table = mt.PriceTable(str(tmp_path / "prices.json"))
+    table.put(mt.normalize_name("《爱乐之城》经典电影作品音乐会"), 50, "feishu-culture")
+
+    snap = mt.build_snapshot(kept, skipped, today=TODAY, generated_at="2026-12-19T08:10:00+08:00",
+                             price_table=table)
+
+    assert snap["scope"] == "motianlun:discount_shows" and snap["v"] == 1
+    assert snap["kept"] == 1 and snap["skipped_dedup"] == 1
+    by_id = {i["id"]: i for i in snap["items"]}
+    assert by_id["s1"]["yield_to_feishu"] is False and by_id["s1"]["feishu_price"] is None
+    assert by_id["s2"]["yield_to_feishu"] is True and by_id["s2"]["feishu_price"] == 50
+    # 没有 showId 的进不去（IH 要求 id/title 必填）
+    broken = mt.build_snapshot([{"showName": "无 id"}], [], today=TODAY)
+    assert broken["items"] == []
+
+
+def test_snapshot_written_on_push_or_snapshot_only_not_on_dry_run(tmp_path, monkeypatch):
+    import feishu_gateway.notifier as outlet
+
+    calls = []
+    monkeypatch.setattr(mt, "collect", lambda **kw: ([_show("s1", "某演出", price=100)], []))
+    monkeypatch.setattr(outlet, "deliver_or_publish",
+                        lambda *a, **k: calls.append(1) or {"ok": True, "channel": "test"})
+    cfg = _notice_cfg(tmp_path)
+    snap = tmp_path / "run" / "shows-snapshot.json"
+    prices = tmp_path / "run" / "show-prices.json"
+
+    rc = mt.main(["--dry-run", "--notice-config", cfg, "--prices", str(prices)])
+    assert rc == 0 and not snap.exists(), "dry-run 不落快照（与价目表同一口径）"
+
+    rc = mt.main(["--snapshot-only", "--notice-config", cfg, "--prices", str(prices)])
+    assert rc == 0 and snap.exists()
+    assert not prices.exists(), "--snapshot-only 只刷新快照，不写共享价目表"
+    assert calls == [], "--snapshot-only 不推"
+
+    snap.unlink()
+    rc = mt.main(["--push", "--notice-config", cfg, "--prices", str(prices)])
+    assert rc == 0 and snap.exists() and calls == [1]
+    doc = json.loads(snap.read_text(encoding="utf-8"))
+    assert doc["items"][0]["id"] == "s1" and doc["kept"] == 1
+    assert not (tmp_path / "run" / "shows-snapshot.json.tmp").exists(), "原子替换后不留临时文件"
+
+
+def test_incomplete_fetch_does_not_write_snapshot(tmp_path, monkeypatch):
+    """抓取不完整（上游报错 / 页数耗尽）→ 不落快照，IH 保留上一份。"""
+    def partial(**kw):
+        kw["report"].update(complete=False, fetched=3)
+        return ([_show("s1", "某演出")], [])
+
+    monkeypatch.setattr(mt, "collect", partial)
+    snap = tmp_path / "run" / "shows-snapshot.json"
+    rc = mt.main(["--snapshot-only", "--notice-config", _notice_cfg(tmp_path),
+                  "--prices", str(tmp_path / "run" / "show-prices.json")])
+    assert rc == 0 and not snap.exists()
+
+
+def test_fetch_all_marks_completeness(monkeypatch):
+    """last_complete：自然结束 = True；上游报错 / 页数耗尽 = False。"""
+    monkeypatch.setattr(rss.time, "sleep", lambda s: None)
+
+    # 自然结束：下一页为空
+    fake = FakeResp({0: ([_show("a", "演")], {"total": 1})})
+    monkeypatch.setattr(rss.MotianlunClient, "fetch_page", lambda self, off, **kw: fake(off))
+    c = rss.MotianlunClient()
+    assert len(c.fetch_all()) == 1 and c.last_complete is True
+
+    # 回绕（本页 0 新增）也算自然结束
+    fake = FakeResp({0: ([_show("a", "演")], {}), 1: ([_show("a", "演")], {})})
+    c = rss.MotianlunClient()
+    assert len(c.fetch_all()) == 1 and c.last_complete is True
+
+    # 上游报错：不完整
+    monkeypatch.setattr(rss.MotianlunClient, "fetch_page",
+                        lambda self, off, **kw: {"statusCode": 503, "success": False})
+    c = rss.MotianlunClient()
+    assert c.fetch_all() == [] and c.last_complete is False
+
+    # 页数耗尽仍没走到自然结束：不完整
+    endless = lambda self, off, **kw: {"statusCode": 200, "data": {
+        "searchData": [_show("id%d" % off, "演")], "pagination": {"offset": off}}}
+    monkeypatch.setattr(rss.MotianlunClient, "fetch_page", endless)
+    c = rss.MotianlunClient()
+    assert len(c.fetch_all(max_pages=3)) == 3 and c.last_complete is False
+
+
+def test_collect_reports_completeness(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(rss.MotianlunClient, "fetch_all",
+                        lambda self, max_pages=50: setattr(self, "last_complete", True) or
+                        [_show("s1", "某演出")])
+    monkeypatch.setattr(rss, "should_include", lambda s, t, w, lp: (True, ""))
+
+    kept, skipped = mt.collect(report=seen)
+
+    assert len(kept) == 1 and seen == {"complete": True, "fetched": 1}

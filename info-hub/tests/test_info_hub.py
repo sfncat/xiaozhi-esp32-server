@@ -1,15 +1,18 @@
 import copy
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 HUB_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HUB_DIR))
@@ -45,6 +48,43 @@ def rss_bytes():
     return (HUB_DIR / "samples" / "engineering_news.xml").read_bytes()
 
 
+def _wait_until(pred, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _read_sse(resp):
+    """读一帧 SSE，返回 (event, data, id)。
+
+    注释心跳 → ("ping", None, None)；连接结束 → ("eof", None, None)；没有 data 的空帧
+    （如开头的 retry）跳过。阻塞读受 urlopen 的 timeout 约束，等不到帧即用例失败。
+    """
+    event, data, eid = "message", [], None
+    while True:
+        raw = resp.readline()
+        if not raw:
+            return ("eof", None, eid)
+        line = raw.decode("utf-8").rstrip("\r\n")
+        if line.startswith(":"):
+            return ("ping", None, None)
+        if not line:
+            if event != "message" or data:
+                return (event, json.loads("\n".join(data)) if data else None, eid)
+            continue
+        field, _, value = line.partition(":")
+        value = value.lstrip(" ")
+        if field == "event":
+            event = value
+        elif field == "data":
+            data.append(value)
+        elif field == "id":
+            eid = int(value)
+
+
 class ConfigTests(unittest.TestCase):
     def test_example_config_valid(self):
         cfg = info_hub.load_config(str(HUB_DIR / "config.example.json"))
@@ -70,6 +110,24 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(i=i), tempfile.TemporaryDirectory() as tmp:
                 with self.assertRaises(info_hub.ConfigError):
                     make_cfg(tmp, mutate)
+
+    def test_wake_subscription_config_whitelist(self):
+        good = {"url": "http://unit-sched/api/schedule/events", "token_env": "TEST_WAKE_TOKEN"}
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_cfg(tmp, lambda r: r["sources"]["expo_sample"].update({"wake": good}))
+            self.assertEqual(cfg["sources"]["expo_sample"]["wake"], good)
+        bad = [
+            ({"url": "tcp://unit-sched/events"}, "wake.url"),
+            ({"url": "http://unit-sched/events", "token_env": ""}, "wake.token_env"),
+            ({"url": "http://unit-sched/events", "token_env": 7}, "wake.token_env"),
+            ("http://unit-sched/events", "必须是对象"),
+            ({"url": "http://unit-sched/events", "bogus": 1}, "白名单"),
+        ]
+        for wake, needle in bad:
+            with self.subTest(wake=wake), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(info_hub.ConfigError) as ctx:
+                    make_cfg(tmp, lambda r: r["sources"]["expo_sample"].update({"wake": wake}))
+                self.assertIn(needle, str(ctx.exception))
 
 
 class SnapshotTests(unittest.TestCase):
@@ -474,7 +532,9 @@ class AuthAndVisibilityTests(unittest.TestCase):
         self.assertEqual(none["answer"], "没有找到相关内容。")
 
 
-class ServerTests(unittest.TestCase):
+class _ServerBase(unittest.TestCase):
+    """起一个真实的 InfoHub HTTP 服务（127.0.0.1 随机端口）；HTTP 层用例共用。"""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.env = mock.patch.dict(os.environ, TOKENS)
@@ -503,6 +563,8 @@ class ServerTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8")
 
+
+class ServerTests(_ServerBase):
     def test_http_readonly_auth_endpoints(self):
         st, body = self._get("/health")
         self.assertEqual(st, 200)
@@ -566,6 +628,253 @@ class ServerTests(unittest.TestCase):
         self.assertIn("BAD_KIND", body)
 
 
+class EventsStreamTests(_ServerBase):
+    """变更门铃 `GET /api/info/events`：replay / tail / 白名单 / 游标 / 保活 / 并发上限。"""
+
+    def setUp(self):
+        super().setUp()
+        self._streams = []
+        # 加速 tail / 心跳 / 轮换，用例秒级跑完
+        for name, val in (("SSE_TAIL_POLL_SEC", 0.05), ("SSE_HEARTBEAT_SEC", 0.3),
+                          ("SSE_ROTATION_SEC", 1.0)):
+            patcher = mock.patch.object(hub_server, name, val)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        # 先关流、等门铃线程发现客户端已走（心跳 0.3s 内），再拆临时目录——
+        # 否则残留线程会对着已删掉的库报错
+        for resp in getattr(self, "_streams", []):
+            resp.close()
+        _wait_until(lambda: hub_server._streams._value == hub_server.SSE_MAX_STREAMS, timeout=3)
+        self.httpd.daemon_threads = True
+        super().tearDown()
+
+    def _open_stream(self, token, since=None, headers=None, query=""):
+        url = "http://127.0.0.1:%d/api/info/events" % self.port
+        qs = (["since=%d" % since] if since is not None else []) + ([query] if query else [])
+        if qs:
+            url += "?" + "&".join(qs)
+        req = urllib.request.Request(url, headers=dict(headers or {}))
+        req.add_header("Authorization", "Bearer " + token)
+        resp = urllib.request.urlopen(req, timeout=5)
+        self._streams.append(resp)
+        self.addCleanup(resp.close)
+        return resp
+
+    def _sync_extra_expo(self, n=1):
+        """往样例里加一条新展览并同步 → expo_sample/exhibition 落一条 created 事件。"""
+        data = payload()
+        data["records"].append(dict(data["records"][0], rec_id="ex-2026-09%d" % n,
+                                    name="门铃样例新展览 %d" % n))
+        path = Path(self.tmp.name) / ("expo-plus-%d.json" % n)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        self.cfg["sources"]["expo_sample"]["path"] = str(path)
+        res = info_hub.sync_source(self.store, self.cfg, "expo_sample", now=NOW)
+        self.assertEqual(res["inserted"], 1, res)
+
+    def test_events_stream_replay_ready_tail_change_and_watermark(self):
+        hb = TOKENS["HIS_INFO_HB_TOKEN"]
+        latest = self.store.latest_seq()
+        self.assertGreater(latest, 2)
+        # 快照带全局水位 latest_seq，客户端拿它开订阅
+        snap = json.loads(self._get("/api/info/query?kind=exhibition", hb)[1])
+        self.assertEqual(snap["latest_seq"], latest)
+        resp = self._open_stream(hb, since=0)
+        self.assertEqual(resp.headers.get("Content-Type"), "text/event-stream; charset=utf-8")
+        self.assertEqual(resp.headers.get("X-Accel-Buffering"), "no")
+        replayed = []
+        while True:
+            event, data, eid = _read_sse(resp)
+            if event == "ready":
+                break
+            self.assertEqual(event, "change", (event, data))
+            replayed.append(data)
+            self.assertEqual(eid, data["seq"])
+            # 闹钟只报「哪个源的哪类东西变了」，不带 item_id / 标题
+            self.assertEqual(set(data), {"seq", "source", "kind", "op", "observed_at"})
+        self.assertEqual(data, {"since": 0, "cursor": latest})
+        self.assertEqual([e["seq"] for e in replayed],
+                         [e["seq"] for e in self.store.events_after(0)])
+        # 新变更落库 → tail 到 change 帧；快照水位同步前进
+        self._sync_extra_expo()
+        event, data, eid = _read_sse(resp)
+        self.assertEqual(event, "change")
+        self.assertEqual(data["seq"], latest + 1)
+        self.assertEqual((data["source"], data["kind"], data["op"]),
+                         ("expo_sample", "exhibition", "created"))
+        self.assertEqual(eid, latest + 1)
+        snap = json.loads(self._get("/api/info/query?kind=exhibition", hb)[1])
+        self.assertEqual(snap["latest_seq"], latest + 1)
+
+    def test_events_stream_auth_bad_since_cursor_ahead_and_overflow(self):
+        hb = TOKENS["HIS_INFO_HB_TOKEN"]
+        st, body = self._get("/api/info/events")
+        self.assertEqual((st, json.loads(body)["error"]["code"]), (401, "UNAUTHORIZED"))
+        for bad in ("abc", "-1", "1.5"):
+            st, body = self._get("/api/info/events?since=" + bad, hb)
+            self.assertEqual((st, json.loads(body)["error"]["code"]), (400, "BAD_SINCE"), bad)
+        latest = self.store.latest_seq()
+        # 游标领先本机水位（HA 漂到库更小的那台）：发 gap 后断开，不假装追平
+        resp = self._open_stream(hb, since=latest + 100)
+        event, data, _ = _read_sse(resp)
+        self.assertEqual(event, "gap")
+        self.assertEqual((data["reason"], data["since"], data["latest_seq"]),
+                         ("cursor_ahead", latest + 100, latest))
+        self.assertEqual(_read_sse(resp)[0], "eof")
+        # since 缺省回落 Last-Event-ID（EventSource 自动重连带的是请求头）
+        resp = self._open_stream(hb, headers={"Last-Event-ID": str(latest)})
+        event, data, _ = _read_sse(resp)
+        self.assertEqual((event, data), ("ready", {"since": latest, "cursor": latest}))
+        # replay 超过单批上限 → gap，客户端取快照后带其 latest_seq 重连
+        with mock.patch.object(hub_server, "SSE_MAX_EVENTS", 2):
+            resp = self._open_stream(hb, since=0)
+            event, data, _ = _read_sse(resp)
+            self.assertEqual(event, "gap")
+            self.assertEqual((data["reason"], data["limit"], data["latest_seq"]),
+                             ("replay_overflow", 2, latest))
+
+    def test_events_stream_respects_consumer_whitelist(self):
+        hb_latest = self.store.latest_seq()
+        self._sync_extra_expo()  # seq = hb_latest + 1（展览；voice 下面收窄后看不见）
+        # voice 收窄成只看 article：展览源的变更不进它的门铃
+        voice = next(c for c in self.cfg["consumers"] if c["name"] == "voice")
+        voice["kinds"], voice["sources"] = ["article"], ["engineering_news"]
+        visible = self.store.events_after(0, sources={"engineering_news"}, kinds={"article"})
+        self.assertTrue(visible)
+        resp = self._open_stream(TOKENS["HIS_INFO_VOICE_TOKEN"], since=0)
+        replayed = []
+        event, data, _ = _read_sse(resp)
+        while event == "change":
+            replayed.append(data)
+            event, data, _ = _read_sse(resp)
+        self.assertEqual(event, "ready", (event, data))
+        self.assertEqual([e["seq"] for e in replayed], [e["seq"] for e in visible])
+        # cursor 停在最后一个「自己看得见」的事件，不是全局水位
+        self.assertEqual(data, {"since": 0, "cursor": visible[-1]["seq"]})
+        self.assertLess(data["cursor"], self.store.latest_seq())
+        # 管理员没有白名单：同一时刻看得到
+        admin = self._open_stream(TOKENS["HIS_INFO_CONSOLE_TOKEN"], since=hb_latest + 1)
+        event, data, _ = _read_sse(admin)
+        self.assertEqual((event, data), ("ready", {"since": hb_latest + 1, "cursor": hb_latest + 1}))
+        self._sync_extra_expo(2)  # seq = hb_latest + 2
+        for _ in range(2):  # voice：跨两个心跳间隔（远超 tail 周期）只应看到 ping
+            event, seen, _ = _read_sse(resp)
+            self.assertEqual(event, "ping", (event, seen))
+        event, data, _ = _read_sse(admin)
+        self.assertEqual((event, data["seq"]), ("change", hb_latest + 2))
+
+    def test_events_stream_per_connection_filter(self):
+        """?source / ?kind 只在自己的白名单里再收窄：只关心某一源的连接不被别的源吵。"""
+        hb = TOKENS["HIS_INFO_HB_TOKEN"]
+        expo_only = self.store.events_after(0, sources={"expo_sample"}, kinds={"exhibition"})
+        self.assertTrue(expo_only)
+        # kind 可写别名；source + kind 同时给 = 同时满足（AND）
+        resp = self._open_stream(hb, since=0, query="source=expo_sample&kind=" + quote("展会"))
+        replayed = []
+        event, data, _ = _read_sse(resp)
+        while event == "change":
+            replayed.append(data)
+            event, data, _ = _read_sse(resp)
+        self.assertEqual(event, "ready", (event, data))
+        self.assertEqual([e["seq"] for e in replayed], [e["seq"] for e in expo_only])
+        self.assertEqual(data["cursor"], expo_only[-1]["seq"])
+        # 只看文章源的连接：展览的新变更不进来（只看到 ping）
+        news = self._open_stream(hb, since=self.store.latest_seq(), query="source=engineering_news")
+        event, data, _ = _read_sse(news)
+        self.assertEqual(event, "ready", (event, data))
+        self._sync_extra_expo()
+        event, seen, _ = _read_sse(news)
+        self.assertEqual(event, "ping", (event, seen))
+        event, data, _ = _read_sse(resp)
+        self.assertEqual((event, data["source"]), ("change", "expo_sample"))
+        # 越权 / 名字不认识：响应头还没发，走普通 JSON 错误
+        voice = next(c for c in self.cfg["consumers"] if c["name"] == "voice")
+        voice["kinds"], voice["sources"] = ["article"], ["engineering_news"]
+        vt = TOKENS["HIS_INFO_VOICE_TOKEN"]
+        cases = [
+            (hb, "source=nope", 400, "BAD_SOURCE"),
+            (hb, "kind=nope", 400, "BAD_KIND"),
+            (vt, "source=expo_sample", 403, "FORBIDDEN"),
+            (vt, "kind=" + quote("展会"), 403, "FORBIDDEN"),
+            (vt, "source=engineering_news,expo_sample", 403, "FORBIDDEN"),
+        ]
+        for token, query, status, code in cases:
+            st, body = self._get("/api/info/events?" + query, token)
+            self.assertEqual((st, json.loads(body)["error"]["code"]), (status, code), query)
+        # 收窄后仍可用：voice 只订文章源
+        resp2 = self._open_stream(vt, since=0, query="source=engineering_news&kind=" + quote("文章"))
+        replayed = []
+        event, data, _ = _read_sse(resp2)
+        while event == "change":
+            replayed.append(data)
+            event, data, _ = _read_sse(resp2)
+        self.assertEqual(event, "ready", (event, data))
+        self.assertTrue(replayed)
+        self.assertEqual({e["source"] for e in replayed}, {"engineering_news"})
+        # 管理消费方没有白名单：过滤是纯收窄，不存在越权；不认识的照样 400
+        admin = TOKENS["HIS_INFO_CONSOLE_TOKEN"]
+        resp3 = self._open_stream(admin, since=0, query="source=expo_sample")
+        replayed = []
+        event, data, _ = _read_sse(resp3)
+        while event == "change":
+            replayed.append(data)
+            event, data, _ = _read_sse(resp3)
+        self.assertEqual([e["seq"] for e in replayed],
+                         [e["seq"] for e in self.store.events_after(0, sources={"expo_sample"})])
+        st, body = self._get("/api/info/events?source=nope", admin)
+        self.assertEqual((st, json.loads(body)["error"]["code"]), (400, "BAD_SOURCE"))
+
+    def test_events_stream_gap_when_replay_expired(self):
+        """since 之后最早的一段已被保留期清掉 → gap(replay_expired)，不假装追平。"""
+        hb = TOKENS["HIS_INFO_HB_TOKEN"]
+        self.assertEqual(self.store.first_seq(), 1)
+        conn = self.store._conn()
+        try:
+            with conn:
+                conn.execute("DELETE FROM events WHERE seq <= 3")  # 模拟保留期清理
+        finally:
+            conn.close()
+        self.assertEqual(self.store.first_seq(), 4)
+        latest = self.store.latest_seq()
+        resp = self._open_stream(hb, since=1)
+        event, data, _ = _read_sse(resp)
+        self.assertEqual(event, "gap")
+        self.assertEqual((data["reason"], data["since"], data["latest_seq"]),
+                         ("replay_expired", 1, latest))
+        self.assertEqual(_read_sse(resp)[0], "eof")
+        # since 正好停在最后一条被清掉的位置：不算缺口，从现存最早的续传
+        resp = self._open_stream(hb, since=3)
+        event, data, _ = _read_sse(resp)
+        self.assertEqual((event, data["seq"]), ("change", 4))
+
+    def test_events_stream_ping_rotation_and_stream_cap(self):
+        hb = TOKENS["HIS_INFO_HB_TOKEN"]
+        latest = self.store.latest_seq()
+        resp = self._open_stream(hb, since=latest)
+        saw_ping = False
+        while True:
+            event, data, _ = _read_sse(resp)
+            if event == "bye":
+                break
+            if event == "ping":
+                saw_ping = True
+            else:
+                self.assertEqual(event, "ready", (event, data))
+        self.assertTrue(saw_ping)  # 无数据期间靠注释心跳保活
+        self.assertEqual(data, {"reason": "rotation", "cursor": latest})
+        self.assertEqual(_read_sse(resp)[0], "eof")
+        # 并发长连接占满 → 新连接 503 JSON，不静默挂起
+        cap = threading.BoundedSemaphore(1)
+        cap.acquire()
+        try:
+            with mock.patch.object(hub_server, "_streams", cap):
+                st, body = self._get("/api/info/events", hb)
+            self.assertEqual((st, json.loads(body)["error"]["code"]), (503, "TOO_MANY_STREAMS"))
+        finally:
+            cap.release()
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -577,8 +886,21 @@ class RealSourceConnectorTests(unittest.TestCase):
             "bedroom": {"co2": 555, "pm25": 9, "temp": 21.7, "level": "优"},
             "source": "airmonitor", "source_ts": 1797497482,
             "linkage": {"advice": "可开窗通风", "ventilation": "optional",
-                        "reasons": ["室外 17.0℃ 低于室内 22.1℃，可开窗降温"]},
+                        "temp_suitable": True,
+                        "reasons": ["室外 17.0℃ 低于室内 22.1℃，可开窗降温"],
+                        "outdoor_weather": {"temperature": 17.0, "text": "多云"}},
         },
+    }
+    WEATHER = {
+        "ok": True, "version": "1", "name": "his-airmonitor-view",
+        "item": {
+            "today": {"date": "2026-12-19", "high": 21, "low": 12, "text": "多云",
+                      "precip": 10, "precip_mm": 0.0},
+            "tomorrow": {"date": "2026-12-20", "high": 22, "low": 13, "text": "晴",
+                         "precip": 0, "precip_mm": 0.0},
+            "source": "airmonitor", "source_ts": 1797497482,
+        },
+        "upstreams": {"weather": {"state": "ok"}},
     }
     SCHEDULE = {
         "ok": True, "scope": "pending", "latest_seq": 219,
@@ -592,7 +914,8 @@ class RealSourceConnectorTests(unittest.TestCase):
         ],
     }
 
-    def _cfg(self, tmp):
+    @staticmethod
+    def _cfg(tmp):
         def mutate(raw):
             raw["kinds"]["air"] = {
                 "display_name": "空气", "aliases": ["空气", "空气质量"],
@@ -637,15 +960,36 @@ class RealSourceConnectorTests(unittest.TestCase):
                 "scope": "schedule_view:pending", "token_env": "TEST_HIS_VIEW_TOKEN",
                 "projection": True, "timeout_s": 2,
             }
+            # 天气（空气视图 /api/weather）与摩天轮只读投影：kind / mapping / 预设直接取样例配置，
+            # 顺带验证样例本身可用
+            real = json.loads((HUB_DIR / "config.real-sources.example.json").read_text(encoding="utf-8"))
+            raw["kinds"]["show"] = copy.deepcopy(real["kinds"]["show"])
+            raw["kinds"]["weather"] = copy.deepcopy(real["kinds"]["weather"])
+            raw["presets"]["home_weather"] = copy.deepcopy(real["presets"]["home_weather"])
+            raw["presets"]["discount_shows"] = copy.deepcopy(real["presets"]["discount_shows"])
+            raw["sources"]["weather_view"] = {
+                "kind": "weather", "connector": "his_weather_view", "sync_mode": "snapshot",
+                "enabled": True, "url": "http://unit-air/api/weather",
+                "scope": "airmonitor_view:forecast", "token_env": "TEST_HIS_AM_TOKEN",
+                "timeout_s": 2,
+            }
+            raw["sources"]["shows_motianlun"] = copy.deepcopy(real["sources"]["shows_motianlun"])
+            raw["sources"]["shows_motianlun"].update(
+                enabled=True, path=str(HUB_DIR / "samples" / "motianlun-shows.json"))
             for c in raw["consumers"]:
                 if not c.get("admin"):
-                    c["kinds"].extend(["air", "schedule"])
-                    c["sources"].extend(["air_view", "schedule_view"])
+                    c["kinds"].extend(["air", "schedule", "weather", "show"])
+                    c["sources"].extend(["air_view", "schedule_view", "weather_view",
+                                         "shows_motianlun"])
                     c["fields"].extend([
                         "attributes.roon" if False else "attributes.date",
                         "attributes.list", "attributes.status", "attributes.done",
                         "attributes.co2", "attributes.pm25", "attributes.temp",
                         "attributes.level", "attributes.advice",
+                        "attributes.today", "attributes.tomorrow",
+                        "attributes.date_text", "attributes.venue", "attributes.price",
+                        "attributes.discount", "attributes.min_price",
+                        "attributes.yield_to_feishu", "attributes.feishu_price",
                     ])
         return make_cfg(tmp, mutate)
 
@@ -689,6 +1033,28 @@ class RealSourceConnectorTests(unittest.TestCase):
             self.assertTrue(res2["ok"], res2)
             self.assertEqual(res2["unchanged"], 1)
             self.assertEqual(res2["events"], 0)
+            # 开窗联动整体透传：通风高亮 / reasons / 室外天气角标都在 attributes.linkage，
+            # 与视图的 air.linkage 完全一致（不重算、不裁剪）
+            self.assertEqual(it["attributes"]["linkage"], self.AIR_VIEW["air"]["linkage"])
+            # 联动变了（optional → recommended）才算一次更新：落一条事件，门铃会响
+            changed = json.loads(json.dumps(self.AIR_VIEW))
+            changed["air"]["linkage"]["ventilation"] = "recommended"
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(info_hub, "_http_get", side_effect=lambda *a, **kw: (
+                     200, json.dumps(changed, ensure_ascii=False).encode("utf-8"), {})):
+                res3 = info_hub.sync_source(store, cfg, "air_view", now="2026-12-17T09:15:00+08:00")
+            self.assertTrue(res3["ok"], res3)
+            self.assertEqual((res3["updated"], res3["events"]), (1, 1))
+            r3 = info_hub.query_items(store, cfg, hb, raw_params={"kind": "air"},
+                                      now="2026-12-17T09:15:00+08:00")
+            self.assertEqual(r3["items"][0]["attributes"]["linkage"]["ventilation"], "recommended")
+            self.assertEqual(r3["latest_seq"], store.latest_seq())  # 快照带事件水位
+            # 字段白名单照旧：语音消费方没配 attributes.linkage，就看不到
+            voice = info_hub.consumer_from_token(cfg, TOKENS["HIS_INFO_VOICE_TOKEN"])
+            v = info_hub.query_items(store, cfg, voice, raw_params={"kind": "空气"},
+                                     now="2026-12-17T09:15:00+08:00")
+            self.assertEqual(v["items"][0]["attributes"]["advice"], "可开窗通风")
+            self.assertNotIn("linkage", v["items"][0]["attributes"])
             # 上游故障：保留最后成功值，标 stale
             with mock.patch.dict(os.environ, env), \
                  mock.patch.object(info_hub, "_http_get",
@@ -757,6 +1123,315 @@ class RealSourceConnectorTests(unittest.TestCase):
             r3 = info_hub.query_items(store, cfg, hb, raw_params={"kind": "schedule"},
                                       now="2026-12-17T09:50:00+08:00")
             self.assertEqual(r3["count"], 2)
+
+    def test_weather_view_projection_passthrough_stale_and_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(tmp)
+            store = info_hub.InfoStore(cfg["db_path"])
+            env = {"TEST_HIS_AM_TOKEN": "am-secret", "TEST_HIS_VIEW_TOKEN": "view-secret", **TOKENS}
+            patcher = mock.patch.dict(os.environ, env)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            calls = []
+
+            def view(payload):
+                def fake_get(url, timeout=8, headers=None):
+                    calls.append((url, headers))
+                    return 200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), {}
+                return mock.patch.object(info_hub, "_http_get", side_effect=fake_get)
+
+            hb = info_hub.consumer_from_token(cfg, TOKENS["HIS_INFO_HB_TOKEN"])
+            with view(self.WEATHER) as p:
+                p.start()
+                res = info_hub.sync_source(store, cfg, "weather_view", now=NOW)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["inserted"], 1)
+            self.assertEqual((calls[0][0], calls[0][1]["Authorization"]),
+                             ("http://unit-air/api/weather", "Bearer am-secret"))
+            r = info_hub.query_items(store, cfg, hb, raw_params={"kind": "天气"}, now=NOW)
+            self.assertEqual(r["count"], 1)
+            it = r["items"][0]
+            self.assertEqual((it["source"], it["kind"], it["id"], it["title"]),
+                             ("weather_view", "weather", "forecast", "天气预报"))
+            # today / tomorrow 原样透传，形状与视图一致；正常时没有 stale
+            self.assertEqual(it["attributes"]["today"], self.WEATHER["item"]["today"])
+            self.assertEqual(it["attributes"]["tomorrow"], self.WEATHER["item"]["tomorrow"])
+            self.assertEqual(it["attributes"]["source"], "airmonitor")
+            self.assertNotIn("stale", it["attributes"])
+            self.assertEqual(it["summary"], "今天 多云 12~21℃ 降水概率 10%；明天 晴 13~22℃ 降水概率 0%")
+            self.assertEqual(it["updated_at"], info_hub.parse_dt(1797497482))  # source_ts 是预报发布时间
+            # 预设与语音模板都指向同一条
+            p = info_hub.query_items(store, cfg, hb, preset_name="home_weather", now=NOW)
+            self.assertEqual((p["count"], p["query"]["preset"]), (1, "home_weather"))
+            voice = info_hub.consumer_from_token(cfg, TOKENS["HIS_INFO_VOICE_TOKEN"])
+            ans = info_hub.render_voice_answer(store, cfg, voice, raw_params={"kind": "天气预报"},
+                                               now=NOW)
+            self.assertIn("今天 多云 12~21℃", ans["answer"])
+            # 视图降级：stale 标记透传，消费方知道这是最后一次成功值
+            degraded = json.loads(json.dumps(self.WEATHER))
+            degraded["item"]["stale"] = True
+            with view(degraded) as p:
+                p.start()
+                res2 = info_hub.sync_source(store, cfg, "weather_view", now="2026-12-17T09:10:00+08:00")
+            self.assertEqual((res2["ok"], res2["updated"]), (True, 1))
+            self.assertIs(info_hub.query_items(store, cfg, hb, raw_params={"kind": "天气"},
+                                               now="2026-12-17T09:10:00+08:00")["items"][0]
+                          ["attributes"].get("stale"), True)
+            # 上游没有今日预报：不编造，保留上一份并把这一个源标 stale（空气读数不受影响）
+            with view({"ok": True, "item": None}) as p:
+                p.start()
+                bad = info_hub.sync_source(store, cfg, "weather_view", now="2026-12-17T09:20:00+08:00")
+            self.assertFalse(bad["ok"])
+            self.assertIn("NO_DATA", bad["error"])
+            r2 = info_hub.query_items(store, cfg, hb, raw_params={"kind": "天气"},
+                                      now="2026-12-17T09:20:00+08:00")
+            self.assertEqual(r2["count"], 1)
+            self.assertEqual(r2["sources"]["weather_view"]["state"], "stale")
+
+    def test_motianlun_snapshot_source_mapping_yield_flag_and_tombstone(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, TOKENS):
+            cfg = self._cfg(tmp)   # shows_motianlun.path → samples/motianlun-shows.json（读文件，不需要上游令牌）
+            store = info_hub.InfoStore(cfg["db_path"])
+            hb = info_hub.consumer_from_token(cfg, TOKENS["HIS_INFO_HB_TOKEN"])
+            res = info_hub.sync_source(store, cfg, "shows_motianlun", now=NOW)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["inserted"], 4)
+            r = info_hub.query_items(store, cfg, hb, raw_params={"source": "shows_motianlun"},
+                                     now=NOW)
+            # 默认只看 active：已结束的那场被 expires_at 挡在外面
+            self.assertEqual(r["count"], 3)
+            by_title = {i["title"]: i for i in r["items"]}
+            kept = by_title["卡农 · 经典名曲音乐会"]
+            self.assertEqual(kept["kind"], "show")   # 与飞书活动速报同一个 kind、不同 source
+            self.assertEqual(kept["summary"], "12月20日-12月29日 · 深圳音乐厅 · ¥166 起 · 6.2折起")
+            self.assertEqual(kept["attributes"]["date_text"], "12月20日-12月29日")
+            self.assertEqual((kept["attributes"]["venue"], kept["attributes"]["price"]),
+                             ("深圳音乐厅", "¥166 起"))
+            self.assertEqual((kept["attributes"]["min_price"], kept["attributes"]["discount"]),
+                             (166, "6.2折起"))
+            self.assertEqual(kept["tags"], ["6.2折起", "≤¥200"])
+            self.assertEqual(kept["expires_at"], "2026-12-29T23:59:59+08:00")
+            self.assertTrue(kept["url"].startswith("https://www.motianlun.cn/show/6001?name="))
+            # 两源各留各的事实：让位给飞书速报的场次带着标记和对方价
+            self.assertIs(kept["attributes"]["yield_to_feishu"], False)
+            self.assertNotIn("feishu_price", kept["attributes"])
+            yielded = by_title["《爱乐之城》经典电影作品音乐会"]
+            self.assertIs(yielded["attributes"]["yield_to_feishu"], True)
+            self.assertEqual(yielded["attributes"]["feishu_price"], 50)
+            # 预设只看摩天轮源（recent_shows 在样例配置里收窄到速报源，不被摩天轮刷屏——生产验证时核对）
+            p = info_hub.query_items(store, cfg, hb, preset_name="discount_shows", now=NOW)
+            self.assertEqual((p["count"], p["query"]["source"]), (3, "shows_motianlun"))
+            # 快照里少了两场：完整快照语义 → 判下架（tombstone）
+            doc = json.loads((HUB_DIR / "samples" / "motianlun-shows.json").read_text(encoding="utf-8"))
+            doc["items"] = [i for i in doc["items"] if i["id"] == "6001"]
+            path = Path(tmp) / "shows-snapshot.json"
+            path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+            cfg["sources"]["shows_motianlun"]["path"] = str(path)
+            res2 = info_hub.sync_source(store, cfg, "shows_motianlun", now="2026-12-17T09:10:00+08:00")
+            self.assertTrue(res2["ok"], res2)
+            self.assertEqual(res2["tombstoned"], 3)
+            self.assertEqual(info_hub.query_items(store, cfg, hb, preset_name="discount_shows",
+                                                  now="2026-12-17T09:10:00+08:00")["count"], 1)
+            # 快照文件缺失 / 损坏：保旧并标 stale，不把「读不到」当成「都下架了」
+            for content in (None, "{not json"):
+                if content is None:
+                    path.unlink()
+                else:
+                    path.write_text(content, encoding="utf-8")
+                bad = info_hub.sync_source(store, cfg, "shows_motianlun",
+                                           now="2026-12-17T09:20:00+08:00")
+                self.assertFalse(bad["ok"], (content, bad))
+            r3 = info_hub.query_items(store, cfg, hb, preset_name="discount_shows",
+                                      now="2026-12-17T09:20:00+08:00")
+            self.assertEqual((r3["count"], r3["sources"]["shows_motianlun"]["state"]), (1, "stale"))
+
+
+class EventsRetentionTests(unittest.TestCase):
+    """门铃事件保留期：events 只服务续传，过期即删；配置项有默认值且校验类型。"""
+
+    def test_purge_events_before_and_daily_helper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_cfg(tmp)
+            store = info_hub.InfoStore(cfg["db_path"])
+            info_hub.sync_all(store, cfg, now=NOW)  # 2026-12-17 09:00
+            total = len(store.events_after(0, limit=1000))
+            self.assertGreater(total, 2)
+            self.assertEqual(store.purge_events_before("2026-12-01T00:00:00+08:00"), 0)  # 全在期内
+            self.assertEqual(store.purge_events_before(NOW), 0)  # 早于才算，边界那条留着
+            # 每日清理（真实「现在」比 NOW 晚好几天）：保留 1 天 → 全清；0 = 不清理
+            self.assertEqual(hub_server._purge_events_daily(store, 0), 0)
+            self.assertEqual(hub_server._purge_events_daily(store, 1), total)
+            self.assertEqual((store.first_seq(), store.latest_seq(), store.events_after(0)), (0, 0, []))
+            # 清掉之后 seq 不回用（AUTOINCREMENT）：新事件接着往后排
+            data = payload()
+            data["records"].append(dict(data["records"][0], rec_id="ex-2026-retention",
+                                        name="保留期样例新展览"))
+            path = Path(tmp) / "expo-plus.json"
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            cfg["sources"]["expo_sample"]["path"] = str(path)
+            res = info_hub.sync_source(store, cfg, "expo_sample", now=NOW)
+            self.assertEqual(res["inserted"], 1, res)
+            self.assertGreater(store.first_seq(), total)
+
+    def test_retention_config_default_and_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(make_cfg(tmp)["server"]["events_retention_days"], 30)
+            self.assertEqual(make_cfg(
+                tmp, lambda r: r["server"].__setitem__("events_retention_days", 0))
+                ["server"]["events_retention_days"], 0)  # 0 = 不清理，合法
+            for bad in ("30", -1, True, 1.5):
+                with self.assertRaises(info_hub.ConfigError):
+                    make_cfg(tmp, lambda r: r["server"].__setitem__("events_retention_days", bad))
+
+    def test_scheduler_loop_purges_events_once_per_day_even_without_fact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_cfg(tmp)
+            store = info_hub.InfoStore(cfg["db_path"])
+            stop = threading.Event()
+            with mock.patch.object(hub_server, "_purge_events_daily", return_value=0) as purge:
+                th = threading.Thread(target=hub_server._scheduler_loop, args=(cfg, store, stop),
+                                      daemon=True)
+                th.start()
+                try:
+                    self.assertTrue(_wait_until(lambda: purge.call_count >= 1))
+                    time.sleep(0.5)  # 同一天内只跑一次
+                    self.assertEqual(purge.call_count, 1)
+                    purge.assert_called_once_with(store, 30)
+                finally:
+                    stop.set()
+                    th.join(3)
+
+
+class _FakeUpstreamSSE(BaseHTTPRequestHandler):
+    """假上游 SSE：第 1 条连接发一帧 change 后关连接，之后的连接发 bye 后关连接。"""
+
+    def do_GET(self):
+        self.server.seen.append({"path": self.path, "auth": self.headers.get("Authorization")})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"retry: 3000\n\n: ping\n\n")
+        if len(self.server.seen) == 1:
+            self.wfile.write(b'id: 220\nevent: change\ndata: {"seq": 220}\n\n')
+        else:
+            self.wfile.write(b'event: bye\ndata: {"reason": "rotation"}\n\n')
+        self.wfile.flush()
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+class WakeSubscriberTests(unittest.TestCase):
+    """上游变更订阅（source.wake）：帧只当闹钟，叫醒调度立刻拉快照；轮询仍是兜底。"""
+
+    ENV = {"TEST_HIS_VIEW_TOKEN": "view-secret"}
+
+    def _upstream(self):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _FakeUpstreamSSE)
+        httpd.daemon_threads = True
+        httpd.seen = []
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return httpd
+
+    @staticmethod
+    def _cfg(tmp, wake_url):
+        cfg = RealSourceConnectorTests._cfg(tmp)
+        for sid in ("expo_sample", "engineering_news", "air_view"):
+            cfg["sources"][sid]["enabled"] = False
+        cfg["sources"]["schedule_view"]["wake"] = {
+            "url": wake_url, "token_env": "TEST_HIS_VIEW_TOKEN"}
+        return cfg
+
+    @staticmethod
+    def _run_subscriber(cfg, store, wakes):
+        stop = threading.Event()
+        th = threading.Thread(
+            target=hub_server._wake_subscriber,
+            args=(cfg, store, "schedule_view", wakes.append, stop), daemon=True)
+        th.start()
+        return th, stop
+
+    def test_wake_subscriber_resumes_from_cursor_and_requests_sync(self):
+        upstream = self._upstream()
+        snapshot = (200, json.dumps(RealSourceConnectorTests.SCHEDULE, ensure_ascii=False)
+                    .encode("utf-8"), {})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, self.ENV), \
+             mock.patch.object(info_hub, "_http_get", return_value=snapshot):
+            cfg = self._cfg(tmp, "http://127.0.0.1:%d/api/schedule/events"
+                            % upstream.server_address[1])
+            store = info_hub.InfoStore(cfg["db_path"])
+            self.assertTrue(info_hub.sync_source(store, cfg, "schedule_view", now=NOW)["ok"])
+            wakes = []
+            th, stop = self._run_subscriber(cfg, store, wakes)
+            try:
+                self.assertTrue(_wait_until(lambda: len(wakes) >= 3), (wakes, upstream.seen))
+            finally:
+                stop.set()
+                th.join(3)
+            self.assertFalse(th.is_alive())  # stop 后线程收得住
+        # 连上即请求一次；第 1 条连接的 change 帧再一次；bye 后重连（第 2 条）又一次
+        self.assertEqual(len(wakes), 3, upstream.seen)
+        self.assertEqual(len(upstream.seen), 2)
+        # 续传游标 = 本源上次快照存的 latest_seq（不从头 replay 到溢出）；令牌只从 env 读
+        self.assertEqual(upstream.seen[0]["path"], "/api/schedule/events?since=219")
+        self.assertEqual(upstream.seen[0]["auth"], "Bearer view-secret")
+
+    def test_wake_subscriber_without_cursor_or_upstream_only_requests_sync(self):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()  # 端口随即空出 = 上游不在
+        url = "http://127.0.0.1:%d/api/schedule/events" % port
+        snapshot = (200, json.dumps(RealSourceConnectorTests.SCHEDULE).encode("utf-8"), {})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, self.ENV):
+            cfg = self._cfg(tmp, url)
+            store = info_hub.InfoStore(cfg["db_path"])
+            # 还没成功拉过快照：先等首轮同步写出游标（这里把等待压到 0.1s），
+            # 等不到才叫醒调度去拉——不连上游
+            reqs, stop_evt = [], threading.Event()
+            with mock.patch.object(hub_server, "WAKE_CURSOR_WAIT_SEC", 0.1):
+                err = hub_server._wake_connect_once(
+                    store, "schedule_view", url, "TEST_HIS_VIEW_TOKEN", reqs.append, stop_evt)
+            self.assertEqual((err, reqs), ("no cursor yet", ["schedule_view"]))
+            # 有游标但上游连不上：每次重试都补拉一次（轮询兜底之外再兜一层），线程不退出
+            with mock.patch.object(info_hub, "_http_get", return_value=snapshot):
+                self.assertTrue(info_hub.sync_source(store, cfg, "schedule_view", now=NOW)["ok"])
+            wakes = []
+            th, stop = self._run_subscriber(cfg, store, wakes)
+            try:
+                self.assertTrue(_wait_until(lambda: len(wakes) >= 2), wakes)
+                self.assertTrue(th.is_alive())
+            finally:
+                stop.set()
+                th.join(3)
+            self.assertFalse(th.is_alive())
+
+    def test_wake_connect_waits_for_first_sync_cursor(self):
+        """冷启动：订阅线程先于首轮同步启动时不抢拉，等游标写出来再连。"""
+        upstream = self._upstream()
+        snapshot = (200, json.dumps(RealSourceConnectorTests.SCHEDULE).encode("utf-8"), {})
+        url = "http://127.0.0.1:%d/api/schedule/events" % upstream.server_address[1]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, self.ENV), \
+             mock.patch.object(info_hub, "_http_get", return_value=snapshot), \
+             mock.patch.object(hub_server, "WAKE_CURSOR_WAIT_SEC", 5.0):
+            cfg = self._cfg(tmp, url)
+            store = info_hub.InfoStore(cfg["db_path"])
+            wakes, stop_evt = [], threading.Event()
+            th = threading.Thread(
+                target=hub_server._wake_connect_once,
+                args=(store, "schedule_view", url, "TEST_HIS_VIEW_TOKEN", wakes.append, stop_evt),
+                daemon=True)
+            th.start()
+            time.sleep(0.5)  # 此时还没有游标：既不连上游，也不叫醒调度重复拉
+            self.assertEqual((upstream.seen, wakes), ([], []))
+            self.assertTrue(info_hub.sync_source(store, cfg, "schedule_view", now=NOW)["ok"])
+            th.join(5)
+            self.assertFalse(th.is_alive())
+        # 首轮同步落地后拿它的 latest_seq 续连；连上请求一次、change 帧再一次
+        self.assertEqual(wakes, ["schedule_view", "schedule_view"])
+        self.assertEqual(upstream.seen[0]["path"], "/api/schedule/events?since=219")
 
 
 class FeishuConnectorTests(unittest.TestCase):
@@ -1135,3 +1810,74 @@ class SchedulerTests(unittest.TestCase):
             res3 = info_hub.sync_due_sources(store, cfg, due, now_mono=1000.0, now=NOW)
             self.assertEqual([r["source"] for r in res3], ["expo_sample"])
             self.assertEqual(store.get_source_state("expo_sample")["commit_seq"], seq1 + 1)
+
+    def test_sync_due_sources_force_syncs_early_and_restarts_poll_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def mutate(raw):
+                raw["sources"]["engineering_news"]["enabled"] = False
+            cfg = make_cfg(tmp, mutate)
+            store = info_hub.InfoStore(cfg["db_path"])
+            due = {}
+            info_hub.sync_due_sources(store, cfg, due, now_mono=100.0, now=NOW)
+            seq1 = store.get_source_state("expo_sample")["commit_seq"]
+            # 未到期、没被叫醒：不同步
+            self.assertEqual(info_hub.sync_due_sources(store, cfg, due, now_mono=110.0, now=NOW), [])
+            # 未到期但被上游变更帧叫醒：立刻同步，并从这一刻重新计轮询周期
+            res = info_hub.sync_due_sources(store, cfg, due, now_mono=150.0, now=NOW,
+                                            force=("expo_sample",))
+            self.assertEqual([r["source"] for r in res], ["expo_sample"])
+            self.assertEqual(store.get_source_state("expo_sample")["commit_seq"], seq1 + 1)
+            self.assertEqual(due["expo_sample"], 150.0 + 900)
+            # 叫醒一个已停用的源：不动
+            self.assertEqual(info_hub.sync_due_sources(
+                store, cfg, due, now_mono=160.0, now=NOW, force=("engineering_news",)), [])
+
+    def test_wake_signals_drain_without_losing_requests(self):
+        sig = hub_server._WakeSignals()
+        sig.request("a")
+        sig.request("a")
+        sig.request("b")
+        self.assertEqual(sig.drain(), {"a", "b"})  # 同一源的连续帧合并成一次
+        self.assertEqual(sig.drain(), set())
+        self.assertFalse(sig.evt.is_set())
+        sig.request("c")
+        self.assertTrue(sig.evt.is_set())
+        self.assertEqual(sig.drain(), {"c"})
+
+    def test_scheduler_loop_wake_syncs_immediately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def mutate(raw):
+                raw["sources"]["engineering_news"]["enabled"] = False
+            cfg = make_cfg(tmp, mutate)
+            store = info_hub.InfoStore(cfg["db_path"])
+            real = hub_server.sync_due_sources
+            forced_seen = []
+
+            def spy(store_, cfg_, due_map, now_mono, now=None, force=None):
+                forced_seen.append(set(force or ()))
+                return real(store_, cfg_, due_map, now_mono, now=now, force=force)
+
+            wake = hub_server._WakeSignals()
+            stop = threading.Event()
+            with mock.patch.object(hub_server, "sync_due_sources", side_effect=spy):
+                th = threading.Thread(target=hub_server._scheduler_loop, args=(cfg, store, stop),
+                                      kwargs={"wake": wake}, daemon=True)
+                th.start()
+                try:
+                    seq = lambda: (store.get_source_state("expo_sample") or {}).get("commit_seq", 0)
+                    self.assertTrue(_wait_until(lambda: seq() >= 1))  # 启动即同步一次
+                    time.sleep(0.5)  # 轮询周期 900s：没有闹钟就不会有第二次
+                    self.assertEqual((seq(), forced_seen), (1, [set()]))
+                    wake.request("expo_sample")
+                    self.assertTrue(_wait_until(lambda: seq() >= 2), forced_seen)
+                    self.assertEqual(forced_seen[-1], {"expo_sample"})
+                    wake.request("expo_sample")  # 同一源连响两次：合并成一次同步
+                    wake.request("expo_sample")
+                    self.assertTrue(_wait_until(lambda: seq() >= 3), forced_seen)
+                    time.sleep(0.5)
+                    self.assertEqual((seq(), forced_seen),
+                                     (3, [set(), {"expo_sample"}, {"expo_sample"}]))
+                finally:
+                    stop.set()
+                    th.join(3)
+                self.assertFalse(th.is_alive())

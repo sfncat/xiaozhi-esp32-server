@@ -24,12 +24,13 @@ InfoHub 是 HIS 的信息中心，提供**三类能力**：① 统一的**只读
 | kind | 含义 | 真实来源 | 规模（12-17 实测） |
 |---|---|---|---|
 | `exhibition` | 展览 | 飞书多维表（全量分页 + 条数核对） | 158 条，其中 upcoming 131 |
-| `show` | 活动速报 / 演出 | 飞书「活动速报」docx | 21 条，其中未过期 15 |
+| `show` | 活动速报 / 演出 | 飞书「活动速报」docx；摩天轮折扣演出 `shows_motianlun`（`1.2.0` 起） | 21 条，其中未过期 15；摩天轮 77 条 |
 | `game` | 支持游戏列表 | 飞书「nx2android 支持游戏」docx（全表快照） | 173 条 |
 | `air` | 房间空气读数 | AirMonitor 只读视图（10092） | 1 条真实读数 |
 | `schedule` | 待办日程 | schedule-view 只读投影（10091，pending） | 当前 0 条 |
+| `weather` | 今明两天天气预报（`1.2.0` 起） | AirMonitor 只读视图 `/api/weather`（10092） | 1 条 |
 
-另有 `article`（文章 / 资讯）为样例与 rolling_window 保留 kind。对外提供 **7 个预设**：`upcoming_exhibitions`、`recent_articles`、`recent_collected`、`home_air`、`pending_schedule`、`recent_shows`、`recent_games`。
+另有 `article`（文章 / 资讯）为样例与 rolling_window 保留 kind。对外提供 **7 个预设**：`upcoming_exhibitions`、`recent_articles`、`recent_collected`、`home_air`、`pending_schedule`、`recent_shows`、`recent_games`；`1.2.0` 起再加 `home_weather`（天气预报）与 `discount_shows`（摩天轮折扣演出），共 **9 个**。
 
 ## 3. 查询接口（GET，只读）
 
@@ -41,6 +42,7 @@ InfoHub 是 HIS 的信息中心，提供**三类能力**：① 统一的**只读
 | `GET /api/info/kinds` | 消费方令牌 | 可见 kind 字段提示 / 别名 / 模板 |
 | `GET /api/info/sources` | 消费方令牌 | 来源新鲜度（非管理方隐藏地址 / 原始错误） |
 | `GET /api/info/voice/answer?preset=...` | 消费方令牌 | 语音固定只读入口（模板 ≤500 字） |
+| `GET /api/info/events?since=<seq>[&source=…][&kind=…]` | 消费方令牌 | **变更门铃**（SSE，`1.2.0`）：帧只当闹钟（不带条目内容），收到就回拉快照；`/query` 返回带水位 `latest_seq` 用于开订阅；可按 `source` / `kind` 在自己白名单内收窄 |
 | `GET /api/info/shadow-notices` | **仅管理令牌** | 影子通知意图（无副作用） |
 | `GET /api/info/facts?source=&level=&since=&limit=` | **仅管理令牌** | fact 历史只读查询（`since` 是筛选不是游标，`truncated` 不称回放） |
 
@@ -93,14 +95,14 @@ InfoHub 只有两个受控写路径，**凭据、账本、限流、审计完全�
 | `rolling_window` | RSS/Atom 按 `guid/id` 合并，滚出窗口不删除 | `article` |
 | `delta` | 契约占位，**当前不可用**（配置校验直接拒绝） | — |
 
-每个源按 `poll_every_s`（默认 900s）后台周期刷新；失败只标该源 stale，不影响其它源。
+每个源按 `poll_every_s`（默认 900s）后台周期刷新；失败只标该源 stale，不影响其它源。配了上游变更订阅的源（如待办 `schedule_view`）另订上游 SSE，**帧只当闹钟**：一有变更立刻拉快照（实测约 1s），轮询只做兜底；空气 `air_view` 每 15s 拉一次。
 
 ## 7. 边界与限制（接入前必读）
 
-- **查询侧只读**：无事件流、无游标分页、无 `delta`；受控写路径仅 §4 两个（fact 已上线，真发运行中）。
+- **查询侧只读**：无游标分页、无 `delta`；变更只走**门铃**（SSE 唤醒帧，不是可重放事件流——落后太多发 `gap`，客户端重取快照）；受控写路径仅 §4 两个（fact 已上线，真发运行中）。
 - **通知侧**：不承诺恰好一次（§4.1 语义口径）；无「过期即自动撤回」（卡片按原 TTL 消退）。
 - **语音**：`query_info` 直述「查一下…」可用，1.7B 省略式问句路由未达生产准入，按显式说法使用。
-- **源覆盖**：摩天轮**通知**已接管，但演出**数据源**尚未接入 InfoHub（演出内容仍来自飞书活动速报 docx）。
+- **源覆盖**：摩天轮**通知**已接管；演出**数据源**自 `1.2.0` 起以 `shows_motianlun` 接入（折扣 / 低价演出）。跨源「谁便宜谁做主」的裁决仍在适配器里做，IH 只把结论当属性（`yield_to_feishu` / `feishu_price`）带上、不重算——两源各留各的事实。
 - **网络与 HA 口径**：服务只绑 `127.0.0.1`、同机消费，不经域名不对外暴露；已纳管 `mode=ha` 双机（230/212 随 VIP 启停），**端到端切换/回切演练待验**——演练完成前不宣称跨机无重复/无遗漏。fact 经 `ih.669915.xyz`（InfoHub 统一对外入口域名）双机 nginx 泛证书终止 TLS，已上线（registry `upstream=127.0.0.1` loopback 代理，备机拒收 502 实测）。
 - **凭据**：一律走 600 环境变量 / drop-in，不打印、不入库。
 
@@ -108,5 +110,5 @@ InfoHub 只有两个受控写路径，**凭据、账本、限流、审计完全�
 
 1. 新增 kind 需在 HIS 侧完成配置白名单 + 别名 / 语音模板 + 可见性策略，消费端不会自动理解新 kind。
 2. 令牌向维护方申请，按消费方角色领取最小集；不要把 console / 管理令牌给客户端或非管理组件。
-3. 需要完整历史 / 实时事件流的场景当前不覆盖，先与维护方确认可行性。
+3. 需要即时刷新的展示方接变更门铃 `GET /api/info/events`（帧只当闹钟，内容回拉快照）；需要完整可重放历史 / 逐条事件流的场景当前不覆盖，先与维护方确认可行性。
 4. 本文为对外能力说明，内部实现细节、部署分歧与凭据值不在本文出现，以对应真值文档为准。

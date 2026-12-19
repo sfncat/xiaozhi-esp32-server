@@ -239,6 +239,17 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **回退（仅关 fact，不动查询/投递）**：230 配置 `fact.enabled` 改 false → `sudo systemctl restart his-info-hub`；彻底回滚代码用 `.bak-20261218-1833-preFact` 三件套 + env 备份还原后重启。域名撤销 = registry 保存链去掉 domain/tls/upstream 三字段。
 - **本轮未做（门槛未到）**：~~G1 隔离联调~~（**2026-12-18 20:4x 已双侧完成**：network 隔离实例六类注入 + HIS 生产端六类注入，含幽灵对账 replay→accepted；见 `PROJECT_STATUS.md`）；~~G2 影子~~（用户拍板提前真发，G2 提前终止）；**route50 真发已激活**（通道 on、watchdog `*/3` flush）。**剩余**：G3 HA 切换演练（含 InfoHub 自身 E1/E2）+ 212 env 双写（均归 HA），放行批准人=用户；console fact 历史卡已上线。
 
+### 11.4 IH `1.1.0→1.2.0`：变更门铃 + 上游订阅 + air linkage 透传 + 天气 / 摩天轮只读投影（2026-12-19；**待部署**）
+
+- **起因**：HB 评估改接 IH 时列出三条退化（待办即时性：IH 无推送通道；开窗角标：air 只投影 `advice`；新鲜度：IH 120s 才拉一次视图），外加两条 12-17 方案遗留（视图顶层的天气预报 IH 没投影；摩天轮只接管了通知、演出数据源没进 IH）。IH 侧一次补齐，起因与验证见 `PROJECT_STATUS.md`「最近完成」2026-12-19。
+- **变更**：
+  - ① 代码：`info-hub/{server,info_hub}.py`——新增 `GET /api/info/events`（SSE 门铃）、`/api/info/query` 返回 `latest_seq`、`source.wake` 上游订阅线程、air `attributes.linkage` 透传、新 connector `his_weather_view`；`motianlun/{notifier,molianlun_rss}.py`——真跑时落 `instances/feishu-gateway/run/shows-snapshot.json`（抓取不完整不落）+ `--snapshot-only`（只落快照、不推、不写价目表）。
+  - ② 生产配置 `instances/info-hub/config.json`——**用脚本改，不手改**（`.tmp/ih-release/transform_config.py <生产 config> <仓库 config.real-sources.example.json> <输出>`，幂等；230 上预演已跑通）：新增 kind `weather`、源 `weather_view`（空气视图 `/api/weather`，令牌沿用 `HIS_AM_TOKEN`）与 `shows_motianlun`（读上面的快照文件，无需令牌）、预设 `home_weather` / `discount_shows`，`recent_shows` 显式只含 `culture_feishu`（输出不变）；`schedule_view` 加 `"wake": {"url": "http://127.0.0.1:10091/api/schedule/events"}`（令牌沿用 `HIS_VIEW_TOKEN`）并把 `poll_every_s` 120→60（兜底）；`air_view` `poll_every_s` 120→15；消费方 `hb` / `voice` 的 kinds / sources / fields 白名单与 `admin_sync.allowed_sources` 同步放宽。**不需要新凭据**。
+  - ③ 无新端口、无新 unit、无 schema 变更（`events` 表沿用）。门铃事件保留期 `server.events_retention_days` 取缺省 30 天（生产配置不写也是 30，不必加）；门铃连接级过滤 `?source=…&kind=…` 是纯服务端能力，不改配置。212 备机：`info-hub/` 与 IH 配置走 IH 的 filesync 清单，`motianlun/` 与快照文件走网关的清单（`instances/feishu-gateway/` 整目录），**清单不用改**。
+- **步骤**（230；先备份后动手）：`info-hub/{server,info_hub}.py`、`motianlun/{notifier,molianlun_rss}.py`、`instances/info-hub/config.json`、`run/info.db`（`sqlite3 .backup` 取一致快照）各备份为 `.bak-20261219-<HHMM>-preDoorbell` → `git archive HEAD info-hub motianlun | tar -x` 同步新代码 → 跑 transform 改配置 → `python3 info-hub/server.py --config instances/info-hub/config.json --check-config` → 落首份快照 `python3 motianlun/notifier.py --snapshot-only --notice-config …/instances/feishu-gateway/config.json` → 重启 `his-info-hub`（HA 纳管件，按 §10 口径）→ 验证 → `audit/deploy-audit.log` 追加 `info-hub.doorbell-deploy`（时间/来源/动作/结果）。
+- **验证**：`/health` `version=1.2.0`；`/api/info/sources` 7 源全 ok；`preset/home_weather` 出「今天 … ；明天 …」；`/api/info/query?kind=空气` 条目带 `attributes.linkage`；`preset/discount_shows` 有数据、`recent_shows` 只含 `culture_feishu`；`curl -N … "http://127.0.0.1:10098/api/info/events?since=0"` 先出 `ready`、之后每 30s 一行 `: ping`（空气源 15s 一变，不带过滤时会夹着 `change`；加 `&source=schedule_view` 后只剩 `ping`）；在 DS 改一条待办，journal 约 1s 内多一行 `scheduled sync: 1 source(s)`（`wake` 生效，而不是等 60s）；经 `https://ih.669915.xyz` 订阅同样出 `ready` / `ping`（反代不缓冲，响应头带 `X-Accel-Buffering: no`）。
+- **回退**：还原四件 `.bak-…-preDoorbell` → `--check-config` → 重启。只想去掉上游订阅：删配置里的 `wake` 节并重启（门铃接口照常，旧消费方不受影响）。快照文件留着无害（旧代码不读它）。
+
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
 ```bash

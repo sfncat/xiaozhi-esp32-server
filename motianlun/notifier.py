@@ -20,7 +20,15 @@
     python3 notifier.py --dry-run            # 只算不推
     python3 notifier.py --push                # 真推（走 HIS 唯一出口）
     python3 notifier.py --push --limit 6      # 限流条数（默认 6）
+    python3 notifier.py --snapshot-only       # 只刷新给 InfoHub 读的快照（不推、不写价目表）
+
+**InfoHub 只读投影（2026-12-19）**：真跑（`--push`）时顺手把「通过筛选的全部折扣/低价演出」
+落成 `run/shows-snapshot.json`，InfoHub 用现成的 JSON connector 按路径读，不另写抓取代码。
+两源各留各的事实：让位给飞书速报的场次也进快照，只是带 `yield_to_feishu=true`，
+裁决规则仍只此一份（`feishu/common.py`），IH 不重算。抓取不完整（上游报错 / 页数耗尽）
+**不落快照**——IH 那边是「完整快照才提交」，半截列表会被当成「其余都下架了」。
 """
+import datetime as _dt
 import json
 import os
 import re
@@ -44,7 +52,17 @@ import molianlun_rss as rss                          # noqa: E402
 # 保持 `notifier.normalize_name(...)` 等既有调用点不破。
 __all__ = ["normalize_name", "parse_price", "comparable_price", "should_yield",
            "PriceTable", "motianlun_price", "sort_key", "build_notice",
+           "snapshot_entry", "build_snapshot", "write_snapshot",
            "collect", "main", "SOURCE_FEISHU", "SOURCE_MOTIANLUN"]
+
+CST = _dt.timezone(_dt.timedelta(hours=8))   # 家用时区，与 InfoHub 一致
+SNAPSHOT_VERSION = 1
+SNAPSHOT_SCOPE = "motianlun:discount_shows"   # InfoHub source.scope 写同一样
+
+
+def _iso(day, hour=0, minute=0, second=0):
+    return _dt.datetime(day.year, day.month, day.day, hour, minute, second,
+                        tzinfo=CST).isoformat(timespec="seconds")
 
 
 def motianlun_price(show):
@@ -136,9 +154,106 @@ def build_notice(shows, limit=6, source="摩天轮折扣"):
     }
 
 
+# ── InfoHub 只读投影快照 ───────────────────────────────────────────
+#
+# 给 InfoHub 的 `http_json` connector 按路径读（声明式 mapping 只会「按路径取字段」，
+# 所以这里把字段预整形好）。IH 的 kind 是 `show`（与飞书活动速报同一个 kind、不同 source），
+# 属性名沿用速报那套（date_text / venue / price），屏端不用记两套。
+
+def snapshot_entry(show, city_name, low_price, today, generated_at,
+                   yielded=False, feishu_price=None):
+    """演出 → IH 只读投影条目。
+
+    - `yield_to_feishu` / `feishu_price`：本场在跨源裁决里是否让位给飞书速报、对方价多少。
+      **两源各留各的事实**——让位的也进快照，只是打标记；规则仍只 `feishu/common.py` 一份。
+    - `expires_at` = 场次结束日 23:59:59（+08:00）：IH 的 active 查询据此自动滤掉已结束的场，
+      与 `should_include` 的「演出已结束」同一口径。
+    """
+    pi = show.get("priceInfo") or {}
+    price = motianlun_price(show)
+    di = show.get("discountInfo") or {}
+    disc = (di.get("num", "") or "") + (di.get("suffix", "") or "")
+    date_raw = (show.get("showDate") or "").strip()
+    date_text = rss.format_date_cn(date_raw)
+    venue = (show.get("venueName") or "").strip()
+    low = price is not None and price <= low_price
+    price_text = "¥%d 起" % price if price is not None else ""
+    tags = [t for t in (disc, "≤¥%d" % low_price if low else "") if t]
+    bits = [b for b in (date_text, venue, price_text, disc) if b]
+    rng = rss._parse_date_range(date_raw)
+    stype = show.get("showType") or {}
+    return {
+        "id": str(show.get("showId") or ""),
+        "title": (show.get("showName") or "").strip(),
+        "summary": " · ".join(bits)[:120],
+        "updated_at": generated_at,
+        "status": "expired" if rng and rng[1] < today else "active",
+        "start_at": _iso(rng[0]) if rng else None,
+        "end_at": _iso(rng[1], 23, 59, 59) if rng else None,
+        "expires_at": _iso(rng[1], 23, 59, 59) if rng else None,
+        "date_text": date_text,
+        "date_raw": date_raw,
+        "venue": venue,
+        "city": city_name,
+        "price": price_text,
+        "min_price": price,
+        "discount": disc,
+        "show_type": stype.get("displayName") or stype.get("name") or "",
+        "yield_to_feishu": bool(yielded),
+        "feishu_price": feishu_price,
+        "tags": tags,
+        "url": rss.show_url(str(show.get("showId") or ""), show.get("showName") or ""),
+    }
+
+
+def build_snapshot(kept, skipped, city="4403", city_name="深圳", weeks=4, low_price=200,
+                   today=None, generated_at=None, price_table=None):
+    """(kept, skipped) → IH 只读快照文档。`items` = 通过筛选的全部演出（含让位的，带标记）。"""
+    today = today or rss.datetime.now().date()
+    generated_at = generated_at or _dt.datetime.now(CST).isoformat(timespec="seconds")
+
+    def theirs(show):
+        if price_table is None:
+            return None
+        norm = normalize_name(show.get("showName", ""))
+        return price_table.get(norm, SOURCE_FEISHU) if norm else None
+
+    items = []
+    for shows, yielded in ((kept, False), (skipped, True)):
+        for s in shows:
+            entry = snapshot_entry(s, city_name, low_price, today, generated_at,
+                                   yielded=yielded, feishu_price=theirs(s))
+            if entry["id"] and entry["title"]:   # IH 要求 id/title 必填，缺的进不去
+                items.append(entry)
+    return {
+        "v": SNAPSHOT_VERSION,
+        "source": "motianlun",
+        "scope": SNAPSHOT_SCOPE,
+        "generated_at": generated_at,
+        "city": str(city),
+        "city_name": city_name,
+        "weeks": weeks,
+        "low_price": low_price,
+        "kept": len(kept),
+        "skipped_dedup": len(skipped),
+        "items": items,
+    }
+
+
+def write_snapshot(path, snapshot):
+    """原子落盘（先写 `.tmp` 再 `os.replace`），IH 不会读到半截文件。"""
+    path = os.path.abspath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(snapshot, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+    return path
+
+
 # ── 主流程 ────────────────────────────────────────────────────────
 
-def collect(city="4403", weeks=4, low_price=200, max_pages=50, price_table=None):
+def collect(city="4403", weeks=4, low_price=200, max_pages=50, price_table=None, report=None):
     """抓取 + 过滤 + 跨源裁决，返回 (保留的演出, 被去重跳过的演出)。
 
     **跨源裁决（2026-12-14 拍板：谁便宜谁做主）**：
@@ -148,9 +263,14 @@ def collect(city="4403", weeks=4, low_price=200, max_pages=50, price_table=None)
     - 任一方无价 / 免费（不可比）→ **两边都保留**（宁多不少，屏上容量由 HB 裁决）。
 
     `price_table` 为 `PriceTable` 实例；为 `None` 时不做跨源裁决（全部保留）。
+    `report`（dict，可选）回填本次抓取情况：`complete`（是否自然抓完）、`fetched`（去重后条数）——
+    只读快照只在 `complete` 时才落盘。
     """
     client = rss.MotianlunClient(city_id=city)
     all_shows = client.fetch_all(max_pages=max_pages)
+    if report is not None:
+        report["complete"] = bool(getattr(client, "last_complete", False))
+        report["fetched"] = len(all_shows)
     today = rss.datetime.now().date()
     kept, skipped = [], []
     for s in all_shows:
@@ -198,6 +318,9 @@ def main(argv=None):
     p.add_argument("--notice-config", default="/home/kali/t2/testspace/feishu-gateway/config.json",
                    help="网关配置（取 notice 段作出口配置）")
     p.add_argument("--prices", default=None, help="价目表路径（默认 <notice 配置目录>/run/show-prices.json）")
+    p.add_argument("--snapshot", default=None, help="IH 只读快照路径（默认 <notice 配置目录>/run/shows-snapshot.json）")
+    p.add_argument("--snapshot-only", action="store_true",
+                   help="只刷新 IH 只读快照：不推、不写价目表（上线/补数用）")
     p.add_argument("--env-file", default=None, help="env 文件（注入 HB_NOTICE_TOKEN 等）")
     args = p.parse_args(argv)
 
@@ -205,14 +328,16 @@ def main(argv=None):
     gate_cfg = _load_gate_cfg(args.notice_config)
     base_dir = os.path.dirname(os.path.abspath(args.notice_config))
     prices_path = args.prices or os.path.join(base_dir, "run", "show-prices.json")
+    snapshot_path = args.snapshot or os.path.join(base_dir, "run", "shows-snapshot.json")
 
     if args.env_file:
         for k, v in load_env(args.env_file).items():
             os.environ.setdefault(k, v)
 
     table = PriceTable(prices_path)
+    report = {}
     kept, skipped = collect(city=args.city, weeks=args.weeks, low_price=args.low_price,
-                             max_pages=args.max_pages, price_table=table)
+                             max_pages=args.max_pages, price_table=table, report=report)
     # 摩天轮自己的价也写回价目表（供飞书速报侧对称裁决）。
     # 按源分槽，不会覆盖飞书记的价 —— 覆盖了裁决就失效。
     #
@@ -224,6 +349,21 @@ def main(argv=None):
                       SOURCE_MOTIANLUN, s.get("showId"))
         table.save()
 
+    # IH 只读快照：真跑 / --snapshot-only 才落盘；抓取不完整不落——半截列表到了 IH 那边
+    # 会被当成「其余都下架了」（IH 只认完整快照）。dry-run 一律不写（同价目表的 P0-3 口径）。
+    snapshot_info = None
+    if args.push or args.snapshot_only:
+        if report.get("complete", True):
+            snap = build_snapshot(kept, skipped, city=args.city, city_name=args.city_name,
+                                  weeks=args.weeks, low_price=args.low_price, price_table=table)
+            write_snapshot(snapshot_path, snap)
+            snapshot_info = {"path": snapshot_path, "items": len(snap["items"])}
+        else:
+            snapshot_info = {"path": snapshot_path, "skipped": "incomplete_fetch",
+                             "fetched": report.get("fetched")}
+            print("[WARN] 抓取不完整，未落 IH 只读快照：%s" % json.dumps(
+                snapshot_info, ensure_ascii=False), file=sys.stderr)
+
     notice = build_notice(kept, limit=args.limit)
     out = {
         "kept": len(kept),
@@ -231,6 +371,12 @@ def main(argv=None):
         "dedup_names": [s.get("showName", "") for s in skipped][:10],
         "notice": notice,
     }
+    if snapshot_info:
+        out["snapshot"] = snapshot_info
+    if args.snapshot_only:
+        out["dry"] = True
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+        return 0
     if not args.push or notice is None:
         out["dry"] = True
         print(json.dumps(out, ensure_ascii=False, indent=1))

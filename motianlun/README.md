@@ -17,6 +17,9 @@
 # 真推（cron 用的就是这个）
 /usr/bin/python3 notifier.py --push
 
+# 只刷新给 InfoHub 读的只读快照（不推、不写价目表；上线 / 补数用）
+/usr/bin/python3 notifier.py --snapshot-only
+
 # 常用参数
 --city 4403            # 城市码（4403 = 深圳）
 --weeks 4              # 时间窗口（周）
@@ -82,6 +85,14 @@
 
 共享的归一化 / 票价解析 / 价目表 / 裁决函数在 `feishu/common.py`（跨子项目共用一份实现）。
 
+## InfoHub 只读投影（2026-12-19）
+
+通知之外，演出列表也进 InfoHub 供 HB / 语音 / 控制台只读查询。**不另写抓取代码**：真跑（`--push`）时把「通过筛选的全部折扣 / 低价演出」落成 `run/shows-snapshot.json`（路径 = `<notice 配置目录>/run/`，与价目表同目录），InfoHub 用现成的 `http_json` connector 按路径读成 source `shows_motianlun`（kind 复用 `show`，与飞书活动速报同 kind、不同 source）。每日 timer 随 `--push` 刷新；上线 / 补数用 `--snapshot-only`（只落快照：不推、不写价目表）。
+
+- **两源各留各的事实**：让位给飞书速报的场次也进快照，只带 `yield_to_feishu=true` + `feishu_price`；「谁便宜谁做主」的规则仍只 `feishu/common.py` 一份，IH 不重算。
+- **抓取不完整不落快照**：上游报错 / 页数耗尽（`MotianlunClient.last_complete=False`）时跳过——IH 那边是「完整快照才提交」，半截列表会被当成「其余都下架了」。dry-run 一律不写（与价目表同一口径）。
+- **字段在这里预整形**（IH 的声明式 mapping 只会按路径取字段）：`date_text` / `venue` / `price`（显示文本）/ `min_price` / `discount` / `yield_to_feishu` / `feishu_price` / `tags` / `url`；`expires_at` = 场次结束日 23:59:59，IH 的 active 查询据此滤掉已结束的场。改字段名要同步改 `info-hub/config.real-sources.example.json` 的 mapping 与 `info-hub/samples/motianlun-shows.json`。
+
 ## 开发纪律
 
 - **零依赖**：只用 Python 标准库。目标机 `/usr/bin/python3`（3.12）直接跑，不建 venv、不引 pip 包。
@@ -99,6 +110,7 @@
   HTTP 或 MQTT。出口契约见 `feishu/README.md`。
 - **幂等**：卡 `id` 固定为 `motianlun:digest`，重跑只更新不重复占位。
 - **先试算再推**：先不带 `--push` 看筛出的条目与载荷，再真推。
+- **IH 快照只认完整抓取**：`fetch_all` 的 `last_complete` 为假时不落快照；快照字段改名要同步 IH 的 mapping / 样例（见上「InfoHub 只读投影」）。
 - **新增抓取 / 筛选 / 裁决逻辑必须配离线用例**：放 `tests/`，**不联网、不推卡**。跑法：
   `cd motianlun && ../main/xiaozhi-server/.venv/bin/python -m pytest tests -q`
   （系统 `/usr/bin/python3` 没有 pytest，别用它跑）。

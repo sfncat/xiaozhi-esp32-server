@@ -5,7 +5,8 @@
   "db_path": "run/info.db",
   "server": {
     "bind": "127.0.0.1",
-    "port": 10098
+    "port": 10098,
+    "events_retention_days": 30
   },
   "kinds": {
     "exhibition": {
@@ -206,6 +207,35 @@
         "attributes.status"
       ]
     },
+    "weather": {
+      "display_name": "天气",
+      "aliases": [
+        "天气",
+        "天气预报",
+        "气温",
+        "气温预报"
+      ],
+      "required": [
+        "title",
+        "summary"
+      ],
+      "time": {
+        "mode": "point",
+        "field": "updated_at"
+      },
+      "default_query": {
+        "window": "all",
+        "sort": "updated_at",
+        "order": "desc",
+        "limit": 1,
+        "status": "active"
+      },
+      "voice_template": "{summary}",
+      "card_fields": [
+        "title",
+        "summary"
+      ]
+    },
     "show": {
       "display_name": "活动",
       "aliases": [
@@ -396,7 +426,18 @@
       "token_env": "HIS_AM_TOKEN",
       "projection": true,
       "timeout_s": 5,
-      "poll_every_s": 120
+      "poll_every_s": 15
+    },
+    "weather_view": {
+      "kind": "weather",
+      "connector": "his_weather_view",
+      "sync_mode": "snapshot",
+      "enabled": false,
+      "url": "http://127.0.0.1:10092/api/weather",
+      "scope": "airmonitor_view:forecast",
+      "token_env": "HIS_AM_TOKEN",
+      "timeout_s": 5,
+      "poll_every_s": 900
     },
     "schedule_view": {
       "kind": "schedule",
@@ -408,7 +449,10 @@
       "token_env": "HIS_VIEW_TOKEN",
       "projection": true,
       "timeout_s": 5,
-      "poll_every_s": 120
+      "poll_every_s": 60,
+      "wake": {
+        "url": "http://127.0.0.1:10091/api/schedule/events"
+      }
     },
     "expo_feishu": {
       "kind": "exhibition",
@@ -538,6 +582,72 @@
         }
       }
     },
+    "shows_motianlun": {
+      "kind": "show",
+      "connector": "http_json",
+      "sync_mode": "snapshot",
+      "enabled": false,
+      "path": "../feishu-gateway/run/shows-snapshot.json",
+      "scope": "motianlun:discount_shows",
+      "shadow_notice": false,
+      "timeout_s": 4,
+      "poll_every_s": 900,
+      "mapping": {
+        "items_path": "items",
+        "id": "id",
+        "title": "title",
+        "summary": "summary",
+        "updated_at": "updated_at",
+        "status": {
+          "path": "status",
+          "default": "active"
+        },
+        "start_at": "start_at",
+        "end_at": "end_at",
+        "expires_at": "expires_at",
+        "tags": {
+          "path": "tags"
+        },
+        "url": {
+          "path": "url"
+        },
+        "attributes": {
+          "date_text": {
+            "path": "date_text"
+          },
+          "venue": {
+            "path": "venue"
+          },
+          "city": {
+            "path": "city"
+          },
+          "price": {
+            "path": "price"
+          },
+          "price_currency": {
+            "default": "CNY"
+          },
+          "min_price": {
+            "path": "min_price",
+            "type": "number"
+          },
+          "discount": {
+            "path": "discount"
+          },
+          "yield_to_feishu": {
+            "path": "yield_to_feishu",
+            "type": "bool"
+          },
+          "feishu_price": {
+            "path": "feishu_price",
+            "type": "number"
+          }
+        },
+        "pagination": {
+          "type": "none"
+        }
+      }
+    },
     "games_feishu": {
       "kind": "game",
       "connector": "feishu_docx_games",
@@ -631,10 +741,26 @@
       "sort": "updated_at",
       "order": "desc",
       "limit": 20,
-      "status": "active"
+      "status": "active",
+      "source": "culture_feishu"
     },
     "recent_games": {
       "kind": "game",
+      "window": "all",
+      "sort": "updated_at",
+      "order": "desc",
+      "limit": 20,
+      "status": "active"
+    },
+    "home_weather": {
+      "kind": "weather",
+      "window": "all",
+      "limit": 1,
+      "status": "active"
+    },
+    "discount_shows": {
+      "kind": "show",
+      "source": "shows_motianlun",
       "window": "all",
       "sort": "updated_at",
       "order": "desc",
@@ -653,7 +779,8 @@
         "air",
         "schedule",
         "show",
-        "game"
+        "game",
+        "weather"
       ],
       "sources": [
         "expo_sample",
@@ -662,7 +789,9 @@
         "schedule_view",
         "expo_feishu",
         "culture_feishu",
-        "games_feishu"
+        "games_feishu",
+        "weather_view",
+        "shows_motianlun"
       ],
       "fields": [
         "source",
@@ -698,7 +827,13 @@
         "attributes.en",
         "attributes.type",
         "attributes.support_status",
-        "attributes.support_date"
+        "attributes.support_date",
+        "attributes.today",
+        "attributes.tomorrow",
+        "attributes.discount",
+        "attributes.min_price",
+        "attributes.yield_to_feishu",
+        "attributes.feishu_price"
       ]
     },
     {
@@ -711,7 +846,8 @@
         "air",
         "schedule",
         "show",
-        "game"
+        "game",
+        "weather"
       ],
       "sources": [
         "expo_sample",
@@ -720,7 +856,9 @@
         "schedule_view",
         "expo_feishu",
         "culture_feishu",
-        "games_feishu"
+        "games_feishu",
+        "weather_view",
+        "shows_motianlun"
       ],
       "fields": [
         "source",
@@ -751,7 +889,13 @@
         "attributes.en",
         "attributes.type",
         "attributes.support_status",
-        "attributes.support_date"
+        "attributes.support_date",
+        "attributes.today",
+        "attributes.tomorrow",
+        "attributes.discount",
+        "attributes.min_price",
+        "attributes.yield_to_feishu",
+        "attributes.feishu_price"
       ]
     },
     {
