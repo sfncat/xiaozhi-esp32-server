@@ -52,7 +52,7 @@ updated: 2026-12-19
 
 - 根仓 `cd main/xiaozhi-server && uv run pytest -q`：**436 passed / 5 skipped**（2026-12-18 转正改动后复跑）
 - `info-hub/tests`：**85 passed / 18 subtests**（2026-12-19 B5 admin_sync 后复跑）
-- `his-console/tests`：**106 passed**（2026-12-19 告警出口后复跑）
+- `his-console/tests`：**108 passed**（2026-12-19 C3/C4 配置登记后复跑）
 - `motianlun/tests` **37 passed**；`dailystack-bridge/tests` **40 passed**（2026-12-19 同批）
 - HomeBrief panel：**158 passed**（`580917d` 时；本轮未改 HB 代码）
 
@@ -120,6 +120,7 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 ## 最近完成
 
+- 2026-12-19 **C3/C4 配置逐业务登记**：`config_management` 发布支持 `restart_unit`+`health_url`（备份→合并写→校验→重启→健康核验；失败/健康未恢复 → 恢复旧版本并再重启核验；**未配重启路径标「未生效」**，不谎报）；受限执行端白名单加 `his-dailystack-subscriber`；生产登记 5 个配置资源——**空气视图 / 订阅器可编辑**（发布即生效），**日程视图 / InfoHub / 通知出口只读查看**（重启未授权，避免「写了没生效」）。登记见 `docs/design/HISC业务管理台-配置登记-2026-12-19.md`。测试 his-console **108 passed**。
 - 2026-12-19 **写能力放行（G-W，用户「开写」）**：`console.allow_write=true` + `allow_actions` 增 `status/restart/sync/pull/publish/rollback`；新增资源 `info-hub-sync` / `ds-pull` / `cfg-airmonitor-view`（首个配置试点）；IH `admin_sync` 启用（5 源白名单 + `HIS_INFO_SYNC_TOKEN`，凭据双机 env 600）。**实测**：`POST /api/info/admin/sync` 无令牌 401、带令牌 `air_pilot` 实同步 200；受限执行端两视图 active。**登记**：`docs/design/HISC业务管理台-写放行登记-2026-12-19.md`；**关闭**=`allow_write` 改回 `false` 重启。审计 `his-console.write-open`；备份 `instances/{his-console,info-hub}/config.json.bak-20261219-103713`。
 - 2026-12-19 **告警出口上线（D2 后半）**：**全部告警送飞书** webhook（关键词 `homeinfoserver`），**高级别**（`console.alert_hb_level=high`）经唯一通知出口 `feishu_gateway.notifier.deliver_or_publish` **加送 HB**；触发点=审计不可写 / 动作结果未知 / 执行异常；告警尽力而为（失败落 `state/alerts.log`）。飞书凭据只落 `/etc/his-console.env`（600，**230+212 双写**，未入库）；**自检真实发送成功**（`StatusCode 0 / code 0 / msg success`）。测试 his-console **106 passed**。审计 `his-console.alert-deploy`。
 - 2026-12-19 **D1/B4/C2 落地（用户拍板 D1=http→https、D2=登录即可管理、D3=全部视图可重启、D4=全部业务配置纳入；已提交推送 + 部署生产，写能力仍关）**：① **D1** 控制台对无 `X-Forwarded-Proto=https` 的明文请求 301 到 `https://his.669915.xyz`（生产实例配 `console.https_redirect_host`）；直连 `http://192.168.5.100:10090/` → 301、经域名 200。② **B4** 视图重启：受限执行端 `/usr/local/bin/his-view-ctl`（root:root 755；unit 白名单 schedule-view/airmonitor-view；执行时刻校验 MASTER+VIP；审计）+ `systemd_unit` kind（status/restart；**成功以健康恢复为准**，超时标 unknown）+ 生产「运行」分组与两个视图资源（写动作）。③ **C2** 受管配置框架：`config_management` kind（版本/差异、备份→写→校验→失败恢复、回滚）+ 动作参数与二次确认**参数摘要绑定**；首个试点示例（airmonitor-view 配置 ttl_s/timeout_s）入 `config.example`，生产按业务逐个登记。测试：his-console **101 passed**。审计 `audit/deploy-audit.log`：`his-console.https-redirect-deploy` / `his-console.b4-view-restart-deploy` / `his-console.c2-deploy`。
