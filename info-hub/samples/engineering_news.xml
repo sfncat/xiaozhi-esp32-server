@@ -3,7 +3,7 @@
   <channel>
     <title>Engineering News（受控 RSS 试点样例）</title>
     <link>https://example.org/news</link>
-    <description>HIS InfoHub pilot controlled RSS sample; not a real feed</description>
+    <description>HIS InfoHub controlled RSS sample; not a real feed</description>
     <item>
       <guid isPermaLink="false">news-001</guid>
       <title>HIS InfoHub 旁路试点启动</title>

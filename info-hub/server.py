@@ -136,8 +136,8 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
                         "ok": True, "name": "his-info-hub", "version": HUB_VERSION,
                         "mode": "production", "server_time": now_iso(),
                     })
-                if path in ("/", "/pilot"):
-                    return self._pilot_page()
+                if path == "/":
+                    return self._page()
                 if path.startswith("/api/info/"):
                     consumer = self._consumer()
                     if path == "/api/info/query":
@@ -451,12 +451,12 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
         do_PUT = do_POST
         do_DELETE = do_POST
 
-        def _pilot_page(self):
-            page = HERE / "static" / "pilot.html"
+        def _page(self):
+            page = HERE / "static" / "index.html"
             try:
                 data = page.read_bytes()
             except OSError:
-                raise ApiError(500, "INTERNAL", "pilot.html 不存在")
+                raise ApiError(500, "INTERNAL", "index.html 不存在")
             return self._send(200, data, "text/html; charset=utf-8")
 
         def _kinds(self, consumer):

@@ -1,9 +1,11 @@
-"""受管 systemd unit 的查看与受限重启（B4 / 评审 P0-1 / 方案 §5.4）。
+"""受管 systemd unit 的查看、受限重启与手动触发（B4 / 评审 P0-1 / 方案 §5.4）。
 
 - `status`：经**受限执行端**查 active（只读）。
 - `restart`：经受限执行端重启，随后按 `health_url` 轮询到健康恢复（写动作）。
   执行端校验 unit 白名单 + MASTER + VIP；**成功以健康恢复为准**，超时标「结果未知」，
   不自动重放（评审 P0-1）。
+- `start`：经受限执行端启动 oneshot 服务一次（写动作；用于手动触发推送，
+  内容走唯一出口 + IH 投递闸门去重）。执行端校验白名单 + MASTER + VIP，返回 oneshot Result。
 """
 
 import time
@@ -26,6 +28,8 @@ class SystemdUnit(Kind):
         "status": {"label": "状态", "readonly": True, "note": "经受限执行端查 active"},
         "restart": {"label": "重启", "readonly": False, "confirm": True,
                      "note": "经受限执行端重启；成功以健康恢复为准；与 HA 切换执行时刻校验"},
+        "start": {"label": "手动触发", "readonly": False, "confirm": True,
+                   "note": "经受限执行端启动 oneshot 服务一次（真推；走唯一出口 + 投递闸门去重）"},
     }
 
     def _helper(self, spec):
@@ -54,6 +58,15 @@ class SystemdUnit(Kind):
         unit = str(spec.get("unit") or "")
         if action_id == "status":
             return self._status(res, ctx)
+        if action_id == "start":
+            proc = adapters.run_command(
+                ["sudo", "-n", self._helper(spec), "start", unit],
+                timeout=int(spec.get("start_timeout", 180)), cfg=ctx["cfg"])
+            return {
+                "ok": bool(proc.get("ok")),
+                "output": ((proc.get("stdout") or "") + (proc.get("stderr") or "")).strip()[:500],
+                "notice": "已请求受限执行端触发一次；oneshot Result 见 output（真推走唯一出口 + 投递闸门去重）",
+            }
         if action_id != "restart":
             return {"ok": False, "error": "不支持的动作"}
         proc = adapters.run_command(

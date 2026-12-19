@@ -70,7 +70,7 @@ plugins:
     airmonitor_location: 深圳市
     airmonitor_days: 2
     # 外地城市和风接口待补有效 api_key/api_host（当前共享 key 返回 401）
-  # 固定语音只读入口：旁路试点 InfoHub（localhost 候选 10098）；令牌只从环境变量读
+  # 固定语音只读入口：HIS InfoHub（生产 127.0.0.1:10098）；令牌只从环境变量读
   query_info:
     base_url: http://127.0.0.1:10098
     token_env: HIS_INFO_VOICE_TOKEN

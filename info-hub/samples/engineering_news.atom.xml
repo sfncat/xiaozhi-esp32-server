@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <title>Engineering Notes（受控 Atom 试点样例）</title>
-  <id>urn:his-pilot:atom:engineering-news</id>
+  <id>urn:his-sample:atom:engineering-news</id>
   <updated>2026-12-17T08:00:00+08:00</updated>
   <entry>
-    <id>urn:his-pilot:article:atom-001</id>
+    <id>urn:his-sample:article:atom-001</id>
     <title>Atom 样例条目</title>
     <link rel="alternate" href="https://example.org/atom/1"/>
     <summary>用于验证 Atom 解析、稳定 id 与按已采集范围查询。</summary>

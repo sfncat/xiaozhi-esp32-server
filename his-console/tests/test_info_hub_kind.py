@@ -15,7 +15,7 @@ HEALTH = {
 SOURCES = {
     "ok": True,
     "sources": [
-        {"id": "expo_pilot", "kind": "exhibition", "sync_mode": "snapshot",
+        {"id": "expo_sample", "kind": "exhibition", "sync_mode": "snapshot",
          "freshness": "ok", "last_success_at": "2026-12-17T09:00:00+08:00",
          "age_s": 0, "health_note": None, "counts": {"active": 2, "total": 3}},
         {"id": "engineering_news", "kind": "article", "sync_mode": "rolling_window",
@@ -70,7 +70,7 @@ class InfoHubKindTests(unittest.TestCase):
         self.assertIn("stale=1", metrics["待关注"]["value"])
         table = [s for s in view["sections"] if s["type"] == "table"][0]
         self.assertEqual(table["columns"][0], "来源")
-        self.assertEqual(table["rows"][0][0], "expo_pilot")
+        self.assertEqual(table["rows"][0][0], "expo_sample")
         self.assertIn("2/3", table["rows"][0])
         self.assertIn("quarantined", table["rows"][1][-1])
         self.assertNotIn("super-secret-token", json.dumps(view, ensure_ascii=False))
@@ -154,7 +154,7 @@ class InfoHubItemsTests(unittest.TestCase):
     def test_items_list_and_header(self):
         cfg = self._cfg()
         body = {"ok": True, "items": [
-            {"source": "air_pilot", "kind": "air", "id": "bedroom",
+            {"source": "air_view", "kind": "air", "id": "bedroom",
              "title": "卧室空气", "summary": "CO2 543，PM2.5 8，等级 优",
              "status": "active", "updated_at": "2026-12-17T17:00:00+08:00",
              "attributes": {"co2": 543, "level": "优"}},
@@ -173,7 +173,7 @@ class InfoHubItemsTests(unittest.TestCase):
         metrics = {m["label"]: m["value"] for m in view["metrics"]}
         self.assertEqual(metrics["条目数"], 1)
         table = [s for s in view["sections"] if s["type"] == "table"][0]
-        self.assertEqual(table["rows"][0][0], "air_pilot")
+        self.assertEqual(table["rows"][0][0], "air_view")
         self.assertIn("co2=543", table["rows"][0][6])
         self.assertNotIn("super-secret", json.dumps(view, ensure_ascii=False))
 
@@ -269,7 +269,7 @@ class InfoHubAdminTests(unittest.TestCase):
         resource = {"id": "info-hub-sync", "name": "InfoHub 同步", "group": "access",
                     "kind": "info_hub_admin", "spec": spec or {
                         "base_url": "http://unit-hub", "token_env": "HIS_INFO_SYNC_TOKEN",
-                        "sources": ["air_pilot"]}}
+                        "sources": ["air_view"]}}
         if token is None:
             return {"console": {"title": "T", "allow_actions": ["sync"], "allow_write": False},
                     "groups": [{"id": "access", "name": "接入"}], "resources": [resource]}
@@ -295,7 +295,7 @@ class InfoHubAdminTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         args, kwargs = call.call_args
         self.assertTrue(args[0].endswith("/api/info/admin/sync"))
-        self.assertEqual(kwargs["payload"], {"sources": ["air_pilot"]})
+        self.assertEqual(kwargs["payload"], {"sources": ["air_view"]})
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer super-secret-sync-token")
         self.assertNotIn("super-secret-sync-token", json.dumps(result, ensure_ascii=False))
 

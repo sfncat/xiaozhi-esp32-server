@@ -186,11 +186,13 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **遗留**：① 部署无 `VERSION` 文件（sync 状态 version 空，待补）；② E1/E2 VIP 切换演练待用户批准；
   ③ 212 的 `/home/kali/workspace/homeinfoserver` 兼容 symlink 与 uv cpython-3.10.22 已随种子就位。
 
-## 11. InfoHub 旁路试点（2026-12-17 生产测试，可回退）
+## 11. InfoHub（正式生产，HA 纳管；2026-12-18 转正）
 
-> 只上生产做**只读旁路测试**：**2026-12-17 18:5x 起生产测试实例只用真实只读源**（飞书展览/活动速报/游戏全表 + `air_pilot` 10092 + `schedule_pilot` 10091），样例源已下线（旧 DB 备份保留）；仍**不改旧 `/dashboard`/`/kiosk`/Pi 路径，不真实推送**；未纳管 mode=ha（只装 230，备机无，unit 单独 enabled 便于测试）；**非正式生产切流**。
+> **正式生产**：只用真实只读源（飞书展览/活动速报/游戏全表 + `air_pilot` 10092 + `schedule_pilot` 10091），样例源已下线（旧 DB 备份保留）；**四路通知推送已全量接管**（受控闸门 + 唯一出口）；`mode=ha` 双机随 VIP 启停（230/212）。展示类消费方（HB）是否接入由其 owner 按 `docs/design/IH对接指南-只读消费-2026-12-19.md` 决定——HB 未接是其自身排期，不是 IH 未上线。
+>
+> **源 id 改名（2026-12-19）**：`air_pilot` → `air_view`、`schedule_pilot` → `schedule_view`（去掉 pilot 字样）。本文以下历史小节（11.1/11.2）仍保留改名前的旧 id 作为当时记录；生产配置与 DB 已迁移到新 id。
 > 来源修订：`homeinfoserver` 提交 `6e8141ed`、`3b8305c9`、`14e54b85`、`d94ec804`、`672a0ceb`、`64974c85`、`f970f901`；`HomeBrief` 提交 `580917d`。
-> **当前生产测试状态**：InfoHub 5 源全 ok（`expo_feishu` 158 条、`culture_feishu` 21 条/15 未过期、`games_feishu` 173 条、`air_pilot` 1 条真实读数、`schedule_pilot` 0 条）；HB `/panel/feed` 真实展览/游戏可查；his-console 15 资源 / 0 问题；语音生产 WS「查一下卧室空气」返回真实读数、固定 REST 入口展览/活动/游戏/空气均真实；1.7B 省略式问句/负样本误触发限制未解决（见 `info-hub/EVAL-voice-1.7b-2026-12-17.md`，未重新做完整 WS 评测）。
+> **当前生产状态**：InfoHub 5 源全 ok（`expo_feishu` 158 条、`culture_feishu` 21 条/15 未过期、`games_feishu` 173 条、`air_pilot` 1 条真实读数、`schedule_pilot` 0 条）；his-console 15 资源 / 0 问题；HB 未接 IH（接入由其 owner 决定，见对接指南）；语音生产 WS「查一下卧室空气」返回真实读数、固定 REST 入口展览/活动/游戏/空气均真实；1.7B 省略式问句/负样本误触发限制未解决（见 `info-hub/EVAL-voice-1.7b-2026-12-17.md`，未重新做完整 WS 评测）。
 
 | 项 | 值 |
 |---|---|
@@ -198,7 +200,7 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 | 代码/配置/DB | `/home/kali/runspace/homeinfoserver/info-hub`、`instances/info-hub/config.json`、`instances/info-hub/run/info.db` |
 | 凭据 | `/etc/his-info-hub.env`（600 root：`HIS_INFO_HB_TOKEN`/`HIS_INFO_VOICE_TOKEN`/`HIS_INFO_CONSOLE_TOKEN`，随机生成；另含 `HIS_AM_TOKEN`/`HIS_VIEW_TOKEN` 与 18:5x 追加的 `FEISHU_APP_ID`/`FEISHU_APP_SECRET`，只从受管文件注入不外显） |
 | 端口台账 | `/home/kali/runspace/haServer/etc/ha-ports.registry` 增 `10098|tcp|his-info-hub|127.0.0.1|home-a`（备份 `.bak-20261217-preInfoHub`） |
-| HB 旁路 | `homebrief-panel` 代码更新至 `20261217-580917d`（备份 `/home/kali/hb-backup-20261217-preInfoFeed.tgz`）；drop-in `/etc/systemd/system/homebrief-panel.service.d/40-info-hub.conf`（600 root）配 `HB_INFO_HUB_URL=http://127.0.0.1:10098` + `HB_INFO_HUB_TOKEN`；`/health.upstreams.info_hub` 可观测 |
+| HB 通用列表 | `homebrief-panel` 代码更新至 `20261217-580917d`（备份 `/home/kali/hb-backup-20261217-preInfoFeed.tgz`）；drop-in `/etc/systemd/system/homebrief-panel.service.d/40-info-hub.conf`（600 root）配 `HB_INFO_HUB_URL=http://127.0.0.1:10098` + `HB_INFO_HUB_TOKEN`；`/health.upstreams.info_hub` 可观测 |
 | HB 页面 | `https://hb.669915.xyz/pilot/feed`（实际 `https://hb.669915.xyz/pilot/feed`，200；数据接口 `/panel/feed`） |
 | console | 代码更新 `his-console/kinds/{info_hub.py,registry.py}` + `info_hub_items` + 设置改密菜单；实例 `config.json` 增 `info-hub`、`info-hub-items` resource 与 `HIS_INFO_CONSOLE_TOKEN`（`/etc/his-console.env` 备份 `*.bak-20261217-preInfoHub`）；当前 15 资源 0 配置问题、两张 InfoHub 卡 `ok`；改密 override 写 `instances/his-console/console_password.json`（600）+ `state/console-audit.log` |
 | voice | 230 语音部署副本增 `plugins_func/functions/query_info.py`；`.config.yaml`（备份 `.bak-20261217-preInfoHub`）functions=`[get_weather, query_info]` + `plugins.query_info`（base_url `http://127.0.0.1:10098`、env `HIS_INFO_VOICE_TOKEN`）；drop-in `voiceserver.service.d/40-info-hub-token.conf`（600 root）；生产 WS 直连实测 `最近有什么展览` → ASR→`query_info`→两条展览 |
@@ -240,7 +242,7 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
 ```bash
-# 1) InfoHub 试点整体下掉
+# 1) InfoHub 整体下掉
 ssh linux230 'sudo systemctl disable --now his-info-hub && sudo rm -f /etc/systemd/system/his-info-hub.service && sudo systemctl daemon-reload'
 
 # 2) HB：恢复旧 panel/app + README + VERSION，移除新 drop-in，重启

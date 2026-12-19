@@ -1,11 +1,11 @@
-# his-console · HIS 管理控制台
+# his-console · HIS 业务管理台
 
-> 定位：**管理面旁路**。只读看板 + dry-run 试跑，不进入语音数据链路，不改小智本体，不部署上游智控台。
+> 定位：**HIS 业务管理台**。状态 / 审计只读可见；写动作按放行登记开放（视图重启 / 受限同步 / 手动拉取 / 受管配置发布 / **手动推送**）；不进入语音数据链路，不改小智本体，不部署上游智控台。
 > 形态：**配置驱动**。页面结构、分组、卡片、动作全部来自 `config.json`；接一个新业务只加一条配置。
 >
-> **定位升级（2026-12-18，评审中）**：HISC 的目标是 **HIS 业务管理台**——业务接入调通后，通过界面管理和配置 HIS 自己的业务。当前实现仍是只读 + dry-run；升级方案见 `docs/design/HISC业务管理台-方案-2026-12-18.md`。
+> **定位（2026-12-19 更新）**：HISC = **HIS 业务管理台**，**已上线**；A1–A4 / B1–B6 / C2 / C3·C4 / D1–D4 已落地，写动作按放行登记开放。方案见 `docs/design/HISC业务管理台-方案-2026-12-18.md`。
 >
-> **升级进度（2026-12-18，按 [任务分解](../docs/design/HISC业务管理台-任务分解-2026-12-18.md) 启动）**：A1 资源盘点已出（[资源盘点](../docs/design/HISC业务管理台-资源盘点-2026-12-18.md)）；A3 预览副作用已修——摩天轮 dry-run 不再写共享价目表、DailyStack dry-run 停滞/异常不再写业务审计；A2 只读摘要框架已落地——`audit_log` 审计摘要 kind、`freshness_path`/`freshness_source` 新鲜度指标、API 响应约束（`data` 默认不外露 + `data_fields` 白名单 + section/整体体积上限），总览加「配置问题 / 数据陈旧」KPI；B1 授权收紧——资源**显式** `actions` 才出按钮（不再回退 kind）、严格 `allow_write`、停用资源执行端拒绝、登录限速、改密撤销旧会话并换发、HTTPS/代理下 `Secure` Cookie、写动作前审计可写检查；B2 操作审计——`state/operations.jsonl` 以**操作 ID** 成对记「意图 / 结果」（操作者、节点、参数摘要），写动作前先确认审计可写，异常标 `unknown` 并写 `operations-alert.log`、**不自动重放**，超 `operations_max_records` 行轮转；B3 二次确认 + 操作页——写动作（或标 `confirm` 的动作）走服务端短期一次性确认（绑定会话/对象/动作/参数摘要），重复提交复用结果不重复执行；「操作」页按操作 ID 展示已受理 / 执行中 / 成功 / 失败 / 结果未知。业务写仍全部关闭（`console.allow_write=false`）。
+> **升级进度（2026-12-18，按 [任务分解](../docs/design/HISC业务管理台-任务分解-2026-12-18.md) 启动）**：A1 资源盘点已出（[资源盘点](../docs/design/HISC业务管理台-资源盘点-2026-12-18.md)）；A3 预览副作用已修——摩天轮 dry-run 不再写共享价目表、DailyStack dry-run 停滞/异常不再写业务审计；A2 只读摘要框架已落地——`audit_log` 审计摘要 kind、`freshness_path`/`freshness_source` 新鲜度指标、API 响应约束（`data` 默认不外露 + `data_fields` 白名单 + section/整体体积上限），总览加「配置问题 / 数据陈旧」KPI；B1 授权收紧——资源**显式** `actions` 才出按钮（不再回退 kind）、严格 `allow_write`、停用资源执行端拒绝、登录限速、改密撤销旧会话并换发、HTTPS/代理下 `Secure` Cookie、写动作前审计可写检查；B2 操作审计——`state/operations.jsonl` 以**操作 ID** 成对记「意图 / 结果」（操作者、节点、参数摘要），写动作前先确认审计可写，异常标 `unknown` 并写 `operations-alert.log`、**不自动重放**，超 `operations_max_records` 行轮转；B3 二次确认 + 操作页——写动作（或标 `confirm` 的动作）走服务端短期一次性确认（绑定会话/对象/动作/参数摘要），重复提交复用结果不重复执行；「操作」页按操作 ID 展示已受理 / 执行中 / 成功 / 失败 / 结果未知。**写动作按放行登记开关**（`console.allow_write` + 动作白名单）控制，须经服务端授权 + 二次确认 + 持久审计；业务全量写仍按评审分期。
 >
 > **决策与进度（2026-12-19）**：**D1** = 明文 HTTP 直接转 HTTPS（`console.https_redirect_host`，反代带 `X-Forwarded-Proto` 不受影响）；**D2** = 登录即可管理（单一登录口令，不再分角色）；**D3** = 全部视图 unit 可重启（受限执行端 `/usr/local/bin/his-view-ctl`：unit 白名单 + 执行时刻校验 MASTER/VIP + 审计；成功以健康恢复为准）；**D4** = 全部业务配置纳入（C2 `config_management`：版本/差异、备份→写→校验→失败恢复、回滚；参数经二次确认绑定）。已部署：B4 受限执行端 + `systemd_unit`、D1 跳转；C2 框架 + 首个试点示例（airmonitor-view 配置）已入库，生产按业务逐个登记。
 
@@ -35,8 +35,8 @@ config.json ──► schema.py（校验/归一化）
 |---|---|---|---|
 | `dailystack_subscriber` | `subscriber.py --status` | `preview`（`--dry-run --once`） | DailyStack 订阅游标/事件 |
 | `subscription_admin` | 订阅器控制文件（`control_file`） | `pull`（写） | 触发常驻订阅器手动拉取（B6；管理台只写控制文件，不直接拉、不写回上游） |
-| `info_hub` | HIS InfoHub `/health` + `/api/info/sources`（Bearer 管理令牌从 env 读） | —（只读 GET） | 旁路试点源新鲜度/条目数/健康（不推送） |
-| `info_hub_items` | HIS InfoHub `/api/info/query`（管理令牌；limit≤50） | —（只读 GET） | 旁路试点条目只读浏览（不写/不推） |
+| `info_hub` | HIS InfoHub `/health` + `/api/info/sources`（Bearer 管理令牌从 env 读） | —（只读 GET） | 源新鲜度/条目数/健康（只读） |
+| `info_hub_items` | HIS InfoHub `/api/info/query`（管理令牌；limit≤50） | —（只读 GET） | 条目只读浏览（不写/不推） |
 | `info_hub_facts` | HIS InfoHub `/api/info/facts`（管理令牌；limit≤50，source/level 筛选） | —（只读 GET） | fact 事件历史（签认单 §4.2：只列历史不判当前故障；不写/不推） |
 | `notice_gateway` | HIS 通知出口的审计 / outbox / 价目表 | `probe` | 统一出口积压与上游可达 |
 | `http_endpoint` | 任意 HTTP 健康端点 | `probe` | HB、网关、外部业务服务 |
@@ -52,7 +52,7 @@ config.json ──► schema.py（校验/归一化）
 | `mcp_settings` | `.mcp_server_settings.json` | — | MCP 服务清单 |
 | `mcp_catalog` | 共享 MCP 目录（签 Bearer） | `probe` | 共享服务是否可达 |
 | `env_presence` | 环境变量名列表 | — | 凭据**是否存在** |
-| `systemd_unit` | 受限执行端 `/usr/local/bin/his-view-ctl`（unit 白名单） | `status`（只读）/ `restart`（写） | 受管视图 unit 状态 / 授权重启（B4；成功以健康恢复为准，超时标未知） |
+| `systemd_unit` | 受限执行端 `/usr/local/bin/his-view-ctl`（unit 白名单） | `status`（只读）/ `restart`（写）/ `start`（写，手动触发 oneshot 推送） | 受管视图 unit 状态 / 授权重启（成功以健康恢复为准，超时标未知）；`start` 用于推送组手动触发一次（真推走唯一出口 + 闸门去重） |
 | `config_management` | 归属组件的配置文件（`path`） | `status`（只读）/ `publish`·`rollback`（写，需参数） | 受管配置：版本/差异、备份→写入→校验→失败恢复、回滚（C2） |
 
 ### 接入新业务：三步
@@ -173,7 +173,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://192.168.5.100:10090/api/schema
 - 口令轮换：页面「设置 → 修改管理口令」（写 `instances/his-console/console_password.json` 600 + 审计 `instances/his-console/state/console-audit.log`）；或改 `/etc/his-console.env` 的 `HIS_CONSOLE_PASSWORD_HASH` 后重启 unit（若存在 override 文件则先删）。旧的本地实例凭据在 `~/.config/his-console/env`（231 保留作回退）。
 - **裸 HTTP 只适合可信内网**：本页绑定 `0.0.0.0` 没有前置 HTTPS；上公网前必须加反代 TLS。
 - 小智语音在 vip100：**WS 10095 / piper 10096**（**OTA 10094 已关**，无 P4/C5；回用再启）。控制台的 `xiaozhi-http` 与 `mcp-catalog` 卡片已停用；插件目录用发布副本；`data/.mcp_server_settings.json` 未复制 → 卡片「未知（文件不存在）」，按 `muted` 处理，不算故障。
-- **InfoHub 旁路试点卡（2026-12-17）**：`info-hub` 健康/来源卡 + `info-hub-items` 条目只读卡（均只读，令牌走 `HIS_INFO_CONSOLE_TOKEN`，env 缺失为 `muted`、不回显）；生产测试实例（230）已加 `HIS_INFO_CONSOLE_TOKEN` 与两个 resource，15 资源 / 0 问题；不改生产旧链路/不推送/不启停。
+- **InfoHub 卡（2026-12-17 接入，生产实例）**：`info-hub` 健康/来源卡 + `info-hub-items` 条目只读卡（均只读，令牌走 `HIS_INFO_CONSOLE_TOKEN`，env 缺失为 `muted`、不回显）；230 已加 `HIS_INFO_CONSOLE_TOKEN` 与两个 resource，15 资源 / 0 问题；只读，不改生产旧链路/不推送/不启停。
 - **设置菜单（2026-12-17）**：侧栏底部「设置」→ 修改管理口令；登录态 `POST /api/password`，8–128 位，写 `instances/his-console/console_password.json` 600 优先于 env hash，成功/失败均审计到 `instances/his-console/state/console-audit.log`（不记口令/hash）；**改后旧会话立即撤销**（`state/session-revoked-at` + 会话 `iat`），并给当前会话换发新令牌；执行前检查审计可写，不可写则 503 拒绝。生产备份 `*.bak-20261217-prePasswordUI`。
 
 ## 6. 测试

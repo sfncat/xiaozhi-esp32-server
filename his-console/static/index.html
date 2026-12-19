@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>HIS 管理控制台</title>
+<title>HIS 业务管理台</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -23,9 +23,9 @@
 
 <div id="login" class="login hidden">
   <form class="login__card" id="login-form" novalidate>
-    <p class="login__eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>HIS 管理控制台</p>
+    <p class="login__eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>HIS 业务管理台</p>
     <h1 class="login__title">管理口令</h1>
-    <p class="login__hint">只读看板 + dry-run 试跑：不真实推送、不启停服务。</p>
+    <p class="login__hint">HIS 业务管理台：状态 / 审计只读可见，写动作按放行登记开放。</p>
     <label class="field">
       <span>口令</span>
       <input id="password" name="password" type="password" autocomplete="current-password" required>
@@ -40,13 +40,13 @@
     <div class="brand">
       <span class="brand__mark"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></span>
       <span class="brand__text">
-        <strong id="brand-title">HIS 管理控制台</strong>
+        <strong id="brand-title">HIS 业务管理台</strong>
         <small id="brand-sub">配置驱动</small>
       </span>
     </div>
     <nav class="nav" id="nav" aria-label="资源分组"></nav>
     <div class="sidebar__foot">
-      <p id="scope-note" class="tiny">只读 + dry-run</p>
+      <p id="scope-note" class="tiny">只读 + 受管写动作</p>
       <button id="logout" class="btn btn--ghost btn--sm" type="button">
         <svg class="icon" aria-hidden="true"><use href="#i-exit"/></svg>退出
       </button>
@@ -78,7 +78,7 @@
       <section id="settings-panel" class="settings hidden" aria-labelledby="settings-title">
         <div class="panel">
           <h2 id="settings-title">设置</h2>
-          <p class="tiny">管理控制台设置。口令修改后立即生效，下次登录请使用新口令。</p>
+          <p class="tiny">业务管理台设置。口令修改后立即生效，下次登录请使用新口令。</p>
           <form id="password-form" class="settings__form" novalidate>
             <h3>修改管理口令</h3>
             <label class="field">
@@ -114,7 +114,7 @@
     </main>
 
     <footer class="foot tiny">
-      管理面旁路，不在语音数据链路上 · 凭据只显示存在性 · 动作全部为只读 / dry-run
+      HIS 业务管理台，不在语音数据链路上 · 凭据只显示存在性 · 写动作按放行登记开放
     </footer>
   </div>
 </div>

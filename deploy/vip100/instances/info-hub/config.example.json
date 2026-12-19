@@ -1,6 +1,6 @@
 {
   "config_version": 1,
-  "description": "InfoHub pilot template (read-only; sample sources; no production truth/push)",
+  "description": "InfoHub 实例配置模板（示例源，供离线自检；生产真值以本机 instances/info-hub/config.json 为准）",
   "timezone": "+08:00",
   "db_path": "run/info.db",
   "server": {
@@ -102,13 +102,13 @@
     }
   },
   "sources": {
-    "expo_pilot": {
+    "expo_sample": {
       "kind": "exhibition",
       "connector": "http_json",
       "sync_mode": "snapshot",
       "enabled": true,
       "path": "/home/kali/runspace/homeinfoserver/info-hub/samples/exhibitions.json",
-      "scope": "expo_pilot:all_exhibitions",
+      "scope": "expo_sample:all_exhibitions",
       "shadow_notice": true,
       "timeout_s": 4,
       "retention_days": 30,
@@ -216,7 +216,7 @@
         "article"
       ],
       "sources": [
-        "expo_pilot",
+        "expo_sample",
         "engineering_news"
       ],
       "fields": [
@@ -246,7 +246,7 @@
         "article"
       ],
       "sources": [
-        "expo_pilot",
+        "expo_sample",
         "engineering_news"
       ],
       "fields": [

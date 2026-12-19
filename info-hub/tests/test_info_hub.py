@@ -54,16 +54,16 @@ class ConfigTests(unittest.TestCase):
     def test_reject_unknown_key_and_unsupported_modes(self):
         cases = [
             lambda r: r.update({"surprise": 1}),
-            lambda r: r["sources"]["expo_pilot"].update({"connector": "ftp"}),
-            lambda r: r["sources"]["expo_pilot"].update({"sync_mode": "delta"}),
+            lambda r: r["sources"]["expo_sample"].update({"connector": "ftp"}),
+            lambda r: r["sources"]["expo_sample"].update({"sync_mode": "delta"}),
             lambda r: r["kinds"]["exhibition"].update({"voice_template": "{title} {nope}"}),
-            lambda r: r["sources"]["expo_pilot"]["mapping"].pop("updated_at"),
-            lambda r: r["sources"]["expo_pilot"].pop("scope"),
+            lambda r: r["sources"]["expo_sample"]["mapping"].pop("updated_at"),
+            lambda r: r["sources"]["expo_sample"].pop("scope"),
             lambda r: r["consumers"][0].pop("fields"),
             lambda r: r["consumers"][0].update({"fields": ["password"]}),
             lambda r: r["presets"]["upcoming_exhibitions"].update({"kind": "nope"}),
             lambda r: r["presets"]["upcoming_exhibitions"].update({"window": "soon"}),
-            lambda r: r["sources"]["expo_pilot"]["mapping"]["pagination"].update(
+            lambda r: r["sources"]["expo_sample"]["mapping"]["pagination"].update(
                 {"type": "page", "page_param": "page", "page_size": 2, "max_pages": 5}),
         ]
         for i, mutate in enumerate(cases):
@@ -85,7 +85,7 @@ class SnapshotTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_snapshot_sync_query_window_shadow_and_idempotency(self):
-        res = info_hub.sync_json_source(self.store, self.cfg, "expo_pilot", now=NOW)
+        res = info_hub.sync_json_source(self.store, self.cfg, "expo_sample", now=NOW)
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["inserted"], 3)
         self.assertEqual(res["events"], 3)
@@ -99,8 +99,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertFalse(r["truncated"])
         self.assertEqual([i["id"] for i in r["items"]], ["ex-2026-002", "ex-2026-001"])
         self.assertEqual(r["items"][0]["tags"], ["摄影", "免费"])
-        self.assertEqual(r["sources"]["expo_pilot"]["state"], "ok")
-        self.assertEqual(r["sources"]["expo_pilot"]["sync_mode"], "snapshot")
+        self.assertEqual(r["sources"]["expo_sample"]["state"], "ok")
+        self.assertEqual(r["sources"]["expo_sample"]["sync_mode"], "snapshot")
         # 同 kind 别名可查
         r_alias = info_hub.query_items(self.store, self.cfg, hb, raw_params={"kind": "展览"}, now=NOW)
         self.assertEqual(r_alias["query"]["kind"], "exhibition")
@@ -115,18 +115,18 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(r_tr["total"], 2)
 
         # 重复导入无变化：不新建 event/shadow
-        res2 = info_hub.sync_json_source(self.store, self.cfg, "expo_pilot", now="2026-12-17T09:05:00+08:00")
+        res2 = info_hub.sync_json_source(self.store, self.cfg, "expo_sample", now="2026-12-17T09:05:00+08:00")
         self.assertTrue(res2["ok"], res2)
         self.assertEqual(res2["unchanged"], 3)
         self.assertEqual(res2["inserted"], 0)
         self.assertEqual(res2["events"], 0)
-        self.assertEqual(self.store.get_source_state("expo_pilot")["commit_seq"], 2)
+        self.assertEqual(self.store.get_source_state("expo_sample")["commit_seq"], 2)
 
     def test_partial_invalid_scope_failure_preserve_and_tombstone(self):
-        info_hub.sync_json_source(self.store, self.cfg, "expo_pilot", now=NOW)
+        info_hub.sync_json_source(self.store, self.cfg, "expo_sample", now=NOW)
         # 不完整快照拒收
         p = payload()
-        res = info_hub.ingest_json_payload(self.store, self.cfg, "expo_pilot", p,
+        res = info_hub.ingest_json_payload(self.store, self.cfg, "expo_sample", p,
                                            now="2026-12-17T09:10:00+08:00", complete=False)
         self.assertFalse(res["ok"])
         self.assertIn("INCOMPLETE_SNAPSHOT", res["error"])
@@ -134,11 +134,11 @@ class SnapshotTests(unittest.TestCase):
         r = info_hub.query_items(self.store, self.cfg, hb, preset_name="upcoming_exhibitions",
                                  now="2026-12-17T09:10:00+08:00")
         self.assertEqual(r["count"], 2)
-        self.assertEqual(r["sources"]["expo_pilot"]["state"], "stale")
+        self.assertEqual(r["sources"]["expo_sample"]["state"], "stale")
         # 畸形条目整批拒收，不污染旧数据
         bad = payload()
         bad["records"][0].pop("digest")
-        res = info_hub.ingest_json_payload(self.store, self.cfg, "expo_pilot", bad,
+        res = info_hub.ingest_json_payload(self.store, self.cfg, "expo_sample", bad,
                                            now="2026-12-17T09:11:00+08:00")
         self.assertFalse(res["ok"])
         r = info_hub.query_items(self.store, self.cfg, hb, preset_name="upcoming_exhibitions",
@@ -146,8 +146,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(r["count"], 2)
         # scope 变化拒收
         cfg2 = copy.deepcopy(self.cfg)
-        cfg2["sources"]["expo_pilot"]["scope"] = "other_scope"
-        res = info_hub.ingest_json_payload(self.store, cfg2, "expo_pilot", payload(),
+        cfg2["sources"]["expo_sample"]["scope"] = "other_scope"
+        res = info_hub.ingest_json_payload(self.store, cfg2, "expo_sample", payload(),
                                            now="2026-12-17T09:12:00+08:00")
         self.assertFalse(res["ok"])
         self.assertIn("SCOPE_MISMATCH", res["error"])
@@ -168,7 +168,7 @@ class SnapshotTests(unittest.TestCase):
             "updated": "2026-12-17 09:20",
         })
         p2["records"] = records
-        res = info_hub.ingest_json_payload(self.store, self.cfg, "expo_pilot", p2,
+        res = info_hub.ingest_json_payload(self.store, self.cfg, "expo_sample", p2,
                                            now="2026-12-17T09:20:00+08:00")
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["tombstoned"], 2)  # ex-001 + 旧 ex-000 都缺（ex-000 仍 active -> tombstone）
@@ -384,7 +384,7 @@ class RssTests(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         r = info_hub.query_items(self.store, self.cfg, admin, raw_params={"kind": "article", "q": "Atom"}, now=NOW)
         self.assertEqual(r["count"], 1)
-        self.assertEqual(r["items"][0]["id"], "urn:his-pilot:article:atom-001")
+        self.assertEqual(r["items"][0]["id"], "urn:his-sample:article:atom-001")
 
 
 class AuthAndVisibilityTests(unittest.TestCase):
@@ -423,8 +423,8 @@ class AuthAndVisibilityTests(unittest.TestCase):
     def test_consumer_tokens_whitelist_fields_and_sources_redaction(self):
         cfg = self._cfg()
         store = info_hub.InfoStore(cfg["db_path"])
-        info_hub.sync_json_source(store, cfg, "expo_pilot", now=NOW)
-        store.record_source_failure("expo_pilot", "SECRET raw upstream error", attempted_at=NOW)
+        info_hub.sync_json_source(store, cfg, "expo_sample", now=NOW)
+        store.record_source_failure("expo_sample", "SECRET raw upstream error", attempted_at=NOW)
         self.assertIsNone(info_hub.consumer_from_token(cfg, ""))
         self.assertIsNone(info_hub.consumer_from_token(cfg, "wrong"))
         hb = info_hub.consumer_from_token(cfg, TOKENS["HIS_INFO_HB_TOKEN"])
@@ -452,14 +452,14 @@ class AuthAndVisibilityTests(unittest.TestCase):
         # 非管理方 sources 不带地址/原始错误；admin 带
         hb_sources = hub_server.make_handler(cfg, store)
         # 直接用端点函数不行（是 handler 内部方法），用本地 HTTP 验证（见下个测试）
-        fr = store.freshness(cfg, "expo_pilot", now=NOW)
+        fr = store.freshness(cfg, "expo_sample", now=NOW)
         self.assertEqual(fr["state"], "stale")
         self.assertIn("SECRET", fr["last_error"])
 
     def test_voice_answer_template_cap_and_fallback(self):
         cfg = self._cfg()
         store = info_hub.InfoStore(cfg["db_path"])
-        info_hub.sync_json_source(store, cfg, "expo_pilot", now=NOW)
+        info_hub.sync_json_source(store, cfg, "expo_sample", now=NOW)
         voice = info_hub.consumer_from_token(cfg, TOKENS["HIS_INFO_VOICE_TOKEN"])
         ans = info_hub.render_voice_answer(store, cfg, voice, preset_name="upcoming_exhibitions", now=NOW)
         self.assertTrue(ans["ok"])
@@ -533,8 +533,8 @@ class ServerTests(unittest.TestCase):
         self.assertIn("endpoint", src)
         self.assertIn("counts", src)
         by_id = {s["id"]: s for s in json.loads(body)["sources"]}
-        self.assertEqual(by_id["expo_pilot"]["counts"]["total"], 3)
-        self.assertEqual(by_id["expo_pilot"]["counts"]["active"], 2)  # 旧展过期不计 active
+        self.assertEqual(by_id["expo_sample"]["counts"]["total"], 3)
+        self.assertEqual(by_id["expo_sample"]["counts"]["active"], 2)  # 旧展过期不计 active
         self.assertNotIn("counts", json.loads(self._get("/api/info/sources", TOKENS["HIS_INFO_HB_TOKEN"])[1])["sources"][0])
         st, body = self._get("/api/info/shadow-notices", TOKENS["HIS_INFO_HB_TOKEN"])
         self.assertEqual(st, 403)
@@ -1126,12 +1126,12 @@ class SchedulerTests(unittest.TestCase):
             store = info_hub.InfoStore(cfg["db_path"])
             due = {}
             res1 = info_hub.sync_due_sources(store, cfg, due, now_mono=100.0, now=NOW)
-            self.assertEqual([r["source"] for r in res1], ["expo_pilot"])
-            self.assertEqual(due["expo_pilot"], 100.0 + 900)
-            seq1 = store.get_source_state("expo_pilot")["commit_seq"]
+            self.assertEqual([r["source"] for r in res1], ["expo_sample"])
+            self.assertEqual(due["expo_sample"], 100.0 + 900)
+            seq1 = store.get_source_state("expo_sample")["commit_seq"]
             res2 = info_hub.sync_due_sources(store, cfg, due, now_mono=200.0, now=NOW)
             self.assertEqual(res2, [])
-            self.assertEqual(store.get_source_state("expo_pilot")["commit_seq"], seq1)
+            self.assertEqual(store.get_source_state("expo_sample")["commit_seq"], seq1)
             res3 = info_hub.sync_due_sources(store, cfg, due, now_mono=1000.0, now=NOW)
-            self.assertEqual([r["source"] for r in res3], ["expo_pilot"])
-            self.assertEqual(store.get_source_state("expo_pilot")["commit_seq"], seq1 + 1)
+            self.assertEqual([r["source"] for r in res3], ["expo_sample"])
+            self.assertEqual(store.get_source_state("expo_sample")["commit_seq"], seq1 + 1)

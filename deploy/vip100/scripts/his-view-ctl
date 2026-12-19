@@ -1,16 +1,18 @@
 #!/bin/sh
-# his-view-ctl —— HISC 视图重启的**受限执行端**（评审 P0-1 / 方案 §5.4）。
+# his-view-ctl —— HISC 受管 unit 的**受限执行端**（评审 P0-1 / 方案 §5.4；2026-12-19 增 start）。
 #
-# 只接受：status|restart <unit>，且 <unit> 必须在白名单内；
+# 只接受：status|restart|start <unit>，且 <unit> 必须在白名单内；
 # 执行前校验「本节点是 HA MASTER 且 VIP 在本机」——尽量贴近动作时刻，
 # 不与 HISC 请求入口的 VIP 检查共用（那里只用于展示/预检）。
 # 由 HISC 以 `sudo -n /usr/local/bin/his-view-ctl <action> <unit>` 调用（root:root 755）。
+#
+# start = 手动触发一次 oneshot 推送服务（真推；内容走唯一出口 + IH 投递闸门去重）。
 #
 # 残余：HA 没有跨进程锁，这里是「执行时刻校验」，不是与 ha-promote/ha-demote 的强互斥；
 # 切换进行中的极端竞态由 HA 侧 fencing 兜底（备机 unit 被停，重启无副作用）。
 set -eu
 
-ALLOW="his-schedule-view.service his-airmonitor-view.service his-dailystack-subscriber.service"
+ALLOW="his-schedule-view.service his-airmonitor-view.service his-dailystack-subscriber.service his-expo-notify.service his-game-updates.service his-culture-push.service his-motianlun-notify.service"
 BASE=${HA_BASE:-/home/kali/runspace/haServer}
 ROLE="$BASE/state/ha-role.state"
 VIP=${HA_VIP:-192.168.5.100}
@@ -20,7 +22,7 @@ action=${1:-}
 unit=${2:-}
 
 case "$action" in
-    status | restart) ;;
+    status | restart | start) ;;
     *) echo "bad action: $action" >&2; exit 2 ;;
 esac
 case " $ALLOW " in
@@ -50,5 +52,15 @@ case "$action" in
         sleep 2
         systemctl is-active "$unit"
         exit 0
+        ;;
+    start)
+        # oneshot：systemctl start 会等 ExecStart 跑完；用 Result 判定成败。
+        systemctl start "$unit"
+        result=$(systemctl show -p Result --value "$unit" 2>/dev/null || true)
+        echo "result=$result"
+        case "$result" in
+            success) exit 0 ;;
+            *) echo "unit result: $result" >&2; exit 6 ;;
+        esac
         ;;
 esac

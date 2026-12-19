@@ -6,7 +6,7 @@
 - 不在插件里硬编码业务字段/kind 逻辑：kind 别名、字段模板与数据权限全在 HIS
   InfoHub 注册表与消费方令牌里，新增源/同 kind 源不改本插件；
 - 配置只写地址与凭据环境变量名（规范 C10/C5）：`plugins.query_info.base_url`
-  默认 localhost（现状仅本地旁路试点），令牌从环境变量读，不写进配置文件/日志。
+  默认 `127.0.0.1:10098`（生产已启用），令牌从环境变量读，不写进配置文件/日志。
 """
 
 from __future__ import annotations

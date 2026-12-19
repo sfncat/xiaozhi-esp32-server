@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HIS 管理控制台：配置驱动的只读看板 + dry-run 试跑（标准库实现）。
+"""HIS 业务管理台：配置驱动（状态 / 审计只读可见，写动作按放行登记开放；标准库实现）。
 
 页面结构、分组、卡片全部来自 config.json 的 groups / resources；
 新增业务只加配置。服务端只做三件事：校验配置、按 kind 产视图、跑白名单动作。
@@ -643,7 +643,7 @@ class ConsoleServer(ThreadingHTTPServer):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="HIS 管理控制台（配置驱动，只读 + dry-run）")
+    parser = argparse.ArgumentParser(description="HIS 业务管理台（配置驱动）")
     parser.add_argument("--config", default=str(ROOT / "config.json"), help="运行配置路径（不入库）")
     parser.add_argument("--bind", default=None, help="覆盖 console.bind（本地调试用，可不写配置）")
     parser.add_argument("--port", type=int, default=None, help="覆盖 console.port（本地调试用，可不写配置）")

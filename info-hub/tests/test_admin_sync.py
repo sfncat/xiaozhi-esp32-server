@@ -154,7 +154,7 @@ class AdminSyncConfigTests(unittest.TestCase):
 
     def test_enabled_with_token_and_allowlist_is_valid(self):
         self.raw["admin_sync"] = {"enabled": True, "token_env": "HIS_INFO_SYNC_TOKEN",
-                                  "allowed_sources": ["expo_pilot"]}
+                                  "allowed_sources": ["expo_sample"]}
         self.assertEqual(self._errors(self.raw), [])
 
     def test_enabled_requires_token_env(self):

@@ -311,13 +311,13 @@
     }
   },
   "sources": {
-    "expo_pilot": {
+    "expo_sample": {
       "kind": "exhibition",
       "connector": "http_json",
       "sync_mode": "snapshot",
       "enabled": false,
       "path": "samples/exhibitions.json",
-      "scope": "expo_pilot:all_exhibitions",
+      "scope": "expo_sample:all_exhibitions",
       "shadow_notice": true,
       "timeout_s": 4,
       "retention_days": 30,
@@ -386,7 +386,7 @@
       "poll_every_s": 900,
       "retention_days": 30
     },
-    "air_pilot": {
+    "air_view": {
       "kind": "air",
       "connector": "his_air_view",
       "sync_mode": "snapshot",
@@ -398,7 +398,7 @@
       "timeout_s": 5,
       "poll_every_s": 120
     },
-    "schedule_pilot": {
+    "schedule_view": {
       "kind": "schedule",
       "connector": "his_schedule_view",
       "sync_mode": "snapshot",
@@ -656,10 +656,10 @@
         "game"
       ],
       "sources": [
-        "expo_pilot",
+        "expo_sample",
         "engineering_news",
-        "air_pilot",
-        "schedule_pilot",
+        "air_view",
+        "schedule_view",
         "expo_feishu",
         "culture_feishu",
         "games_feishu"
@@ -714,10 +714,10 @@
         "game"
       ],
       "sources": [
-        "expo_pilot",
+        "expo_sample",
         "engineering_news",
-        "air_pilot",
-        "schedule_pilot",
+        "air_view",
+        "schedule_view",
         "expo_feishu",
         "culture_feishu",
         "games_feishu"
