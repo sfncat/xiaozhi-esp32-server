@@ -27,7 +27,7 @@ config.json ──► schema.py（校验/归一化）
 - **改展示**：`fields` 用路径表达式从 kind 的产出里挑值（如 `data.cursors.schedule.seq`），不用改代码。
 - **改能点的动作**：资源**显式** `actions` + kind 声明 + `console.allow_actions` 全局白名单，三方取交集才出现按钮；资源没声明就是没有（默认拒绝，评审 P0-2）。
 
-### 内置 kind（15 个）
+### 内置 kind（16 个）
 
 | kind | 接什么 | 动作 | 典型用途 |
 |---|---|---|---|
@@ -42,6 +42,7 @@ config.json ──► schema.py（校验/归一化）
 | `count_file` | jsonl / 日志行数 | — | 事件积压量 |
 | `json_file` | JSON 快照（**默认只给摘要**；`keys` 投影或 `show_content` 才展示内容） | — | 价目表、状态文件 |
 | `audit_log` | 多份审计/日志文件（`paths`） | — | 审计摘要：文件数/条目数/失败数/最近动作，**不返回原文** |
+| `info_hub_admin` | InfoHub `/api/info/admin/sync`（独立同步令牌） | `sync`（写） | 向 InfoHub 请求受限来源的手动同步（B5；不触发投递；需 `allow_write` + 二次确认） |
 | `script_dryrun` | 命令（强制剥 `--push`） | `dry-run` | cron 脚本预览与排障 |
 | `plugin_dir` | 插件源码目录（AST） | — | 工具名单 |
 | `mcp_settings` | `.mcp_server_settings.json` | — | MCP 服务清单 |

@@ -55,6 +55,7 @@ PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
 ALLOWED_TOP_KEYS = {
     "config_version", "timezone", "db_path", "server", "kinds",
     "sources", "presets", "consumers", "description", "delivery", "fact",
+    "admin_sync",
 }
 # 受控投递闸门（单发送者切流）：默认不存在=关闭；开启时由 endpoint 走唯一出口。
 ALLOWED_DELIVERY_KEYS = {
@@ -66,6 +67,11 @@ ALLOWED_FACT_KEYS = {
     "enabled", "sources", "rate_limit_per_min", "audit_log", "retain_days", "description",
 }
 ALLOWED_FACT_SOURCE_KEYS = {"token_env", "types", "href_prefixes", "description"}
+# 管理同步（评审 P0-4）：归属组件接收「受限来源」的手动同步请求；默认关闭，
+# 独立令牌（不复用查询 / fact / 投递凭据），与后台调度共享「抓取→提交」串行锁。
+ALLOWED_ADMIN_SYNC_KEYS = {
+    "enabled", "token_env", "allowed_sources", "audit_log", "description",
+}
 ALLOWED_SERVER_KEYS = {"bind", "port"}
 ALLOWED_KIND_KEYS = {
     "display_name", "required", "fields", "time", "aliases",
@@ -569,6 +575,30 @@ def validate_config(raw, base_dir):
                 errors.append("fact.retain_days 必须是 1..3650 的整数")
             if fact.get("audit_log") is not None and not isinstance(fact.get("audit_log"), str):
                 errors.append("fact.audit_log 必须是字符串")
+
+    # admin_sync：管理同步（默认关闭；独立令牌 + 来源白名单）
+    admin_sync = raw.get("admin_sync")
+    if admin_sync is not None:
+        if not isinstance(admin_sync, dict):
+            errors.append("admin_sync 必须是对象")
+        else:
+            if not _check_keys(admin_sync, ALLOWED_ADMIN_SYNC_KEYS, "admin_sync", errors):
+                pass
+            if not isinstance(admin_sync.get("enabled", False), bool):
+                errors.append("admin_sync.enabled 必须是布尔值")
+            if admin_sync.get("enabled"):
+                if (not isinstance(admin_sync.get("token_env"), str)
+                        or not admin_sync["token_env"]):
+                    errors.append("admin_sync.enabled=true 时必须配置 token_env（只写环境变量名）")
+                allowed = admin_sync.get("allowed_sources")
+                if allowed is not None and (
+                    not isinstance(allowed, list)
+                    or not all(isinstance(x, str) and x for x in allowed)
+                ):
+                    errors.append("admin_sync.allowed_sources 必须是非空字符串数组")
+            if admin_sync.get("audit_log") is not None and not isinstance(
+                    admin_sync.get("audit_log"), str):
+                errors.append("admin_sync.audit_log 必须是字符串")
 
     if errors:
         raise ConfigError("；".join(errors))

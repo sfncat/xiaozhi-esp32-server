@@ -186,5 +186,11 @@
     "rate_limit_per_min": 60,
     "retain_days": 90,
     "audit_log": "run/fact-audit.log"
+  },
+  "admin_sync": {
+    "enabled": false,
+    "description": "管理同步（评审 P0-4）：归属组件接收受限来源的手动同步；独立令牌，与后台调度共享「抓取→提交」锁；不触发投递。默认关闭。",
+    "token_env": "HIS_INFO_SYNC_TOKEN",
+    "allowed_sources": []
   }
 }

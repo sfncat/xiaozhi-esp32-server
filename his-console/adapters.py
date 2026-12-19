@@ -122,6 +122,35 @@ def http_get(url, headers=None, timeout=5, cfg=None, expect=None, max_text=MAX_T
         }
 
 
+def http_post(url, payload=None, headers=None, timeout=10, cfg=None, max_text=MAX_TEXT):
+    """POST 一个 JSON 体；返回形状与 http_get 对齐（body 已脱敏截断）。"""
+    started = time.monotonic()
+    try:
+        body = json.dumps(payload if payload is not None else {}).encode("utf-8")
+        merged = {"Content-Type": "application/json; charset=utf-8"}
+        merged.update(headers or {})
+        req = urllib.request.Request(url, data=body, headers=merged, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            raw = response.read(200000).decode("utf-8", "replace")
+            return {
+                "ok": 200 <= response.status < 300,
+                "status": response.status,
+                "body": _truncate(raw, cfg, max_text),
+                "latency_ms": int((time.monotonic() - started) * 1000),
+            }
+    except urllib.error.HTTPError as exc:
+        raw = exc.read(200000).decode("utf-8", "replace")
+        return {
+            "ok": False,
+            "status": exc.code,
+            "body": _truncate(raw, cfg, max_text),
+            "latency_ms": int((time.monotonic() - started) * 1000),
+        }
+    except Exception as exc:  # noqa: BLE001 - 控制台要看到失败原因
+        return {"ok": False, "status": 0, "body": redact(exc, cfg),
+                "latency_ms": int((time.monotonic() - started) * 1000)}
+
+
 def tail_file(path, lines=40, max_bytes=200000, cfg=None):
     if not path or not os.path.isfile(path):
         return []

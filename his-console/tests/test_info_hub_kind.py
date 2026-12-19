@@ -262,3 +262,58 @@ class InfoHubFactsTests(unittest.TestCase):
         self.assertEqual(schema.validate(cfg), [])
         self.assertTrue(any(r.get("kind") == "info_hub_facts" for r in cfg["resources"]))
         self.assertIsNotNone(kinds.get("info_hub_facts"))
+
+
+class InfoHubAdminTests(unittest.TestCase):
+    def _cfg(self, spec=None, token="super-secret-sync-token"):
+        resource = {"id": "info-hub-sync", "name": "InfoHub 同步", "group": "access",
+                    "kind": "info_hub_admin", "spec": spec or {
+                        "base_url": "http://unit-hub", "token_env": "HIS_INFO_SYNC_TOKEN",
+                        "sources": ["air_pilot"]}}
+        if token is None:
+            return {"console": {"title": "T", "allow_actions": ["sync"], "allow_write": False},
+                    "groups": [{"id": "access", "name": "接入"}], "resources": [resource]}
+        return {"console": {"title": "T", "allow_actions": ["sync"], "allow_write": False,
+                           "secret_envs": ["HIS_INFO_SYNC_TOKEN"]},
+                "groups": [{"id": "access", "name": "接入"}], "resources": [resource]}
+
+    def test_missing_token_is_muted(self):
+        cfg = self._cfg()
+        os.environ.pop("HIS_INFO_SYNC_TOKEN", None)
+        view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "muted")
+        self.assertIn("HIS_INFO_SYNC_TOKEN", view["detail"])
+
+    def test_action_posts_scoped_sources_and_hides_token(self):
+        cfg = self._cfg()
+        with mock.patch.dict(os.environ, {"HIS_INFO_SYNC_TOKEN": "super-secret-sync-token"}), \
+             mock.patch.object(adapters, "http_post",
+                               return_value={"ok": True, "status": 200,
+                                             "body": '{"ok":true,"results":[]}',
+                                             "latency_ms": 5}) as call:
+            result = kinds.get("info_hub_admin").action(cfg["resources"][0], "sync", {"cfg": cfg})
+        self.assertTrue(result["ok"])
+        args, kwargs = call.call_args
+        self.assertTrue(args[0].endswith("/api/info/admin/sync"))
+        self.assertEqual(kwargs["payload"], {"sources": ["air_pilot"]})
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer super-secret-sync-token")
+        self.assertNotIn("super-secret-sync-token", json.dumps(result, ensure_ascii=False))
+
+    def test_action_without_token_fails(self):
+        cfg = self._cfg()
+        os.environ.pop("HIS_INFO_SYNC_TOKEN", None)
+        result = kinds.get("info_hub_admin").action(cfg["resources"][0], "sync", {"cfg": cfg})
+        self.assertFalse(result["ok"])
+
+    def test_write_action_not_exposed_without_allow_write(self):
+        """allow_write=false 时该动作不得出现在白名单（默认拒绝）。"""
+        cfg = self._cfg()
+        cfg["resources"][0]["actions"] = ["sync"]
+        ids = [a["id"] for a in schema.allowed_actions(cfg, cfg["resources"][0])]
+        self.assertEqual(ids, [])
+
+    def test_example_has_sync_resource_and_validates(self):
+        cfg = schema.load(str(Path(__file__).resolve().parent.parent / "config.example.json"))
+        self.assertEqual(schema.validate(cfg), [])
+        self.assertIsNotNone(kinds.get("info_hub_admin"))
+        self.assertTrue(any(r.get("kind") == "info_hub_admin" for r in cfg["resources"]))

@@ -268,6 +268,22 @@
         "limit": 20,
         "source": "netwatch"
       }
+    },
+    {
+      "id": "info-hub-sync",
+      "name": "HIS InfoHub 手动同步",
+      "group": "subscription",
+      "kind": "info_hub_admin",
+      "enabled": true,
+      "tags": ["InfoHub", "写动作"],
+      "note": "向 InfoHub 请求受限来源的手动同步（写动作；需 allow_write + 二次确认；不触发投递）",
+      "spec": {
+        "base_url": "http://127.0.0.1:10098",
+        "token_env": "HIS_INFO_SYNC_TOKEN",
+        "sources": [],
+        "timeout": 30
+      },
+      "actions": ["sync"]
     }
   ]
 }

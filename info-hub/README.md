@@ -85,8 +85,9 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 | `GET /api/info/facts?source=&level=&since=&limit=` | **仅管理令牌** | fact 历史只读查询（`since` 是筛选不是游标；`truncated` 不称回放；不展示「当前故障」） |
 | `POST /api/info/deliver` | **独立投递令牌** `HIS_INFO_DELIVERY_TOKEN` | 受控投递闸门：内容指纹去重 + 唯一出口 `notifier.publish()`（默认关闭，白名单 notice id 前缀匹配） |
 | `POST /api/info/fact` | **独立 fact 令牌**（如 `HIS_INFO_FACT_NETWATCH`，令牌↔source 绑定） | fact 事件接入（2026-12-18 签认契约）：幂等三分（同 id 同内容 `duplicate` / 同 id 异内容 `409 conflict` / 永久拒绝 `400` 隔离落审计），commit 后才 `200`，默认关闭，**不触发任何通知** |
+| `POST /api/info/admin/sync` | **独立同步令牌** `HIS_INFO_SYNC_TOKEN`（不复用查询/fact/投递） | 管理同步（B5）：请求受限来源的手动同步，与后台调度共享「抓取→提交」锁；**默认关闭**（`admin_sync.enabled`），受 `allowed_sources` 白名单约束；**不触发任何投递** |
 
-查询接口其余 `POST/PUT/DELETE` 一律 405 `READ_ONLY`（`deliver`/`fact` 两个受控写路径除外）。
+查询接口其余 `POST/PUT/DELETE` 一律 405 `READ_ONLY`（`deliver`/`fact`/`admin/sync` 三个受控写路径除外）。
 
 **fact 契约**：信封 `{v,id,source,type,key,occurred_at,payload}`，`ts` 由服务端赋值（请求携带即 400）；
 `key` 语义=故障折叠键（对规范 §3.1「源侧主键」的**已签认偏离**，源侧主键=id 本身）；首批仅 route50

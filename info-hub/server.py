@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import os
 import sys
@@ -31,6 +32,7 @@ from info_hub import (
     render_voice_answer,
     sync_all,
     sync_due_sources,
+    sync_source,
 )
 from delivery import DeliveryLedger, publish_once
 from fact import (  # noqa: F401  fact 接入（签认单冻结契约）；MAX_BODY_BYTES 供端点用
@@ -43,6 +45,10 @@ from fact import (  # noqa: F401  fact 接入（签认单冻结契约）；MAX_B
 )
 
 HERE = Path(__file__).resolve().parent
+
+# 「抓取 → 提交」串行化：后台调度与手动同步共享同一把锁（评审 P0-4）。
+# SQLite 只串行化写入，抓取发生在事务之前，没有这把锁时旧快照可能晚提交覆盖新条目。
+_SYNC_LOCK = threading.Lock()
 
 # HB NoticeRequest 允许的投递字段（对齐 feishu/feishu_gateway/notifier.py 的 _HTTP_FIELDS）
 _DELIVER_FIELDS = ("id", "title", "body", "url", "source", "level", "ttl_s",
@@ -170,9 +176,15 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
             path, _ = self._params()
             if path == "/api/info/fact":
                 return self._handle_fact()
+            if path == "/api/info/admin/sync":
+                try:
+                    return self._handle_admin_sync()
+                except ApiError as exc:
+                    return self._error(exc.status, exc.code, exc.message)
             if path != "/api/info/deliver":
                 return self._error(405, "READ_ONLY",
-                                   "查询服务只读；仅 /api/info/deliver 与 /api/info/fact 可受控调用")
+                                   "查询服务只读；仅 /api/info/deliver、/api/info/fact 与 "
+                                   "/api/info/admin/sync 可受控调用")
             if not delivery_ctx.get("enabled"):
                 return self._error(403, "DELIVERY_DISABLED", "受控投递未启用")
             # 独立令牌：不复用消费方 token，避免 console/HB 凭据意外获得推送能力
@@ -215,6 +227,63 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
                 return self._error(500, "DELIVER_ERROR", "投递失败: %s" % exc)
             self._audit_delivery(delivery_ctx, clean, res)
             return self._send(200 if res.get("ok") else 502, res)
+
+        def _handle_admin_sync(self):
+            """管理消费方触发的一次「受限来源」同步（评审 P0-4 / 方案 §4.3）。
+
+            - 独立令牌（admin_sync.token_env，默认 HIS_INFO_SYNC_TOKEN），不复用查询 / fact / 投递凭据；
+            - 默认关闭（admin_sync.enabled=false），开启后仍受 allowed_sources 白名单约束；
+            - 与后台调度共享 _SYNC_LOCK（抓取 → 提交串行），不触发任何投递。
+            """
+            path, _ = self._params()
+            if path != "/api/info/admin/sync":
+                raise ApiError(404, "NOT_FOUND", "未知路径")
+            gate = cfg.get("admin_sync") or {}
+            if not gate.get("enabled"):
+                raise ApiError(403, "ADMIN_SYNC_DISABLED", "管理同步未启用")
+            expected = os.environ.get(gate.get("token_env") or "HIS_INFO_SYNC_TOKEN", "")
+            auth = self.headers.get("Authorization", "")
+            token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
+            if not expected or not token or not hmac.compare_digest(expected, token):
+                raise ApiError(401, "UNAUTHORIZED", "缺少或无效的同步令牌")
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 65536:
+                    raise ApiError(400, "BAD_REQUEST", "请求体为空或过大")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(body, dict):
+                    raise ApiError(400, "BAD_REQUEST", "请求体必须是 JSON 对象")
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise ApiError(400, "BAD_REQUEST", "请求体不是合法 JSON: %s" % exc)
+            requested = body.get("sources")
+            allowed = gate.get("allowed_sources") or []
+            if requested is None:
+                # 「全部」= 启用 ∩ 白名单（白名单未列的不静默同步，直接不纳入）。
+                targets = [sid for sid, s in cfg["sources"].items()
+                           if s.get("enabled", True) and (not allowed or sid in allowed)]
+            elif isinstance(requested, list) and all(isinstance(x, str) for x in requested):
+                targets = requested
+            else:
+                raise ApiError(400, "BAD_REQUEST", "sources 必须是字符串数组")
+            results = []
+            with _SYNC_LOCK:
+                for sid in targets:
+                    if sid not in cfg["sources"]:
+                        results.append({"ok": False, "source": sid, "error": "UNKNOWN_SOURCE"})
+                        continue
+                    if allowed and sid not in allowed:
+                        results.append({"ok": False, "source": sid, "error": "SOURCE_NOT_ALLOWED"})
+                        continue
+                    if not cfg["sources"][sid].get("enabled", True):
+                        results.append({"ok": False, "source": sid, "error": "SOURCE_DISABLED"})
+                        continue
+                    try:
+                        results.append(sync_source(store, cfg, sid))
+                    except Exception as exc:  # noqa: BLE001 —— 单源失败不影响其它源
+                        sys.stderr.write("[info-hub] admin sync %s failed: %s\n" % (sid, exc))
+                        results.append({"ok": False, "source": sid, "error": "INTERNAL: %s" % exc})
+            ok = bool(results) and all(r.get("ok") for r in results)
+            return self._send(200 if ok else 502, {"ok": ok, "results": results})
 
         def _audit_delivery(self, ctx, notice, res):
             audit_path = ctx.get("audit_log")
@@ -456,7 +525,8 @@ def _scheduler_loop(cfg, store, stop_event, synced_on_start=False, fact_ctx=None
     last_purge_day = None
     while not stop_event.is_set():
         try:
-            results = sync_due_sources(store, cfg, due_map, time.monotonic())
+            with _SYNC_LOCK:
+                results = sync_due_sources(store, cfg, due_map, time.monotonic())
             if results:
                 ok = sum(1 for r in results if r.get("ok"))
                 sys.stderr.write("[info-hub] scheduled sync: %d source(s), ok=%d\n" % (len(results), ok))

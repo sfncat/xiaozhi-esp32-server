@@ -327,3 +327,76 @@ class InfoHubFacts(Kind):
                          detail="返回 %d 条%s" % (len(rows), "（已截断）" if truncated else ""),
                          metrics=metrics, sections=sections,
                          data={"facts": facts, "count": len(rows), "truncated": truncated})
+
+
+@register
+class InfoHubAdmin(Kind):
+    """InfoHub 受限来源手动同步（写动作；评审 P0-4 / 方案 §4.3）。
+
+    向 InfoHub 的 `/api/info/admin/sync` 请求同步指定来源（缺省=全部启用源）。
+    - 独立令牌（默认 HIS_INFO_SYNC_TOKEN），不复用查询 / fact / 投递凭据；
+    - 归属侧默认关闭（admin_sync.enabled），并受 allowed_sources 白名单约束；
+    - **不触发任何正式投递**（InfoHub 侧同步只入库，投递走独立闸门）。
+    """
+
+    name = "info_hub_admin"
+    label = "InfoHub 管理同步"
+    summary = "向 InfoHub 请求受限来源的手动同步（写动作；不触发投递）"
+    params = {"base_url": "str"}
+    actions = {
+        "sync": {"label": "手动同步", "readonly": False, "confirm": True,
+                  "note": "向 InfoHub 请求同步指定来源；不触发正式投递"},
+    }
+
+    def _token(self, spec):
+        return os.environ.get(str(spec.get("token_env") or "HIS_INFO_SYNC_TOKEN"), "")
+
+    def build(self, res, ctx):
+        missing = self.missing(res, self.params)
+        if missing:
+            return self.make(res, state="error", detail=missing)
+        spec = res.get("spec") or {}
+        base = str(spec.get("base_url") or "").rstrip("/")
+        token_env = str(spec.get("token_env") or "HIS_INFO_SYNC_TOKEN")
+        token = self._token(spec)
+        sources = [str(s) for s in (spec.get("sources") or []) if str(s)]
+        metrics = [
+            self.metric("入口", base + "/api/info/admin/sync"),
+            self.metric("来源", ", ".join(sources) or "全部启用"),
+            self.metric("令牌", "已配置" if token else "未配置",
+                        "ok" if token else "muted", token_env),
+        ]
+        if not token:
+            return self.make(res, state="muted",
+                             detail="未配置同步令牌（%s），无法发起同步" % token_env,
+                             metrics=metrics)
+        return self.make(res, state="ok", detail="就绪（写动作，需 allow_write 与二次确认）",
+                         metrics=metrics)
+
+    def action(self, res, action_id, ctx):
+        if action_id != "sync":
+            return {"ok": False, "error": "不支持的动作"}
+        spec = res.get("spec") or {}
+        base = str(spec.get("base_url") or "").rstrip("/")
+        token_env = str(spec.get("token_env") or "HIS_INFO_SYNC_TOKEN")
+        token = self._token(spec)
+        if not token:
+            return {"ok": False, "error": "未配置同步令牌（%s）" % token_env}
+        payload = {}
+        sources = [str(s) for s in (spec.get("sources") or []) if str(s)]
+        if sources:
+            payload["sources"] = sources
+        resp = adapters.http_post(
+            base + "/api/info/admin/sync", payload=payload,
+            headers={"Authorization": "Bearer " + token},
+            timeout=int(spec.get("timeout", 30)), cfg=ctx["cfg"],
+        )
+        out = {
+            "ok": bool(resp.get("ok")),
+            "status": resp.get("status"),
+            "notice": "已请求 InfoHub 同步；不触发正式投递",
+            "output": resp.get("body"),
+        }
+        if not resp.get("ok"):
+            out["error"] = "同步请求失败（HTTP %s）" % (resp.get("status") or 0)
+        return out
