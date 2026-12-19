@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import adapters
+import alerts
 import auth
 import kinds
 import operations
@@ -603,16 +604,20 @@ class ConsoleServer(ThreadingHTTPServer):
             return self._postprocess_action(result, resource, action_id, started)
         # 写动作：先过审计闸门，再用操作 ID 串联意图与结果（评审 P0-2 / 方案 §5.4）。
         if not self.audit_writable():
+            self._alert("high", "审计不可写，已拒绝执行：%s/%s" % (resource_id, action_id))
             return {"ok": False, "error": "审计不可写，已拒绝执行"}
         op_id = self.operations.begin(actor or "admin", resource_id, action_id,
                                       params or {})
         if not op_id:
+            self._alert("high", "操作审计不可写，已拒绝执行：%s/%s" % (resource_id, action_id))
             return {"ok": False, "error": "操作审计不可写，已拒绝执行"}
         try:
             result = kind.action(resource, action_id, ctx)
         except Exception as exc:  # noqa: BLE001 - 执行后失联 / 异常：标记 unknown，不自动重放
             message = adapters.redact(exc, self.cfg)
             self.operations.finish(op_id, "unknown", message, ok=False)
+            self._alert("high", "动作结果未知（执行异常）：%s/%s op_id=%s %s" % (
+                resource_id, action_id, op_id, message[:120]))
             return {"ok": False, "error": message, "op_id": op_id, "status": "unknown"}
         result = self._postprocess_action(result, resource, action_id, started)
         # 「结果未知」单独标记（如重启后健康未恢复），不谎报成功、不自动重放。
@@ -622,9 +627,19 @@ class ConsoleServer(ThreadingHTTPServer):
             status = "success" if result.get("ok") else "failed"
         summary = str(result.get("error") or result.get("notice") or "")[:300]
         self.operations.finish(op_id, status, summary, ok=bool(result.get("ok")))
+        if status == "unknown":
+            self._alert("high", "动作结果未知：%s/%s op_id=%s %s" % (
+                resource_id, action_id, op_id, summary[:120]))
         result["op_id"] = op_id
         result["status"] = status
         return result
+
+    def _alert(self, level, text):
+        """告警出口（尽力而为；失败只写 stderr，不影响主流程）。"""
+        try:
+            alerts.alert(level, text, self.cfg)
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write("[his-console] alert failed: %s\n" % exc)
 
 
 def main(argv=None):

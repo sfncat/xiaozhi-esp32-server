@@ -38,6 +38,8 @@ DEFAULT_CONSOLE = {
     "operations_max_records": 2000,
     "login_max_failures": 5,
     "login_window_s": 60,
+    # —— D2 告警出口：全部飞书；该级别再加送 HB ——
+    "alert_hb_level": "high",
 }
 
 

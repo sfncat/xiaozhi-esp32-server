@@ -192,6 +192,7 @@ cd his-console
 - **会话与登录防护**（B1）：改密后撤销所有旧会话并换发当前会话；`Secure` Cookie 只在 HTTPS / `X-Forwarded-Proto: https` 或 `console.secure_cookie` 时下发；登录失败限速（`login_max_failures` / `login_window_s`，默认 5/60s → 429）。
 - **操作审计**（B2 / 方案 §5.4）：写动作执行前持久记「意图」（fsync），执行后记「结果」，用操作 ID 关联；审计不可写即拒绝执行；异常 / 失联标 `unknown` 并写 `state/operations-alert.log`，**不自动重放**；超 `operations_max_records`（默认 2000）行轮转。**不假设本机日志跨机可查**——双机聚合归 HA 同步（D1 / 运维）；真实告警出口待 D2 指定，当前只落标记与查询接口。
 - **二次确认**（B3）：写动作（或 kind 标 `confirm` 的）执行前必须先在服务端取一张**短期一次性确认**（`confirmation_ttl_s`，默认 60s），绑定会话 + 对象 + 动作 + 参数摘要；重复提交复用已存结果或拒绝，不重复执行。只读动作不要求确认。
+- **告警出口**（D2）：**全部送飞书**（webhook 凭据只走 env `HIS_ALERT_FEISHU_URL`，消息带关键词 `HIS_ALERT_FEISHU_KEYWORD`，默认 `homeinfoserver`）；**高级别（`console.alert_hb_level`，默认 high）加送 HB**（经唯一通知出口 `feishu_gateway.notifier.deliver_or_publish`，路径 `console.alert_feishu_gateway_dir` / `alert_notice_config`）。触发点：审计不可写、动作结果未知、执行异常。告警尽力而为，失败落 `state/alerts.log`。
 - **真实推送与启停不做**：URL 强制剔 `push` 参数、argv 强制剔 `--push`。不要加"顺便真推一下"的按钮。
 - **凭据不回显**：只从环境变量读、只显示是否存在；所有外部输出过 `adapters.redact()`；配置样例不得含真实 token。
 - **默认不回传原文**（A2 / 评审 P0-6）：`/api/view` 的 `data` 只放行 `data_fields` 白名单，未声明即空；`json_file` 默认只给摘要，配 `keys` 投影或 `show_content` 才展示内容；section 行数/文本与整体响应受 `console.max_section_rows` / `max_section_text` / `max_view_bytes` 约束，超预算标 `truncated`。敏感数据只以字段级摘要出现。
