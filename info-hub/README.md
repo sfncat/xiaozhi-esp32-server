@@ -1,8 +1,8 @@
 # info-hub · HIS 信息中心（正式生产，HA 纳管）
 
 > **定位：正式生产（2026-12-18 转正）。** 统一查询 + 受控投递闸门；四路通知推送（展览/速报/游戏/摩天轮）已全量接管、走唯一出口 `notifier.publish()`；服务 `mode=ha`，随 VIP 在 230/212 双机启停。
-> 五路真实源在线（飞书展览/活动/游戏 + AirMonitor + schedule-view；样例源已下线）。查询侧是只读列表契约（无游标分页/`delta`）+ **变更门铃** `GET /api/info/events`（SSE，帧只当闹钟、内容回拉快照）；**通知投递闸门已全量接管四路推送**（独立令牌 `POST /api/info/deliver`，内容指纹去重 + 唯一出口 `notifier.publish()`）；**fact 事件接入已上线真发**（`POST /api/info/fact`，2026-12-18 签认契约，首批 route50 netwatch）。
-> **`1.2.0`（2026-12-19，生产部署后生效）**：变更门铃 + 上游变更订阅（`source.wake`，待办秒级跟进）+ 新增两路真实源——`weather_view`（天气预报，读空气视图 `/api/weather`）与 `shows_motianlun`（摩天轮折扣演出，读 `motianlun/notifier.py` 落的快照）——共七路；空气条目 `attributes.linkage` 原样透传（开窗高亮 / reasons / 室外天气角标）。
+> 七路真实源在线（飞书展览/活动/游戏 + AirMonitor 空气 + schedule-view + 天气预报 + 摩天轮折扣演出；样例源已下线）。查询侧是只读列表契约（无游标分页/`delta`）+ **变更门铃** `GET /api/info/events`（SSE，帧只当闹钟、内容回拉快照）；**通知投递闸门已全量接管四路推送**（独立令牌 `POST /api/info/deliver`，内容指纹去重 + 唯一出口 `notifier.publish()`）；**fact 事件接入已上线真发**（`POST /api/info/fact`，2026-12-18 签认契约，首批 route50 netwatch）。
+> **`1.2.0`（2026-12-19 22:04 已上线生产，提交 `aa6077f9`）**：变更门铃 + 上游变更订阅（`source.wake`，待办秒级跟进）+ 新增两路真实源——`weather_view`（天气预报，读空气视图 `/api/weather`）与 `shows_motianlun`（摩天轮折扣演出，读 `motianlun/notifier.py` 落的快照）——共七路；空气条目 `attributes.linkage` 原样透传（开窗高亮 / reasons / 室外天气角标）。
 > SQLite 是局部物化/查询索引 + 投递账本 + 源水位，**恢复点由 HA datasync 管理**（不 rsync 活库/WAL）；长期汇总层落点仍是首期边界外的待拍板项。
 > 纯 Python 标准库（无第三方依赖、无 Node/前端构建）。入 HA 的运维步骤见 `docs/design/InfoHub入HA纳管交接单-2026-12-18.md`。
 
@@ -53,7 +53,7 @@ bash info-hub/scripts/selftest-up.sh
 > **2026-12-18 正式生产**：230/212 双机 `his-info-hub.service`（`127.0.0.1:10098`，env 令牌，DB `instances/info-hub/run/info.db`，`mode=ha` 随 VIP 启停）；语音 `query_info`、his-console `info-hub` 卡、通知网关闸门已接同一实例；展示类消费方的接入按其自身节奏实现（对接指南 `docs/design/IH对接指南-消费方-只读查询-2026-12-19.md`，HB 侧未接是 HB 自己的排期，不是 IH 未上线）。**只用真实只读源**：`expo_feishu`（飞书展览多维表全量 158 条）、`culture_feishu`（活动速报 21 条，其中 15 条未过期）、`games_feishu`（游戏全表 173 条）、`air_view`（AirMonitor 投影 1 条）、`schedule_view`（schedule-view pending 当前 0 条）；样例源已下线。**四路通知推送已全量接管**（走受控闸门 + 唯一出口）；1.7B 省略式问句路由仍受限。SQLite 恢复/断电两阶段演练未做，不宣称 exactly-once。
 >
 > **源 id 改名（2026-12-19）**：`air_pilot` → `air_view`、`schedule_pilot` → `schedule_view`（去掉 pilot 字样；离线样例源 `expo_pilot` → `expo_sample`）。生产配置与 DB 已同步迁移，名字以本节为准。
-> **`1.2.0`（2026-12-19，生产部署后生效）**：新增 `weather_view`（天气预报 1 条）与 `shows_motianlun`（摩天轮折扣演出，首抓 149 场中 77 场）两路真实源，共七路；`recent_shows` 预设显式收窄到速报源（输出不变），新增预设 `home_weather` / `discount_shows`。**生产机预演**（临时实例、投递 / fact / 管理同步全关、对真上游）：天气 / 空气联动 / 摩天轮 / 待办 / 门铃 / 上游订阅全通。
+> **`1.2.0`（2026-12-19 22:04 已上线生产）**：新增 `weather_view`（天气预报 1 条）与 `shows_motianlun`（摩天轮折扣演出，首抓 149 场中 77 场）两路真实源，共七路；`recent_shows` 预设显式收窄到速报源（输出不变），新增预设 `home_weather` / `discount_shows`。**生产机预演**（临时实例、投递 / fact / 管理同步全关、对真上游）：天气 / 空气联动 / 摩天轮 / 待办 / 门铃 / 上游订阅全通；**正式部署后（22:04）逐项复验通过**，记录见 `deploy/vip100/README.md` §11.4。
 
 ```bash
 # 只校验配置（不启动、不碰数据）
