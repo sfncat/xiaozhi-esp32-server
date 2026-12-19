@@ -47,7 +47,7 @@ bash info-hub/scripts/selftest-up.sh
 
 ## 3. 运行与测试
 
-> **2026-12-18 正式生产**：230/212 双机 `his-info-hub.service`（`127.0.0.1:10098`，env 令牌，DB `instances/info-hub/run/info.db`，`mode=ha` 随 VIP 启停）；语音 `query_info`、his-console `info-hub` 卡、通知网关闸门已接同一实例；展示类消费方的接入按其自身节奏实现（对接指南 `docs/design/IH对接指南-只读消费-2026-12-19.md`，HB 侧未接是 HB 自己的排期，不是 IH 未上线）。**只用真实只读源**：`expo_feishu`（飞书展览多维表全量 158 条）、`culture_feishu`（活动速报 21 条，其中 15 条未过期）、`games_feishu`（游戏全表 173 条）、`air_view`（AirMonitor 投影 1 条）、`schedule_view`（schedule-view pending 当前 0 条）；样例源已下线。**四路通知推送已全量接管**（走受控闸门 + 唯一出口）；1.7B 省略式问句路由仍受限。SQLite 恢复/断电两阶段演练未做，不宣称 exactly-once。
+> **2026-12-18 正式生产**：230/212 双机 `his-info-hub.service`（`127.0.0.1:10098`，env 令牌，DB `instances/info-hub/run/info.db`，`mode=ha` 随 VIP 启停）；语音 `query_info`、his-console `info-hub` 卡、通知网关闸门已接同一实例；展示类消费方的接入按其自身节奏实现（对接指南 `docs/design/IH对接指南-消费方-只读查询-2026-12-19.md`，HB 侧未接是 HB 自己的排期，不是 IH 未上线）。**只用真实只读源**：`expo_feishu`（飞书展览多维表全量 158 条）、`culture_feishu`（活动速报 21 条，其中 15 条未过期）、`games_feishu`（游戏全表 173 条）、`air_view`（AirMonitor 投影 1 条）、`schedule_view`（schedule-view pending 当前 0 条）；样例源已下线。**四路通知推送已全量接管**（走受控闸门 + 唯一出口）；1.7B 省略式问句路由仍受限。SQLite 恢复/断电两阶段演练未做，不宣称 exactly-once。
 >
 > **源 id 改名（2026-12-19）**：`air_pilot` → `air_view`、`schedule_pilot` → `schedule_view`（去掉 pilot 字样；离线样例源 `expo_pilot` → `expo_sample`）。生产配置与 DB 已同步迁移，名字以本节为准。
 
@@ -139,6 +139,6 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 - 跨源比价迁移、历史归档；摩天轮演出列表只读接入（通知侧已走闸门，只读投影未接）；
 - SQLite 恢复点/断电两阶段演练（见 `docs/design/InfoHub转正收尾交接单-2026-12-18.md`）——未做前不宣称 exactly-once，不影响当前单发送者不双发；
 - 固定语音入口的 1.7B 真机评测/现网配置启用（插件 `query_info` 已启用，显式「查一下…」可用；省略式路由未达标）；
-- 展示类消费方的终端级路由（消费方按 `docs/design/IH对接指南-只读消费-2026-12-19.md` 自行实现；IH 侧只提供契约/预设/令牌，不替消费方改码）。
+- 展示类消费方的终端级路由（消费方按 `docs/design/IH对接指南-消费方-只读查询-2026-12-19.md` 自行实现；IH 侧只提供契约/预设/令牌，不替消费方改码）。
 
 **已完成（原列在此）**：四路通知接管/单发送者切换/投递意图账本（`delivery_intents`）、既有源正式迁移（展览/活动/游戏已接只读源）、SQLite/端口台账/HA 纳管与 212 副本、生产部署件、样例源下线。
