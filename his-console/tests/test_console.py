@@ -474,6 +474,49 @@ class ServerTests(unittest.TestCase):
                     thread.join(timeout=2)
 
 
+class HttpsRedirectTests(unittest.TestCase):
+    def _get(self, port, path, headers=None):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", path, headers=headers or {})
+            resp = conn.getresponse()
+            resp.read()
+            return resp.status, resp.getheader("Location")
+        finally:
+            conn.close()
+
+    def _serve(self, cfg):
+        import console_server
+        import threading
+        server = console_server.ConsoleServer(("127.0.0.1", 0), console_server.ConsoleHandler, cfg)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        # LIFO：先 shutdown，再 join，最后关 socket。
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, timeout=2)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def test_plain_http_redirects_to_https_domain(self):
+        cfg = base_cfg([])
+        cfg["console"]["https_redirect_host"] = "his.example"
+        server = self._serve(cfg)
+        port = server.server_address[1]
+        status, location = self._get(port, "/api/schema")
+        self.assertEqual(status, 301)
+        self.assertEqual(location, "https://his.example/api/schema")
+        # 反代过来的（X-Forwarded-Proto=https）不受影响 → 不再重定向（走正常处理）
+        status, location = self._get(port, "/api/schema", {"X-Forwarded-Proto": "https"})
+        self.assertNotEqual(status, 301)
+        self.assertIsNone(location)
+
+    def test_no_redirect_when_host_unset(self):
+        server = self._serve(base_cfg([]))
+        status, _ = self._get(server.server_address[1], "/api/schema")
+        self.assertNotEqual(status, 301)
+
+
 class SubscriptionAdminKindTests(unittest.TestCase):
     def _cfg(self, control_file, allow_write=False):
         resource = {"id": "ds-pull", "name": "DS 拉取", "group": "g1",

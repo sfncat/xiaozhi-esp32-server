@@ -133,6 +133,28 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             auth.SESSION_COOKIE, token, int(hours) * 3600, secure
         )
 
+    def _maybe_redirect_https(self):
+        """明文 HTTP → HTTPS 域名（D1 决策：http 直接转 https）。
+
+        - 仅当 console.https_redirect_host 配置了域名才启用；
+        - HA 反代过来的请求带 X-Forwarded-Proto=https → 放行（否则会把正常流量重定向）；
+        - 直连后端 10090 的明文请求（无该头）→ 301 到 https://<host><path>，
+          避免在 LAN 里明文传口令。
+        """
+        host = (self.server.cfg.get("console") or {}).get("https_redirect_host") or ""
+        if not host:
+            return False
+        proto = (self.headers.get("X-Forwarded-Proto") or "").strip().lower()
+        if proto == "https":
+            return False
+        target = "https://{}{}".format(host, self.path)
+        self.send_response(301)
+        self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        return True
+
     # ------------------------------------------------------------- 登录限速
     def _login_blocked(self, ip):
         window_s = float((self.server.cfg.get("console") or {}).get("login_window_s", 60))
@@ -248,6 +270,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------- GET
     def do_GET(self):
+        if self._maybe_redirect_https():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         cfg = self.server.cfg
@@ -304,6 +328,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ POST
     def do_POST(self):
+        if self._maybe_redirect_https():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         cfg = self.server.cfg
