@@ -242,6 +242,7 @@
         "max_entries": 120,
         "min_per_source": 15,
         "detail_max_chars": 1200,
+        "group_window_s": 10,
         "title": "收发流水（按时间倒序）"
       }
     }

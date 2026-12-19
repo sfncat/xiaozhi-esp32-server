@@ -160,6 +160,33 @@ class StreamKindTests(unittest.TestCase):
         view = self._build(max_entries=2)
         self.assertEqual(len(view["sections"][0]["items"]), 2)
 
+    def test_same_batch_grouped(self):
+        rows = [{"ts": "2026-12-19T08:10:0%d+0800" % i, "actor": "his-feishu",
+                 "action": "notice.publish",
+                 "detail": {"id": "expo-%d" % i, "channel": "http"},
+                 "result": "ok"} for i in range(5)]
+        _write(self.paths["audit"], rows)
+        _write(self.paths["events"], [])
+        _write(self.paths["outbox"], [])
+        view = self._build()
+        items = view["sections"][0]["items"]
+        self.assertEqual(len(items), 1)
+        self.assertIn("共 5 条", items[0]["summary"])
+        self.assertEqual(items[0]["detail"].count("\n---\n"), 4)
+
+    def test_distant_not_grouped(self):
+        rows = [
+            {"ts": "2026-12-19T08:10:00+0800", "actor": "his-feishu",
+             "action": "notice.publish", "detail": {"id": "expo-1"}, "result": "ok"},
+            {"ts": "2026-12-19T08:10:30+0800", "actor": "his-feishu",
+             "action": "notice.publish", "detail": {"id": "expo-2"}, "result": "ok"},
+        ]
+        _write(self.paths["audit"], rows)
+        _write(self.paths["events"], [])
+        _write(self.paths["outbox"], [])
+        view = self._build()
+        self.assertEqual(len(view["sections"][0]["items"]), 2)
+
     def test_full_group_kind_accepted(self):
         # 「流水」用整页分组（kind=full）：schema 不限制 group.kind，校验应 0 问题。
         cfg = _cfg(self.paths)

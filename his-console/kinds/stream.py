@@ -190,6 +190,8 @@ class StreamLog(Kind):
                 "time": _fmt_ts(ts),
                 "direction": direction,
                 "source": label,
+                "_target": target,
+                "_parser": used,
                 "summary": _summary(record, used, target),
                 "_record": record,
             })
@@ -218,6 +220,67 @@ class StreamLog(Kind):
         selected.sort(key=lambda item: item["_ts"], reverse=True)
         return selected[:max_entries]
 
+    @staticmethod
+    def _group_key(entry):
+        """同一批的判据：同源 + 同类型 + 同结果（时间邻近在调用处判）。"""
+        record = entry["_record"]
+        parser = entry["_parser"]
+        if parser == "notice_audit":
+            detail = record.get("detail") or {}
+            actor = str(record.get("actor") or "")
+            return (entry["source"], parser, actor,
+                    _notice_type(str(detail.get("id") or ""), actor),
+                    str(record.get("result") or ""))
+        if parser == "ds_event":
+            return (entry["source"], parser, str(record.get("kind") or ""),
+                    str(record.get("op") or ""), str(record.get("deleted") or ""))
+        return (entry["source"], parser, "", "", "")
+
+    @staticmethod
+    def _group_summary(entry, count):
+        """聚合摘要：说清一批有几条；单条摘要里的标题只留第一条的。"""
+        record = entry["_record"]
+        if entry["_parser"] == "notice_audit":
+            detail = record.get("detail") or {}
+            actor = str(record.get("actor") or "?")
+            destination = str(entry.get("_target") or "通知出口")
+            result = "成功" if record.get("result") == "ok" else "失败"
+            return "{} → {} · {} · {} · 共 {} 条".format(
+                actor, destination,
+                _notice_type(str(detail.get("id") or ""), actor), result, count)
+        base = entry["summary"].split(" · ")[0]
+        return "{} · 共 {} 条".format(base, count)
+
+    def _render_items(self, entries, cfg, detail_max, window_s):
+        """把时间邻近、同批的条目合并成一条「共 N 条」，避免一次推送刷几十行。"""
+        groups = []
+        for entry in entries:  # 已按时间倒序
+            key = self._group_key(entry)
+            if (groups and groups[-1]["key"] == key
+                    and (groups[-1]["newest"] - entry["_ts"]) <= window_s):
+                groups[-1]["items"].append(entry)
+            else:
+                groups.append({"key": key, "newest": entry["_ts"], "items": [entry]})
+
+        items = []
+        for group in groups:
+            members = group["items"]
+            first = members[0]
+            detail = "\n---\n".join(
+                "[{}] {}".format(m["time"], json.dumps(
+                    _redact_obj(m["_record"], cfg), ensure_ascii=False))
+                for m in members)
+            cap = detail_max * min(len(members), 10)
+            items.append({
+                "time": first["time"],
+                "direction": first["direction"],
+                "source": first["source"],
+                "summary": (first["summary"] if len(members) == 1
+                            else self._group_summary(first, len(members))),
+                "detail": detail[:cap],
+            })
+        return items
+
     def build(self, res, ctx):
         spec = res.get("spec") or {}
         sources = [s for s in (spec.get("sources") or []) if isinstance(s, dict)]
@@ -226,6 +289,7 @@ class StreamLog(Kind):
         max_entries = int(spec.get("max_entries", 120) or 120)
         min_per_source = int(spec.get("min_per_source", 15) or 0)
         detail_max = int(spec.get("detail_max_chars", 1200) or 1200)
+        window_s = int(spec.get("group_window_s", 10) or 10)
         title = str(spec.get("title") or "收发流水（按时间倒序）")
 
         metrics, entries, missing = [], [], []
@@ -242,17 +306,7 @@ class StreamLog(Kind):
         entries.sort(key=lambda item: item["_ts"], reverse=True)
         entries = self._select(entries, max_entries, min_per_source)
 
-        items = []
-        for entry in entries:
-            detail = json.dumps(
-                _redact_obj(entry["_record"], cfg), ensure_ascii=False)
-            items.append({
-                "time": entry["time"],
-                "direction": entry["direction"],
-                "source": entry["source"],
-                "summary": entry["summary"],
-                "detail": detail[:detail_max],
-            })
+        items = self._render_items(entries, cfg, detail_max, window_s)
 
         if entries:
             span = "{} ~ {}".format(items[-1]["time"], items[0]["time"])
