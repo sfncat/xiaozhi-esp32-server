@@ -25,6 +25,7 @@
   "groups": [
     { "id": "overview", "name": "总览", "kind": "summary", "note": "全部资源一屏巡检" },
     { "id": "subscription", "name": "订阅", "kind": "list", "note": "上游增量订阅与游标" },
+    { "id": "stream", "name": "流水", "kind": "list", "note": "接收 / 发送事件时间线（点条目看脱敏原文）" },
     { "id": "push", "name": "推送", "kind": "list", "note": "HIS 统一通知出口与规则" },
     { "id": "access", "name": "接入", "kind": "list", "note": "工具、MCP、端口、凭据" }
   ],
@@ -204,6 +205,42 @@
           "HIS_CONSOLE_PASSWORD_HASH",
           "HIS_CONSOLE_SESSION_SECRET"
         ]
+      }
+    },
+    {
+      "id": "his-stream",
+      "name": "HIS 收发流水",
+      "group": "stream",
+      "kind": "stream_log",
+      "enabled": true,
+      "tags": ["接收", "发送", "时间线"],
+      "note": "DS 待办等待买接收 + 通知出口发送，按时间混排；点条目看脱敏原文（发送审计只记 id/成败，失败可看 outbox 全文）",
+      "spec": {
+        "sources": [
+          {
+            "path": "/home/kali/runspace/homeinfoserver/instances/his-dailystack/run/events.jsonl",
+            "direction": "receive",
+            "label": "DailyStack",
+            "parser": "ds_event"
+          },
+          {
+            "path": "/home/kali/runspace/homeinfoserver/instances/feishu-gateway/run/notice-audit.log",
+            "direction": "send",
+            "label": "通知出口",
+            "parser": "notice_audit"
+          },
+          {
+            "path": "/home/kali/runspace/homeinfoserver/instances/feishu-gateway/run/notice-outbox.jsonl",
+            "direction": "send",
+            "label": "发送失败补发",
+            "parser": "outbox"
+          }
+        ],
+        "lines_per_source": 60,
+        "max_entries": 120,
+        "min_per_source": 15,
+        "detail_max_chars": 1200,
+        "title": "收发流水（按时间倒序）"
       }
     }
   ]

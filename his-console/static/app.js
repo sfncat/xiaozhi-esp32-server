@@ -179,6 +179,22 @@ function renderSection(section) {
   if (section.type === "list") {
     return `<section class="blk"><h4>${title}</h4><pre class="log">${esc((section.items || []).join("\n"))}</pre></section>`;
   }
+  if (section.type === "timeline") {
+    const rows = (section.items || []).map((it) => {
+      const send = it.direction === "send";
+      const badge = send ? "发出" : "收到";
+      return `<details class="tl-item ${send ? "tl-send" : "tl-recv"}">
+        <summary class="tl-head">
+          <span class="tl-badge">${badge}</span>
+          <span class="tl-time">${esc(it.time || "")}</span>
+          <span class="tl-summary" title="${esc(it.summary || "")}">${esc(it.summary || "")}</span>
+          <span class="tl-source">${esc(it.source || "")}</span>
+        </summary>
+        <pre class="log tl-detail">${esc(it.detail || "")}</pre>
+      </details>`;
+    }).join("");
+    return `<section class="blk"><h4>${title}</h4><div class="tl">${rows || '<p class="tiny">（空）</p>'}</div></section>`;
+  }
   return `<section class="blk"><h4>${title}</h4><pre class="log">${esc(section.text || "")}</pre></section>`;
 }
 
