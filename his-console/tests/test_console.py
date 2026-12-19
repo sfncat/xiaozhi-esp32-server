@@ -474,5 +474,44 @@ class ServerTests(unittest.TestCase):
                     thread.join(timeout=2)
 
 
+class SubscriptionAdminKindTests(unittest.TestCase):
+    def _cfg(self, control_file, allow_write=False):
+        resource = {"id": "ds-pull", "name": "DS 拉取", "group": "g1",
+                    "kind": "subscription_admin", "spec": {"control_file": str(control_file)},
+                    "actions": ["pull"]}
+        return {"console": {"title": "T", "allow_actions": ["pull"], "allow_write": allow_write},
+                "groups": [{"id": "g1", "name": "G1"}], "resources": [resource]}
+
+    def test_build_warns_when_control_file_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(Path(tmp) / "pull-request.json")
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "warn")
+
+    def test_pull_writes_control_file_with_nonce(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "pull-request.json"
+            cfg = self._cfg(target)
+            first = kinds.get("subscription_admin").action(cfg["resources"][0], "pull", {"cfg": cfg})
+            self.assertTrue(first["ok"])
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            payload = json.loads(target.read_text(encoding="utf-8"))
+            self.assertEqual(payload["nonce"], first["nonce"])
+            second = kinds.get("subscription_admin").action(cfg["resources"][0], "pull", {"cfg": cfg})
+            self.assertNotEqual(second["nonce"], first["nonce"], "每次触发应换新 nonce")
+
+    def test_write_action_not_exposed_without_allow_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(Path(tmp) / "pull-request.json")
+            ids = [a["id"] for a in schema.allowed_actions(cfg, cfg["resources"][0])]
+        self.assertEqual(ids, [])
+
+    def test_example_has_pull_resource_and_validates(self):
+        cfg = schema.load(str(Path(__file__).resolve().parent.parent / "config.example.json"))
+        self.assertEqual(schema.validate(cfg), [])
+        self.assertIsNotNone(kinds.get("subscription_admin"))
+        self.assertTrue(any(r.get("kind") == "subscription_admin" for r in cfg["resources"]))
+
+
 if __name__ == "__main__":
     unittest.main()

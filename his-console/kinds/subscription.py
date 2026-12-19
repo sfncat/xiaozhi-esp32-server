@@ -98,3 +98,56 @@ class DailyStackSubscriber(Kind):
         )
         proc["notice"] = "dry-run：只拉取并打印，不写游标/事件/审计"
         return proc
+
+
+@register
+class SubscriptionAdmin(Kind):
+    """DailyStack 手动拉取（B6 / 方案 §4.3）。
+
+    管理台**只写一个控制文件**（带一次性 nonce），由常驻订阅器读到新 nonce 后，
+    在现有 `_poll_lock` 串行路径里触发一次落盘 pull。管理台不直接拉、不写回上游。
+    """
+
+    name = "subscription_admin"
+    label = "DailyStack 手动拉取"
+    summary = "写控制文件触发常驻订阅器拉取（写动作；不直接拉、不写回上游）"
+    params = {"control_file": "str"}
+    actions = {
+        "pull": {"label": "手动拉取", "readonly": False, "confirm": True,
+                  "note": "触发常驻订阅器拉取；不写回上游"},
+    }
+
+    def build(self, res, ctx):
+        missing = self.missing(res, self.params)
+        if missing:
+            return self.make(res, state="error", detail=missing)
+        spec = res.get("spec") or {}
+        path = str(spec.get("control_file") or "")
+        exists = os.path.isfile(path)
+        return self.make(
+            res, state="ok" if exists else "warn",
+            detail=("控制文件就绪：" if exists else "控制文件暂不存在（首次触发会自动建）：") + path,
+            metrics=[self.metric("控制文件", path),
+                     self.metric("存在", "是" if exists else "否", "ok" if exists else "warn")],
+        )
+
+    def action(self, res, action_id, ctx):
+        if action_id != "pull":
+            return {"ok": False, "error": "不支持的动作"}
+        missing = self.missing(res, self.params)
+        if missing:
+            return {"ok": False, "error": missing}
+        spec = res.get("spec") or {}
+        path = str(spec.get("control_file") or "")
+        import uuid
+        nonce = uuid.uuid4().hex
+        try:
+            adapters.write_json_atomic(path, {"ts": adapters.now_iso(), "nonce": nonce})
+        except OSError as exc:
+            return {"ok": False, "error": "写控制文件失败：" + adapters.redact(exc, ctx["cfg"])}
+        return {
+            "ok": True,
+            "nonce": nonce,
+            "notice": "已触发常驻订阅器拉取；不直接拉、不写回上游",
+            "output": "控制文件 " + path,
+        }

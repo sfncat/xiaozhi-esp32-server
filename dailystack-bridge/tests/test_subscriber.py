@@ -407,3 +407,44 @@ def test_kind_matches_mirrors_server_rules():
     assert sub.kind_matches(legacy, DB_PLAN, "todo") is True       # 判不出 → 放行
     assert sub.kind_matches(tomb, DB_PLAN, "todo") is True         # 删除帧放行
     assert sub.kind_matches(todo, DB_SHOPPING, "todo") is True      # 别的库不受 kind 影响
+
+
+# ------------------------------------------------------------ B6 手动拉取 ----
+
+def _coordinator(tmp_path, databases=None):
+    cfg = _cfg(tmp_path, databases or {"schedule": DB_PLAN})
+    paths = dict(_paths(cfg))
+    paths["control_file"] = str(tmp_path / "pull-request.json")
+    return sub.SseCoordinator(cfg, paths, client=None, store=None, token="t"), paths
+
+
+def test_manual_pull_control_marks_all_dirty_once(tmp_path):
+    """控制文件出现新 nonce → 标记全部订阅 dirty；同一 nonce 不重复触发（幂等）。"""
+    coord, paths = _coordinator(tmp_path, {"schedule": DB_PLAN, "shopping": DB_SHOPPING})
+    control = Path(paths["control_file"])
+    coord._check_manual_pull()
+    assert coord.take_dirty() == set(), "无控制文件不得触发"
+    control.write_text(json.dumps({"ts": "2026-12-19T09:00:00", "nonce": "n1"}),
+                       encoding="utf-8")
+    coord._check_manual_pull()
+    assert coord.take_dirty() == {"schedule", "shopping"}
+    coord._check_manual_pull()
+    assert coord.take_dirty() == set(), "同一 nonce 不得重复触发"
+
+
+def test_manual_pull_bad_control_is_ignored(tmp_path):
+    coord, paths = _coordinator(tmp_path)
+    Path(paths["control_file"]).write_text("not-json", encoding="utf-8")
+    coord._check_manual_pull()
+    assert coord.take_dirty() == set()
+
+
+def test_manual_pull_audits_request(tmp_path):
+    coord, paths = _coordinator(tmp_path)
+    control = Path(paths["control_file"])
+    control.write_text(json.dumps({"ts": "2026-12-19T09:00:00", "nonce": "abc"}),
+                       encoding="utf-8")
+    coord._check_manual_pull()
+    audits = [json.loads(x) for x in Path(paths["audit_log"]).read_text(encoding="utf-8").splitlines()]
+    assert any(a["action"] == "manual_pull_requested" and a["detail"]["nonce"] == "abc"
+               for a in audits)

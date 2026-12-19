@@ -17,5 +17,6 @@
   },
   "state_file": "run/cursor.json",
   "event_log": "run/events.jsonl",
-  "audit_log": "run/audit.log"
+  "audit_log": "run/audit.log",
+  "control_file": "run/pull-request.json"
 }

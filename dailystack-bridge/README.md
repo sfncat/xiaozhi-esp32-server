@@ -85,6 +85,15 @@ python3 subscriber.py --config /path/to/config.json --status
 
 参数都在 `config.json`（部署目录，不入库），默认值见 `subscriber.py` 的 `SSE_DEFAULTS`。
 
+### 2.0.1 手动拉取（B6，管理台触发）
+
+- 管理台（HISC `subscription_admin`）**只写控制文件** `control_file`（默认 `run/pull-request.json`），
+  内容 `{"ts": ..., "nonce": <一次性>}`；**不直接拉、不写回上游**（评审 P0-5）。
+- 常驻订阅器主循环每 `batch_delay_s`（1s）读一次：出现**新 nonce** 就把全部订阅标记 dirty，
+  在**现有 `_poll_lock` 串行路径**里触发一次落盘 pull（与 SSE 唤醒 / 周期兜底同路，不另起 `--once` 抢写）。
+- 同一 nonce 不重复触发（幂等）；请求落审计 `manual_pull_requested`。
+- 契约：至少一次 + 按订阅标识与 `seq` 去重（既有）；拉取结果与投影新鲜度分开呈现（视图 `latest_seq`）。
+
 ### 2.1 上线实况（2026-12-14 22:35 上线；2026-12-15 迁至 vip100 / home-a）
 
 > **2026-12-15 迁移**：整条 HIS 采集→视图→控制台链从 231（home-b）迁到 vip100（home-a / 230，`192.168.5.100`）。

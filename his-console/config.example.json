@@ -49,6 +49,19 @@
       "actions": ["preview"]
     },
     {
+      "id": "ds-pull",
+      "name": "DailyStack 手动拉取",
+      "group": "subscription",
+      "kind": "subscription_admin",
+      "enabled": true,
+      "tags": ["DailyStack", "写动作"],
+      "note": "写控制文件触发常驻订阅器拉取（写动作；需 allow_write + 二次确认；不写回上游）",
+      "spec": {
+        "control_file": "/home/kali/t2/testspace/his-dailystack/run/pull-request.json"
+      },
+      "actions": ["pull"]
+    },
+    {
       "id": "notice-http",
       "name": "HomeBrief 通知入口",
       "group": "push",

@@ -154,6 +154,8 @@ def resolve_paths(cfg, config_path):
         "state_file": rp(cfg["state_file"]),
         "event_log": rp(cfg["event_log"]),
         "audit_log": rp(cfg["audit_log"]),
+        # B6 手动拉取控制文件（管理台写、常驻订阅器读）；缺省 run/pull-request.json。
+        "control_file": rp(cfg.get("control_file") or "run/pull-request.json"),
     }
 
 
@@ -478,6 +480,9 @@ class SseCoordinator:
         self._revoked = set()
         self._stop = threading.Event()
         self._threads = []
+        # B6：手动拉取控制文件与已处理的 nonce（幂等，重复请求不重复拉）。
+        self._control_file = paths.get("control_file")
+        self._last_manual = None
         # 注入点：离线用例用假流替代真实 SSE 连接（签名与 sse.SseStream 一致）
         self._stream_factory = stream_factory or (
             lambda base_url, token, database_id, since, timeout, kind=None:
@@ -498,6 +503,31 @@ class SseCoordinator:
             kinds = set(self._dirty)
             self._dirty.clear()
             return kinds
+
+    def _check_manual_pull(self):
+        """B6：读管理台写入的控制文件；有新 nonce 就把全部订阅标记 dirty。
+
+        - 真正的落盘仍走 `poll()`（`_poll_lock` 串行），与 SSE 唤醒 / 周期兜底同路；
+        - 只**触发**，不直接拉、不写回上游；重复 nonce 不重复触发（幂等）。
+        """
+        path = self._control_file
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as fh:
+                obj = json.load(fh)
+        except (OSError, ValueError):
+            return
+        if not isinstance(obj, dict):
+            return
+        nonce = str(obj.get("nonce") or "")
+        if not nonce or nonce == self._last_manual:
+            return
+        self._last_manual = nonce
+        audit(self.paths["audit_log"], "manual_pull_requested",
+              {"nonce": nonce, "ts": obj.get("ts")}, ok=True)
+        for name, _sub_key, _db_id, _kind in parse_subscriptions(self.cfg):
+            self.mark_dirty(name)
 
     def stop(self):
         self._stop.set()
@@ -573,6 +603,7 @@ class SseCoordinator:
         last_fallback = time.time()
         while not self._stop.is_set():
             self._stop.wait(float(self.opts["batch_delay_s"]))
+            self._check_manual_pull()
             kinds = self.take_dirty()
             if kinds:
                 try:

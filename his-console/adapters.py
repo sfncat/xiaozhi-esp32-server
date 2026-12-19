@@ -11,6 +11,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -149,6 +150,25 @@ def http_post(url, payload=None, headers=None, timeout=10, cfg=None, max_text=MA
     except Exception as exc:  # noqa: BLE001 - 控制台要看到失败原因
         return {"ok": False, "status": 0, "body": redact(exc, cfg),
                 "latency_ms": int((time.monotonic() - started) * 1000)}
+
+
+def write_json_atomic(path, obj):
+    """原子写一个 600 的 JSON 文件（写控制文件等用）；返回 True，失败抛 OSError。"""
+    path = str(path)
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".ctl-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return True
 
 
 def tail_file(path, lines=40, max_bytes=200000, cfg=None):

@@ -27,11 +27,12 @@ config.json ──► schema.py（校验/归一化）
 - **改展示**：`fields` 用路径表达式从 kind 的产出里挑值（如 `data.cursors.schedule.seq`），不用改代码。
 - **改能点的动作**：资源**显式** `actions` + kind 声明 + `console.allow_actions` 全局白名单，三方取交集才出现按钮；资源没声明就是没有（默认拒绝，评审 P0-2）。
 
-### 内置 kind（16 个）
+### 内置 kind（17 个）
 
 | kind | 接什么 | 动作 | 典型用途 |
 |---|---|---|---|
 | `dailystack_subscriber` | `subscriber.py --status` | `preview`（`--dry-run --once`） | DailyStack 订阅游标/事件 |
+| `subscription_admin` | 订阅器控制文件（`control_file`） | `pull`（写） | 触发常驻订阅器手动拉取（B6；管理台只写控制文件，不直接拉、不写回上游） |
 | `info_hub` | HIS InfoHub `/health` + `/api/info/sources`（Bearer 管理令牌从 env 读） | —（只读 GET） | 旁路试点源新鲜度/条目数/健康（不推送） |
 | `info_hub_items` | HIS InfoHub `/api/info/query`（管理令牌；limit≤50） | —（只读 GET） | 旁路试点条目只读浏览（不写/不推） |
 | `info_hub_facts` | HIS InfoHub `/api/info/facts`（管理令牌；limit≤50，source/level 筛选） | —（只读 GET） | fact 事件历史（签认单 §4.2：只列历史不判当前故障；不写/不推） |
