@@ -601,7 +601,11 @@ class ConsoleServer(ThreadingHTTPServer):
             self.operations.finish(op_id, "unknown", message, ok=False)
             return {"ok": False, "error": message, "op_id": op_id, "status": "unknown"}
         result = self._postprocess_action(result, resource, action_id, started)
-        status = "success" if result.get("ok") else "failed"
+        # 「结果未知」单独标记（如重启后健康未恢复），不谎报成功、不自动重放。
+        if result.get("unknown"):
+            status = "unknown"
+        else:
+            status = "success" if result.get("ok") else "failed"
         summary = str(result.get("error") or result.get("notice") or "")[:300]
         self.operations.finish(op_id, status, summary, ok=bool(result.get("ok")))
         result["op_id"] = op_id

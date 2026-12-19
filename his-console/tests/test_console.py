@@ -517,6 +517,72 @@ class HttpsRedirectTests(unittest.TestCase):
         self.assertNotEqual(status, 301)
 
 
+class SystemdUnitKindTests(unittest.TestCase):
+    def _cfg(self, unit="his-schedule-view.service", health="http://127.0.0.1:10091/health",
+              allow_write=False):
+        resource = {"id": "view", "name": "视图 unit", "group": "g1", "kind": "systemd_unit",
+                    "spec": {"unit": unit, "helper": "/usr/local/bin/his-view-ctl",
+                             "health_url": health, "health_timeout": 2},
+                    "actions": ["status", "restart"]}
+        return {"console": {"title": "T", "allow_actions": ["status", "restart"],
+                            "allow_write": allow_write},
+                "groups": [{"id": "g1", "name": "G1"}], "resources": [resource]}
+
+    def test_status_ok(self):
+        cfg = self._cfg()
+        with mock.patch.object(adapters, "run_command",
+                               return_value={"ok": True, "stdout": "active\n", "stderr": ""}) as call:
+            view = schema.build_view(cfg, cfg["resources"][0], {"cfg": cfg})
+        self.assertEqual(view["state"], "ok")
+        argv = call.call_args.args[0]
+        self.assertEqual(argv[:3], ["sudo", "-n", "/usr/local/bin/his-view-ctl"])
+        self.assertEqual(argv[3:], ["status", "his-schedule-view.service"])
+
+    def test_restart_success_waits_for_health(self):
+        cfg = self._cfg()
+        with mock.patch.object(adapters, "run_command",
+                               return_value={"ok": True, "stdout": "active\n", "stderr": ""}), \
+             mock.patch.object(adapters, "http_get",
+                               return_value={"ok": True, "status": 200, "latency_ms": 2}):
+            result = kinds.get("systemd_unit").action(cfg["resources"][0], "restart", {"cfg": cfg})
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["healthy"])
+        self.assertNotIn("unknown", result)
+
+    def test_restart_helper_refused(self):
+        cfg = self._cfg()
+        with mock.patch.object(adapters, "run_command",
+                               return_value={"ok": False, "stdout": "", "stderr": "refuse: not MASTER"}):
+            result = kinds.get("systemd_unit").action(cfg["resources"][0], "restart", {"cfg": cfg})
+        self.assertFalse(result["ok"])
+        self.assertIn("error", result)
+
+    def test_restart_health_timeout_is_unknown(self):
+        """健康未恢复 → 结果未知，不谎报成功、不自动重放。"""
+        cfg = self._cfg()
+        with mock.patch.object(adapters, "run_command",
+                               return_value={"ok": True, "stdout": "active\n", "stderr": ""}), \
+             mock.patch.object(adapters, "http_get",
+                               return_value={"ok": False, "status": 503, "latency_ms": 2}), \
+             mock.patch("time.sleep", lambda s: None):
+            result = kinds.get("systemd_unit").action(cfg["resources"][0], "restart", {"cfg": cfg})
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["unknown"])
+
+    def test_write_action_not_exposed_without_allow_write(self):
+        cfg = self._cfg()
+        ids = [a["id"] for a in schema.allowed_actions(cfg, cfg["resources"][0])]
+        self.assertEqual(ids, ["status"])
+
+    def test_example_has_view_units_and_validates(self):
+        cfg = schema.load(str(Path(__file__).resolve().parent.parent / "config.example.json"))
+        self.assertEqual(schema.validate(cfg), [])
+        self.assertIsNotNone(kinds.get("systemd_unit"))
+        ids = {r["id"] for r in cfg["resources"]}
+        self.assertIn("view-schedule", ids)
+        self.assertIn("view-airmonitor", ids)
+
+
 class SubscriptionAdminKindTests(unittest.TestCase):
     def _cfg(self, control_file, allow_write=False):
         resource = {"id": "ds-pull", "name": "DS 拉取", "group": "g1",

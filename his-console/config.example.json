@@ -29,6 +29,7 @@
     { "id": "overview", "name": "总览", "kind": "summary", "note": "全部资源一屏巡检" },
     { "id": "subscription", "name": "订阅", "kind": "list", "note": "上游增量订阅与游标" },
     { "id": "push", "name": "推送", "kind": "list", "note": "HIS 统一通知出口与规则" },
+    { "id": "runtime", "name": "运行", "kind": "list", "note": "受管 unit 状态与授权重启" },
     { "id": "access", "name": "接入", "kind": "list", "note": "工具、MCP、端口、凭据" }
   ],
   "resources": [
@@ -60,6 +61,38 @@
         "control_file": "/home/kali/t2/testspace/his-dailystack/run/pull-request.json"
       },
       "actions": ["pull"]
+    },
+    {
+      "id": "view-schedule",
+      "name": "日程视图 unit",
+      "group": "runtime",
+      "kind": "systemd_unit",
+      "enabled": true,
+      "tags": ["10091", "视图"],
+      "note": "his-schedule-view.service；重启走受限执行端（写动作，以健康恢复为准）",
+      "spec": {
+        "unit": "his-schedule-view.service",
+        "helper": "/usr/local/bin/his-view-ctl",
+        "health_url": "http://127.0.0.1:10091/health",
+        "health_timeout": 30
+      },
+      "actions": ["status", "restart"]
+    },
+    {
+      "id": "view-airmonitor",
+      "name": "空气视图 unit",
+      "group": "runtime",
+      "kind": "systemd_unit",
+      "enabled": true,
+      "tags": ["10092", "视图"],
+      "note": "his-airmonitor-view.service；重启走受限执行端（写动作，以健康恢复为准）",
+      "spec": {
+        "unit": "his-airmonitor-view.service",
+        "helper": "/usr/local/bin/his-view-ctl",
+        "health_url": "http://127.0.0.1:10092/health",
+        "health_timeout": 30
+      },
+      "actions": ["status", "restart"]
     },
     {
       "id": "notice-http",

@@ -1,0 +1,54 @@
+#!/bin/sh
+# his-view-ctl —— HISC 视图重启的**受限执行端**（评审 P0-1 / 方案 §5.4）。
+#
+# 只接受：status|restart <unit>，且 <unit> 必须在白名单内；
+# 执行前校验「本节点是 HA MASTER 且 VIP 在本机」——尽量贴近动作时刻，
+# 不与 HISC 请求入口的 VIP 检查共用（那里只用于展示/预检）。
+# 由 HISC 以 `sudo -n /usr/local/bin/his-view-ctl <action> <unit>` 调用（root:root 755）。
+#
+# 残余：HA 没有跨进程锁，这里是「执行时刻校验」，不是与 ha-promote/ha-demote 的强互斥；
+# 切换进行中的极端竞态由 HA 侧 fencing 兜底（备机 unit 被停，重启无副作用）。
+set -eu
+
+ALLOW="his-schedule-view.service his-airmonitor-view.service"
+BASE=${HA_BASE:-/home/kali/runspace/haServer}
+ROLE="$BASE/state/ha-role.state"
+VIP=${HA_VIP:-192.168.5.100}
+LOG="$BASE/state/his-view-ctl.log"
+
+action=${1:-}
+unit=${2:-}
+
+case "$action" in
+    status | restart) ;;
+    *) echo "bad action: $action" >&2; exit 2 ;;
+esac
+case " $ALLOW " in
+    *" $unit "*) ;;
+    *) echo "unit not allowed: $unit" >&2; exit 3 ;;
+esac
+
+# 主节点身份：角色标记 = MASTER 且 VIP 真的在本机网口上。
+if [ "$(cat "$ROLE" 2>/dev/null || true)" != "MASTER" ]; then
+    echo "refuse: not MASTER" >&2
+    exit 4
+fi
+if ! ip -4 addr show 2>/dev/null | grep -q "$VIP"; then
+    echo "refuse: VIP $VIP not local" >&2
+    exit 5
+fi
+
+printf '%s action=%s unit=%s\n' "$(date -Is)" "$action" "$unit" >>"$LOG"
+
+case "$action" in
+    status)
+        systemctl is-active "$unit"
+        exit 0
+        ;;
+    restart)
+        systemctl restart "$unit"
+        sleep 2
+        systemctl is-active "$unit"
+        exit 0
+        ;;
+esac

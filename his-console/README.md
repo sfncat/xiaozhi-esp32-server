@@ -27,7 +27,7 @@ config.json ──► schema.py（校验/归一化）
 - **改展示**：`fields` 用路径表达式从 kind 的产出里挑值（如 `data.cursors.schedule.seq`），不用改代码。
 - **改能点的动作**：资源**显式** `actions` + kind 声明 + `console.allow_actions` 全局白名单，三方取交集才出现按钮；资源没声明就是没有（默认拒绝，评审 P0-2）。
 
-### 内置 kind（17 个）
+### 内置 kind（18 个）
 
 | kind | 接什么 | 动作 | 典型用途 |
 |---|---|---|---|
@@ -49,6 +49,7 @@ config.json ──► schema.py（校验/归一化）
 | `mcp_settings` | `.mcp_server_settings.json` | — | MCP 服务清单 |
 | `mcp_catalog` | 共享 MCP 目录（签 Bearer） | `probe` | 共享服务是否可达 |
 | `env_presence` | 环境变量名列表 | — | 凭据**是否存在** |
+| `systemd_unit` | 受限执行端 `/usr/local/bin/his-view-ctl`（unit 白名单） | `status`（只读）/ `restart`（写） | 受管视图 unit 状态 / 授权重启（B4；成功以健康恢复为准，超时标未知） |
 
 ### 接入新业务：三步
 
