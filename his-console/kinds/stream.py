@@ -89,27 +89,63 @@ def _guess_parser(record):
     return "generic"
 
 
-def _summary(record, parser):
+_NOTICE_TYPES = (
+    ("expo", "展览"),
+    ("culture", "活动速报"),
+    ("motianlun", "摩天轮"),
+    ("games", "游戏"),
+    ("game", "游戏"),
+    ("air", "空气"),
+    ("schedule", "日程"),
+)
+
+
+def _notice_type(record_id, actor):
+    """从通知 id 前缀 / 来源名推断业务类型（审计没记标题，只能给类型）。"""
+    low = str(record_id or "").lower()
+    for prefix, label in _NOTICE_TYPES:
+        if low.startswith(prefix):
+            return label
+    text = str(actor or "")
+    for word, label in (("摩天轮", "摩天轮"), ("展览", "展览"),
+                        ("游戏", "游戏"), ("活动", "活动速报")):
+        if word in text:
+            return label
+    return "通知"
+
+
+def _summary(record, parser, target=""):
+    """给人看的摘要：说清「是什么 / 推给谁 / 成没成」，不堆内部字段名。"""
     if parser == "ds_event":
         payload = record.get("payload") or {}
         title = _first(payload, "title", "name") or record.get("record_id") or "-"
-        kind = record.get("kind") or "?"
+        if record.get("kind") == "shopping":
+            text = "待买 · " + str(title)
+            if payload.get("quantity"):
+                text += "（" + str(payload["quantity"]) + "）"
+            return text
         if record.get("op") == "delete" or record.get("deleted"):
-            return "删除 {} · {}".format(kind, title)
-        return "{} {} · {}".format(kind, record.get("op") or "upsert", title)
+            return "删除 · " + str(title)
+        label = "记录" if payload.get("item_kind") == "note" else "待办"
+        extra = [x for x in (payload.get("list"), payload.get("status")) if x]
+        text = label + " · " + str(title)
+        if extra:
+            text += "（" + " · ".join(str(x) for x in extra) + "）"
+        return text
     if parser == "notice_audit":
         detail = record.get("detail") or {}
-        bits = [str(record.get("action") or "")]
-        if isinstance(detail, dict):
-            for key in ("id", "channel"):
-                if detail.get(key) not in (None, ""):
-                    bits.append(str(detail[key]))
-        if record.get("result"):
-            bits.append(str(record["result"]))
-        return " ".join(bit for bit in bits if bit)
+        record_id = str(detail.get("id") or "")
+        actor = str(record.get("actor") or "?")
+        destination = str(target or "通知出口")
+        result = "成功" if record.get("result") == "ok" else "失败"
+        text = "{} → {} · {} · {}".format(
+            actor, destination, _notice_type(record_id, actor), result)
+        if record_id:
+            text += "（" + record_id[:12] + "）"
+        return text
     if parser == "outbox":
-        return "发送失败 {} · {}".format(record.get("id") or "-",
-                                       str(record.get("error") or "")[:40])
+        return "发送失败 → {} · {}".format(
+            str(target or "通知出口"), record.get("id") or "-")
     action = _first(record, "action", "event", "type", "op")
     if action:
         return str(action)
@@ -130,6 +166,7 @@ class StreamLog(Kind):
         parser = str(source.get("parser") or "auto")
         label = str(source.get("label") or os.path.basename(path) or path)
         direction = str(source.get("direction") or "receive")
+        target = str(source.get("target") or "")
         if not path:
             return None, "源缺少 path"
         if not os.path.isfile(path):
@@ -153,7 +190,7 @@ class StreamLog(Kind):
                 "time": _fmt_ts(ts),
                 "direction": direction,
                 "source": label,
-                "summary": _summary(record, used),
+                "summary": _summary(record, used, target),
                 "_record": record,
             })
         return entries, None

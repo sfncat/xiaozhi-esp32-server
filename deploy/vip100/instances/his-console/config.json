@@ -227,12 +227,14 @@
             "path": "/home/kali/runspace/homeinfoserver/instances/feishu-gateway/run/notice-audit.log",
             "direction": "send",
             "label": "通知出口",
+            "target": "HB",
             "parser": "notice_audit"
           },
           {
             "path": "/home/kali/runspace/homeinfoserver/instances/feishu-gateway/run/notice-outbox.jsonl",
             "direction": "send",
             "label": "发送失败补发",
+            "target": "HB",
             "parser": "outbox"
           }
         ],

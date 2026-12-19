@@ -45,9 +45,9 @@ def _cfg(paths, **spec_over):
             {"path": paths["events"], "direction": "receive",
              "label": "DailyStack", "parser": "ds_event"},
             {"path": paths["audit"], "direction": "send",
-             "label": "通知出口", "parser": "notice_audit"},
+             "label": "通知出口", "target": "HB", "parser": "notice_audit"},
             {"path": paths["outbox"], "direction": "send",
-             "label": "发送失败补发", "parser": "outbox"},
+             "label": "发送失败补发", "target": "HB", "parser": "outbox"},
         ],
     }
     spec.update(spec_over)
@@ -90,7 +90,7 @@ class StreamKindTests(unittest.TestCase):
         items = section["items"]
         # 6 条源记录，按时间倒序：delete(10:06) > shopping(10:05) > outbox(10:02) ...
         self.assertEqual(len(items), 6)
-        self.assertEqual(items[0]["summary"], "删除 schedule · r3")
+        self.assertEqual(items[0]["summary"], "删除 · r3")
         self.assertEqual(items[0]["direction"], "receive")
         self.assertEqual(items[0]["source"], "DailyStack")
         times = [item["time"] for item in items]
@@ -100,12 +100,12 @@ class StreamKindTests(unittest.TestCase):
         view = self._build()
         items = view["sections"][0]["items"]
         ds_items = [i for i in items if i["source"] == "DailyStack"]
-        self.assertEqual(ds_items[0]["summary"], "删除 schedule · r3")  # 最近一条
+        self.assertEqual(ds_items[0]["summary"], "删除 · r3")  # 最近一条
         # 通知出口最近一条是 fail
         send_items = [i for i in items if i["source"] == "通知出口"]
-        self.assertEqual(send_items[0]["summary"], "notice.publish expo-2 http fail")
-        outbox_items = [i for i in view["sections"][0]["items"] if i["source"] == "发送失败补发"]
-        self.assertIn("发送失败 expo-2", outbox_items[0]["summary"])
+        self.assertEqual(send_items[0]["summary"], "his-feishu → HB · 展览 · 失败（expo-2）")
+        outbox_items = [i for i in items if i["source"] == "发送失败补发"]
+        self.assertEqual(outbox_items[0]["summary"], "发送失败 → HB · expo-2")
 
     def test_detail_redacted(self):
         import unittest.mock as _mock
