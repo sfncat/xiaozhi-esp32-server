@@ -123,6 +123,7 @@ main/xiaozhi-server/.venv/bin/python tools/probe/ws_probe.py --text "你好"
 
 ## 最近完成
 
+- 2026-12-20 **重构阶段 1 已部署生产（230；`ih-verify` 41 项 ALL PASS）**：**D-A 端口取定 10099**（10098 顺位，两机 registry 同构登记 + 备份）；双机 `/etc/his-info-hub.env`、`/etc/his-console.env` 追加同值 `HIS_INFO_ADMIN_TOKEN`（备份，哈希比对一致，值不外显）；两实例配置（IH `server.admin_port=10099` + `admin_audit_log`；HISC `ih_admin_base` + `secret_envs` + **分组改名**：旧「接入」拆「插件与端口」+「凭据」、旧「推送」改「通知出口」，27 资源一张不少）；两机代码 `e3ac48ab`（备份 tgz；212 unit disabled 未重启，随 filesync 同构）；重启后 health `1.4.0`，管理接口无/错令牌 401、对令牌 200（summary：7 源 / 429 条 / 3 消费方 / 0 问题）、**只绑 127.0.0.1（开发机与 212 跨机实测均拒绝连接）**；HB 四预设照常、变更门铃自动重连；`ih-verify.py` 全量 41 项 ALL PASS；审计 `info-hub.stage1-admin-deploy`。详见 `deploy/vip100/README.md` §11.7。**登录级七页浏览器巡检留作使用方首查**（服务端链路已冒烟 + 用例覆盖）。
 - 2026-12-20 **信息中心重构阶段 1 代码完成（R1.1–R1.5 全落地；R1.6 部署待 D-A 取号，见 `deploy/vip100/README.md` §11.7）**：按 `HIS信息中心重构-任务分解-2026-12-20.md` 启动，四个方向的第一步「页面重组」做完——
   - **IH 管理接口（R1.1，`admin.py` 新模块）**：同进程第二监听**只绑 127.0.0.1**、独立端口 `server.admin_port`（缺省=关闭；编号部署时从台账取，不进代码）、独立令牌 `HIS_INFO_ADMIN_TOKEN`（常数时间比对）；只读端点 `summary / config（密钥形键值脱敏）/ items（翻页筛选）/ timeline（进入=events、发出=投递审计）/ consumers / deliveries / facts`；按 HTTP 方法正确路由（不再沿用 do_PUT=do_POST 旧模式）；读操作不写审计。
   - **页面签发令牌（R1.5，`tokens.py` 新模块）**：库表 `api_tokens` 只存哈希（pbkdf2），明文只在签发响应出现一次；签发/吊销全量审计且不含明文；`consumer` 令牌在 env 令牌未命中后回落生效（白名单跟消费方走）、`source` 令牌供阶段 3 推送方直接用；消费方配置 `token_env` 可省略；hb/voice 现有 env 令牌不受影响，吊销立刻 401，重启后仍有效。

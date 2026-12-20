@@ -274,9 +274,11 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **验证**：`/health` `version=1.3.0`；`/api/info/presets`（hb 令牌）200、7 预设含 `kind_display_name`（discount_shows（活动）/ home_air（空气）/ home_weather（天气）/ pending_schedule（待办）/ recent_games（游戏）/ recent_shows（活动）/ upcoming_exhibitions（展览））；重启后 HB 门铃自动重连（journal `GET /api/info/events?since=3412`）。
 - **回退**：还原两份 `.bak-20261220-0950-prePresets` → 重启（HB 设置页回到手填输入框，`/panel/ih-presets` 返回空表不报错）。212 随 IH filesync 清单同步（本轮已显式发布，unit disabled 未重启）。
 
-### 11.7 IH `1.3.0→1.4.0` 管理接口 + HISC 信息流七页（重构阶段 1 / R1.1–R1.6；**待部署**）
+### 11.7 IH `1.3.0→1.4.0` 管理接口 + HISC 信息流七页（重构阶段 1 / R1.1–R1.6；2026-12-20 22:0x **已部署**；提交 `e3ac48ab`）
 
 代码已入库（本提交），**上线按下面步骤执行**（D-A 端口取号 → 备份 → 发布 → 验证 → 审计）：
+
+> **执行记录（2026-12-20 22:0x，230 + 212）**：D-A 取定 **10099**（10098 顺位，两机台账无冲突，备份 `ha-ports.registry.bak-20261220-preStage1`）；双机 `/etc/his-info-hub.env`、`/etc/his-console.env` 追加同值 `HIS_INFO_ADMIN_TOKEN`（备份 `.bak-20261220-preStage1`，双机哈希比对一致，值不外显）；两实例配置改好（备份 `.bak-20261220-preStage1`）+ `--check-config` 过（IH ok / HISC 27 资源 7 分组 0 问题）；两机代码发布 `e3ac48ab`（备份 `/home/kali/info-hub-hisc-backup-20261220-preStage1.tgz`；212 unit disabled 未重启）；重启 `his-info-hub` + `his-console` → health `1.4.0`；管理接口 401/401/200、绑定 `127.0.0.1:10099`、**开发机与 212 → 230:10099 实测均拒绝连接**；summary 真实数据（7 源 / 429 条 / 3 消费方 / 0 问题）；HB 四预设照常、门铃自动重连（`since=4401`）；`ih-verify.py` **41 项 ALL PASS**；审计 `info-hub.stage1-admin-deploy`。登录级七页巡检（浏览器进 HISC 点七页）留作使用方首查。
 
 | # | 步骤（双机） | 说明 |
 |---|---|---|
