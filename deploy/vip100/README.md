@@ -260,6 +260,14 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **回退**：还原 `motianlun/notifier.py.bak-20261220-1102-preUpdatedAt`（快照文件还原与否无妨）。
 - **同日修订 `ih-verify.py`**：原先判源状态看的是不存在的 `error` 键，源变成 `stale` 也会 PASS；改为按 `freshness == ok` 判，journal 里的同步失败若该源现已恢复只记为「已恢复」、不再算未恢复错误。改完当场抓到一次 `expo_feishu` 的飞书内部错误（`code=1254002`，一过性）：用 `POST /api/info/admin/sync` 手动同步一次即恢复，复跑 40 项全过（审计 `info-hub.manual-sync-expo-recover`）。
 
+### 11.6 IH `1.2.0→1.3.0`：预设枚举 `GET /api/info/presets`（2026-12-20 13:07 **已部署**；提交 `31d3368d`）
+
+- **起因**：HIS 建议——HB kiosk「信息流区」预设名是网页手填，加自描述枚举口免手填（HB 侧 `/panel/ih-presets` 代取 + 设置页 datalist 候选，同日上线 `20261220-a4e1335`）。
+- **变更**：只动 `info-hub/server.py`（新路由 `_presets()`）与 `info_hub.py`（`HUB_VERSION` 1.3.0）。按消费方 kind 白名单过滤（不在的「不出现」），管理消费方看全部；只回名字与查询参数，无条目内容、无新端口/无配置变更/无新凭据。
+- **步骤（230）**：备份 `info-hub/{server,info_hub}.py.bak-20261220-0950-prePresets` → `git archive HEAD info-hub | tar -x` → `py_compile` + `--check-config` → 重启 `his-info-hub` → 验证 → 审计 `info-hub.presets-endpoint-deploy`。
+- **验证**：`/health` `version=1.3.0`；`/api/info/presets`（hb 令牌）200、7 预设含 `kind_display_name`（discount_shows（活动）/ home_air（空气）/ home_weather（天气）/ pending_schedule（待办）/ recent_games（游戏）/ recent_shows（活动）/ upcoming_exhibitions（展览））；重启后 HB 门铃自动重连（journal `GET /api/info/events?since=3412`）。
+- **回退**：还原两份 `.bak-20261220-0950-prePresets` → 重启（HB 设置页回到手填输入框，`/panel/ih-presets` 返回空表不报错）。212 随 IH filesync 清单同步（本轮已显式发布，unit disabled 未重启）。
+
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
 ```bash
