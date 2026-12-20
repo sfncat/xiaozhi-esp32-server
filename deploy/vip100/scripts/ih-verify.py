@@ -142,8 +142,9 @@ if isinstance(lst, dict):
 by = {s.get("id") or s.get("source"): s for s in (lst or [])}
 ok(len(by) == EXPECT_SOURCES, "sources = %d" % EXPECT_SOURCES, sorted(by))
 for sid, s in by.items():
-    ok(not s.get("error") and s.get("enabled", True), "source %s ok" % sid,
-       {k: s.get(k) for k in ("status", "ok", "count", "items", "active", "stale", "health_note") if k in s})
+    # freshness ∈ ok / stale（上次失败，沿用旧快照）/ error / never_synced
+    ok(s.get("enabled", True) and s.get("freshness") == "ok", "source %s ok" % sid,
+       {k: s.get(k) for k in ("freshness", "last_error", "age_s", "counts") if k in s})
 
 # ── 2. 预设内容 ─────────────────────────────────────────────────────
 st, w, _ = get("/api/info/preset/home_weather", HB)
@@ -238,15 +239,21 @@ ok(pid != "0" and ("pid=%s," % pid) in ss, "wake：IH(pid %s) → :%s 有 ESTABL
    [l.split()[3] for l in ss.splitlines()[1:]])
 
 j = sh("journalctl", "-u", UNIT, "--since", "-60min", "--no-pager")
-def is_error(line):
+def classify(line):
+    """→ 'error' / 'ok'（出过失败、但该源现已恢复）/ None（无关行）。"""
+    if "sync failed " in line:
+        sid = line.split("sync failed ", 1)[1].split(":", 1)[0].strip()
+        return "ok" if (by.get(sid) or {}).get("freshness") == "ok" else "error"
     if "wake schedule_view:" in line:
-        return "recovered" not in line       # 上游重启后的 recovered 是恢复行，不算错误
-    return any(k in line for k in ("Traceback", "events stream error", "scheduler error",
-                                   "sync failed", "purge failed"))
+        return "ok" if "recovered" in line else "error"     # 上游重启后的 recovered 是恢复行
+    if any(k in line for k in ("Traceback", "events stream error", "scheduler error", "purge failed")):
+        return "error"
+    return None
 
 
-bad = [l for l in j.splitlines() if is_error(l)]
-ok(not bad, "journal 近 60 分钟无错误", bad[:3])
+bad = [l for l in j.splitlines() if classify(l) == "error"]
+blips = [l for l in j.splitlines() if classify(l) == "ok"]
+ok(not bad, "journal 近 60 分钟无未恢复的错误", (bad or blips)[:3])
 
 units = ["his-info-hub", "his-console", "his-feishu-gateway", "his-schedule-view",
          "his-airmonitor-view", "his-dailystack-subscriber"]

@@ -251,6 +251,15 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **回退**：还原四件 `.bak-…-preDoorbell` → `--check-config` → 重启。只想去掉上游订阅：删配置里的 `wake` 节并重启（门铃接口照常，旧消费方不受影响）。快照文件留着无害（旧代码不读它）。
 - **实施记录（2026-12-19）**：提交 `aa6077f9`；备份后缀 `.bak-20261219-2203-preDoorbell`（`info-hub/{server,info_hub}.py`、`motianlun/{notifier,molianlun_rss}.py`、`instances/info-hub/config.json`、`run/info.db` 一致快照）；`git archive HEAD info-hub motianlun` 发布（四个代码文件 sha256 与提交一致，生产 Python 3.12.3 `py_compile` 通过）→ 配置用幂等脚本迁移（结构化 diff 只有上述增量，消费方 / 预设 / 闸门 / fact 只增不减）→ `--check-config` 通过 → 首份快照 78 场（其中 2 场让位速报；价目表未动）→ **22:04:41 重启**。**验证**：`/health` 1.2.0 / production；7 源全 ok；`home_weather`「今天 阴 11~19℃ 降水概率 60%；明天 多云 8~15℃ 降水概率 0%」，`today` / `tomorrow` 整块透传；`home_air` 的 `linkage` 含 `ventilation` / `reasons` / `outdoor_weather` / `temp_suitable` / `comfort_space`；`discount_shows` 20/78、`recent_shows` 13 条全为 `culture_feishu`；语音 `kind=天气` 可答；门铃本机与 `https://ih.669915.xyz` 都 `ready` 即到、30s `ping` 即到（nginx 不缓冲；`X-Accel-Buffering` 是给 nginx 看的内部控制头，客户端侧看不到属正常）；`source=nope` / `kind=nope` / `since=abc` → 400，无令牌 401；IH → 10091 的 wake 连接 ESTABLISHED；调度稳定在空气 15s / 待办 60s；进程 0.3% CPU、31 MB、3 线程；重启以来 journal 无错误；HIS 全族 unit active。**审计** `audit/deploy-audit.log` `info-hub.doorbell-deploy`；`VERSION`=`aa6077f9`。**212 备机**：filesync 已把 `info-hub/`、`motianlun/`、IH 配置与快照文件同步过去（只读核对：212 上 `HUB_VERSION=1.2.0`、7 源 + wake、快照在位），清单未改。**配置迁移脚本已入库**：`deploy/vip100/scripts/ih-migrate-config-1.2.0.py`（部署当时用的是它的 `.tmp` 原稿）；入库版把 `wake` 地址改成从生产配置里 `schedule_view.url` 推导、脚本不再写死地址，对现网配置重跑的输出与现网**逐字节一致**（2026-12-19 23:28 实测）。
 
+### 11.5 摩天轮快照 `updated_at` 只对真变化更新（2026-12-20 11:02 **已部署**；提交 `fd35d59b`）
+
+- **起因**：`1.2.0` 上线后的第一次真跑（2026-12-20 08:10 timer）推送正常（走闸门 `ok / channel=gate`）、快照 80 场，但 IH 一次落了 **77 条 updated**——快照把每个条目的 `updated_at` 都写成本次生成时间，等于「全部演出今天更新」：变更门铃一次响几十下（HomeBrief 当天上午刚接入），IH 预设 `discount_shows`「按更新时间排序」也失去意义。
+- **变更**：只动 `motianlun/notifier.py`——落盘前读上一份快照（`load_previous_snapshot`，同 scope 才算数、损坏当没有），逐场比对（除 `updated_at` 外逐字段相同 = 没变），没变的沿用旧 `updated_at`；输出多一个 `snapshot.changed`。让位裁决变了（`yield_to_feishu` / `feishu_price`）同样算变化。IH 代码不变、不重启任何服务。
+- **步骤**（230）：备份 `motianlun/notifier.py` 与快照文件 → `git archive HEAD info-hub motianlun` → `python3 -m py_compile` → `notifier.py --snapshot-only`（不推、不写价目表）→ 验证 → `audit/deploy-audit.log` `motianlun.updated-at-fix-deploy`。
+- **验证**：`--snapshot-only` rc=0，快照 82 场、`changed=8`，其余 74 场沿用 08:10 的时间；IH 在 11:04:56 的轮询只落 **8 条**事件（1 created + 7 updated），不再是 80 条。
+- **回退**：还原 `motianlun/notifier.py.bak-20261220-1102-preUpdatedAt`（快照文件还原与否无妨）。
+- **同日修订 `ih-verify.py`**：原先判源状态看的是不存在的 `error` 键，源变成 `stale` 也会 PASS；改为按 `freshness == ok` 判，journal 里的同步失败若该源现已恢复只记为「已恢复」、不再算未恢复错误。
+
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
 ```bash
