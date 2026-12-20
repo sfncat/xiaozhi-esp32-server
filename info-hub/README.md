@@ -80,11 +80,12 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 | 路径 | 鉴权 | 用途 |
 |---|---|---|
-| `GET /health` | 公开 | 存活、`version=1.2.0`、`mode=production` |
+| `GET /health` | 公开 | 存活、`version=1.3.0`、`mode=production` |
 | `GET /` | 公开（页面壳） | 通用只读页（数据接口仍需令牌） |
 | `GET /api/info/query?kind=&source=&q=&window=&status=&sort=&order=&limit=` | 消费方令牌 | 统一有上限只读列表 + freshness + truncated |
 | `GET /api/info/preset/{name}` | 消费方令牌 | 配置化预设（`upcoming_exhibitions` / `recent_articles` / `recent_collected`） |
 | `GET /api/info/kinds` | 消费方令牌 | 可见 kind 字段提示/别名/模板 |
+| `GET /api/info/presets` | 消费方令牌 | **预设枚举**（`1.3.0`）：可见预设名 + kind + 查询参数，按 kind 白名单过滤（不在的「不出现」），配置页免手填 |
 | `GET /api/info/sources` | 消费方令牌 | 可见来源新鲜度（非管理方隐藏地址/原始错误） |
 | `GET /api/info/shadow-notices` | 仅管理令牌 | 影子通知意图（兼容只读入口，无副作用） |
 | `GET /api/info/voice/answer?preset=...` | 消费方令牌 | 固定语音只读入口（模板 ≤500 字） |

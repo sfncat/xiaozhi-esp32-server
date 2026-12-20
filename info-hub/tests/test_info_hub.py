@@ -693,6 +693,66 @@ class ServerTests(_ServerBase):
         self.assertIn("BAD_KIND", body)
 
 
+class PresetsEnumerationTests(_ServerBase):
+    """预设枚举 `GET /api/info/presets`（1.3.0）：免手填预设名的自描述口。
+
+    白名单同一授权过滤——kind 不在消费方白名单内的预设「不出现」（不是 403）；
+    管理消费方看全部；只回名字与查询参数，不含任何条目内容。
+    """
+
+    def test_auth_shape_and_admin_sees_all(self):
+        st, body = self._get("/api/info/presets")
+        self.assertEqual(st, 401)
+        self.assertIn("UNAUTHORIZED", body)
+        st, body = self._get("/api/info/presets", TOKENS["HIS_INFO_HB_TOKEN"])
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        by_name = {p["name"]: p for p in data["presets"]}
+        self.assertEqual(set(by_name), {"upcoming_exhibitions", "recent_articles", "recent_collected"})
+        ex = by_name["upcoming_exhibitions"]
+        self.assertEqual(ex["kind"], "exhibition")
+        self.assertEqual(ex["kind_display_name"], "展览")
+        self.assertEqual(ex["window"], "upcoming_14d")
+        self.assertEqual(ex["sort"], "start_at")
+        self.assertEqual(ex["limit"], 20)
+        ra = by_name["recent_articles"]
+        self.assertEqual(ra["time_field"], "published_at")   # point 型 kind 的枚举带 time_field
+        st, body = self._get("/api/info/presets", TOKENS["HIS_INFO_CONSOLE_TOKEN"])
+        self.assertEqual(st, 200)
+        self.assertEqual({p["name"] for p in json.loads(body)["presets"]},
+                         {"upcoming_exhibitions", "recent_articles", "recent_collected"})
+        st, body = self._get("/api/info/presets", TOKENS["HIS_INFO_HB_TOKEN"], method="POST")
+        self.assertEqual(st, 405)
+        self.assertIn("READ_ONLY", body)
+
+    def test_presets_filtered_by_consumer_kinds(self):
+        def mutate(raw):
+            raw["kinds"]["private_note"] = {
+                "display_name": "私人笔记", "required": ["title"],
+                "fields": {}, "time": {"mode": "point", "field": "updated_at"},
+                "default_query": {"window": "all", "sort": "updated_at", "order": "desc", "limit": 20},
+                "voice_template": "{title}", "card_fields": ["title"],
+            }
+            raw["presets"]["private_digest"] = {
+                "kind": "private_note", "window": "all", "sort": "updated_at",
+                "order": "desc", "limit": 5, "status": "active",
+            }
+        self.cfg = make_cfg(self.tmp.name, mutate)
+        self.store = info_hub.InfoStore(self.cfg["db_path"])
+        self.httpd.shutdown()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), hub_server.make_handler(self.cfg, self.store))
+        self.port = self.httpd.server_address[1]
+        self.th = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.th.start()
+        st, body = self._get("/api/info/presets", TOKENS["HIS_INFO_HB_TOKEN"])
+        names = {p["name"] for p in json.loads(body)["presets"]}
+        self.assertNotIn("private_digest", names)            # kind 不在 hb 白名单 → 不出现（非 403）
+        st, body = self._get("/api/info/presets", TOKENS["HIS_INFO_CONSOLE_TOKEN"])
+        names_admin = {p["name"] for p in json.loads(body)["presets"]}
+        self.assertIn("private_digest", names_admin)         # 管理消费方看全部
+
+
 class EventsStreamTests(_ServerBase):
     """变更门铃 `GET /api/info/events`：replay / tail / 白名单 / 游标 / 保活 / 并发上限。"""
 

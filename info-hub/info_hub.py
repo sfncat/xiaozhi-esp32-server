@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-HUB_VERSION = "1.2.0"
+HUB_VERSION = "1.3.0"   # 1.3.0：预设枚举 GET /api/info/presets（2026-12-20，HB 设置页免手填）
 # 门铃事件默认保留 30 天：events 表只服务续传（没有别的读者），空气 15s 一变时约 17 万行/月
 DEFAULT_EVENTS_RETENTION_DAYS = 30
 

@@ -253,6 +253,8 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
                         return self._send(200, query_items(store, cfg, consumer, preset_name=name))
                     if path == "/api/info/kinds":
                         return self._send(200, self._kinds(consumer))
+                    if path == "/api/info/presets":
+                        return self._send(200, self._presets(consumer))
                     if path == "/api/info/sources":
                         return self._send(200, self._sources(consumer))
                     if path == "/api/info/shadow-notices":
@@ -703,6 +705,32 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
                     "time": k.get("time") or {},
                 })
             return {"ok": True, "kinds": out}
+
+        def _presets(self, consumer):
+            """预设枚举（1.3.0）：按消费方 kind 白名单过滤，只回名字与查询参数。
+
+            给展示类消费方的配置页免手填预设名（HomeBrief kiosk 信息流区）；
+            预设的 kind 不在消费方白名单内 → 该预设不出现（与 /preset/{name}
+            的 403 同一授权口径，但枚举是「不出现」不是报错）。不含任何条目内容。
+            """
+            out = []
+            for name, p in (cfg.get("presets") or {}).items():
+                kind = p.get("kind") if isinstance(p, dict) else None
+                if not kind or not consumer.allows_kind(kind):
+                    continue
+                out.append({
+                    "name": name,
+                    "kind": kind,
+                    "kind_display_name": (cfg["kinds"].get(kind) or {}).get("display_name") or kind,
+                    "window": p.get("window"),
+                    "time_field": p.get("time_field"),
+                    "sort": p.get("sort"),
+                    "order": p.get("order"),
+                    "limit": p.get("limit"),
+                    "status": p.get("status"),
+                })
+            out.sort(key=lambda x: x["name"])
+            return {"ok": True, "presets": out}
 
         def _sources(self, consumer):
             items = []
