@@ -258,7 +258,7 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **步骤**（230）：备份 `motianlun/notifier.py` 与快照文件 → `git archive HEAD info-hub motianlun` → `python3 -m py_compile` → `notifier.py --snapshot-only`（不推、不写价目表）→ 验证 → `audit/deploy-audit.log` `motianlun.updated-at-fix-deploy`。
 - **验证**：`--snapshot-only` rc=0，快照 82 场、`changed=8`，其余 74 场沿用 08:10 的时间；IH 在 11:04:56 的轮询只落 **8 条**事件（1 created + 7 updated），不再是 80 条。
 - **回退**：还原 `motianlun/notifier.py.bak-20261220-1102-preUpdatedAt`（快照文件还原与否无妨）。
-- **同日修订 `ih-verify.py`**：原先判源状态看的是不存在的 `error` 键，源变成 `stale` 也会 PASS；改为按 `freshness == ok` 判，journal 里的同步失败若该源现已恢复只记为「已恢复」、不再算未恢复错误。
+- **同日修订 `ih-verify.py`**：原先判源状态看的是不存在的 `error` 键，源变成 `stale` 也会 PASS；改为按 `freshness == ok` 判，journal 里的同步失败若该源现已恢复只记为「已恢复」、不再算未恢复错误。改完当场抓到一次 `expo_feishu` 的飞书内部错误（`code=1254002`，一过性）：用 `POST /api/info/admin/sync` 手动同步一次即恢复，复跑 40 项全过（审计 `info-hub.manual-sync-expo-recover`）。
 
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
