@@ -1,7 +1,7 @@
 # InfoHub 能力说明（对外版）
 
 > 用途：给 HIS 体系内其它组件 / 消费方快速了解 InfoHub **能提供什么、怎么接、边界在哪**，可整份转发。
-> 更新日期：2026-12-19（`1.2.0` 上线版：变更门铃 + 天气 / 摩天轮源）｜ 维护方：HIS 业务侧 ｜ 对接指南：`IH对接指南-消费方-只读查询-2026-12-19.md`（读）、`IH对接指南-生产者-推fact事件-2026-12-18.md`（写）
+> 更新日期：2026-12-20（HomeBrief 接入 + 稳定性承诺）｜ 维护方：HIS 业务侧 ｜ 对接指南：`IH对接指南-消费方-只读查询-2026-12-19.md`（读）、`IH对接指南-生产者-推fact事件-2026-12-18.md`（写）
 > 实现真值：`info-hub/README.md`、`docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md`、`docs/design/InfoHub-fact接入-HIS签认单-2026-12-18.md`
 
 ## 0. 一句话结论
@@ -80,10 +80,12 @@ InfoHub 只有两个受控写路径，**凭据、账本、限流、审计完全�
 
 | 消费方 | 接入方式 | 凭据 |
 |---|---|---|
-| HB 看板 | 一次接入 `/api/info/query` / `preset` / `kinds`，按字段提示通用渲染 `GET /panel/feed` | `HB_INFO_HUB_TOKEN` |
+| **HomeBrief**（家讯，客厅信息屏）——**已接入（2026-12-20）** | `/dashboard` 读预设 `home_air` / `home_weather` / `pending_schedule`；订阅变更门铃 `GET /api/info/events`；kiosk「信息流区」可配任意预设 | `HB_INFO_HUB_TOKEN`（即 IH 的 `hb` 消费方） |
 | 语音 | 插件 `query_info(category?, keyword?)` → `/api/info/voice/answer`，`RESPONSE` 播报 | `HIS_INFO_VOICE_TOKEN` |
 | his-console | 源健康 / 条目两张只读卡 | `HIS_INFO_CONSOLE_TOKEN` |
 | 推送网关 | `config.delivery_gate` → `/api/info/deliver` | `HIS_INFO_DELIVERY_TOKEN` |
+
+**预设名与消费方白名单是对外契约**：已上线的预设不改名、不下线，已登记消费方的白名单只增不减；要变走「变更预告 + 知会 + 过渡期」。已登记消费方名单与承诺全文见对接指南 §11。
 
 四类令牌各自独立、按角色最小化；非管理方令牌无推送能力、看不到源地址与原始错误。令牌从受管环境变量申请，不进代码 / 文档 / 配置库。
 

@@ -27,6 +27,8 @@
 两源各留各的事实：让位给飞书速报的场次也进快照，只是带 `yield_to_feishu=true`，
 裁决规则仍只此一份（`feishu/common.py`），IH 不重算。抓取不完整（上游报错 / 页数耗尽）
 **不落快照**——IH 那边是「完整快照才提交」，半截列表会被当成「其余都下架了」。
+条目的 `updated_at` 是「内容最近一次变化的时间」：和上一份快照逐场比对，没变的沿用旧值——
+否则每天刷新都等于「全部演出今天更新」，IH 的变更门铃会一次响几十下、按更新时间排序也没了意义。
 """
 import datetime as _dt
 import json
@@ -52,7 +54,7 @@ import molianlun_rss as rss                          # noqa: E402
 # 保持 `notifier.normalize_name(...)` 等既有调用点不破。
 __all__ = ["normalize_name", "parse_price", "comparable_price", "should_yield",
            "PriceTable", "motianlun_price", "sort_key", "build_notice",
-           "snapshot_entry", "build_snapshot", "write_snapshot",
+           "snapshot_entry", "build_snapshot", "write_snapshot", "load_previous_snapshot",
            "collect", "main", "SOURCE_FEISHU", "SOURCE_MOTIANLUN"]
 
 CST = _dt.timezone(_dt.timedelta(hours=8))   # 家用时区，与 InfoHub 一致
@@ -206,9 +208,32 @@ def snapshot_entry(show, city_name, low_price, today, generated_at,
     }
 
 
+def load_previous_snapshot(path):
+    """上一份快照（同 scope 才算数）；读不到 / 损坏 / 换了 scope → None，当作首次生成。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            snap = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if isinstance(snap, dict) and snap.get("scope") == SNAPSHOT_SCOPE \
+            and isinstance(snap.get("items"), list):
+        return snap
+    return None
+
+
+def _same_show(old, new):
+    """两份条目除 `updated_at` 外逐字段相同 = 这场演出没变。"""
+    return ({k: v for k, v in old.items() if k != "updated_at"}
+            == {k: v for k, v in new.items() if k != "updated_at"})
+
+
 def build_snapshot(kept, skipped, city="4403", city_name="深圳", weeks=4, low_price=200,
-                   today=None, generated_at=None, price_table=None):
-    """(kept, skipped) → IH 只读快照文档。`items` = 通过筛选的全部演出（含让位的，带标记）。"""
+                   today=None, generated_at=None, price_table=None, previous=None):
+    """(kept, skipped) → IH 只读快照文档。`items` = 通过筛选的全部演出（含让位的，带标记）。
+
+    `previous` = 上一份快照（`load_previous_snapshot` 的结果，可为 None）：内容没变的场次沿用它的
+    `updated_at`；新出现或有变化的用本次 `generated_at`。返回文档里 `changed` = 后者的条数。
+    """
     today = today or rss.datetime.now().date()
     generated_at = generated_at or _dt.datetime.now(CST).isoformat(timespec="seconds")
 
@@ -218,6 +243,8 @@ def build_snapshot(kept, skipped, city="4403", city_name="深圳", weeks=4, low_
         norm = normalize_name(show.get("showName", ""))
         return price_table.get(norm, SOURCE_FEISHU) if norm else None
 
+    prev_by_id = {str(old["id"]): old for old in (previous or {}).get("items", [])
+                 if isinstance(old, dict) and old.get("id")}
     items = []
     for shows, yielded in ((kept, False), (skipped, True)):
         for s in shows:
@@ -225,6 +252,13 @@ def build_snapshot(kept, skipped, city="4403", city_name="深圳", weeks=4, low_
                                    yielded=yielded, feishu_price=theirs(s))
             if entry["id"] and entry["title"]:   # IH 要求 id/title 必填，缺的进不去
                 items.append(entry)
+    changed = 0
+    for entry in items:
+        old = prev_by_id.get(entry["id"])
+        if old and old.get("updated_at") and _same_show(old, entry):
+            entry["updated_at"] = old["updated_at"]   # 没变就沿用，别假装「今天更新」
+        else:
+            changed += 1
     return {
         "v": SNAPSHOT_VERSION,
         "source": "motianlun",
@@ -236,6 +270,7 @@ def build_snapshot(kept, skipped, city="4403", city_name="深圳", weeks=4, low_
         "low_price": low_price,
         "kept": len(kept),
         "skipped_dedup": len(skipped),
+        "changed": changed,          # 新出现或有变化的条数；其余沿用上一份的 updated_at
         "items": items,
     }
 
@@ -355,9 +390,11 @@ def main(argv=None):
     if args.push or args.snapshot_only:
         if report.get("complete", True):
             snap = build_snapshot(kept, skipped, city=args.city, city_name=args.city_name,
-                                  weeks=args.weeks, low_price=args.low_price, price_table=table)
+                                  weeks=args.weeks, low_price=args.low_price, price_table=table,
+                                  previous=load_previous_snapshot(snapshot_path))
             write_snapshot(snapshot_path, snap)
-            snapshot_info = {"path": snapshot_path, "items": len(snap["items"])}
+            snapshot_info = {"path": snapshot_path, "items": len(snap["items"]),
+                             "changed": snap["changed"]}
         else:
             snapshot_info = {"path": snapshot_path, "skipped": "incomplete_fetch",
                              "fetched": report.get("fetched")}

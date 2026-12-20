@@ -491,6 +491,77 @@ def test_build_snapshot_keeps_yielded_with_flag_and_feishu_price(tmp_path):
     assert broken["items"] == []
 
 
+def test_build_snapshot_carries_updated_at_for_unchanged_shows(tmp_path):
+    """`updated_at` = 内容最近一次变化的时间：没变的沿用上一份，变了 / 新出现的才是本次时间。
+
+    背景：2026-12-20 08:10 首次真跑后 IH 一次落了 77 条 updated——每天刷新都等于「全部演出
+    今天更新」，门铃一次响几十下、按更新时间排序也失去意义。
+    """
+    first = mt.build_snapshot([_show("s1", "演出甲", price=99), _show("s2", "演出乙", price=120)], [],
+                              today=TODAY, generated_at="2026-12-19T08:10:00+08:00")
+    assert first["changed"] == 2
+    assert {i["id"]: i["updated_at"] for i in first["items"]} == {
+        "s1": "2026-12-19T08:10:00+08:00", "s2": "2026-12-19T08:10:00+08:00"}
+
+    # 第二天：甲没变；乙降价；丙新出现
+    second = mt.build_snapshot([_show("s1", "演出甲", price=99), _show("s2", "演出乙", price=100),
+                                _show("s3", "演出丙", price=80)], [],
+                               today=TODAY, generated_at="2026-12-20T08:10:00+08:00", previous=first)
+    by_id = {i["id"]: i for i in second["items"]}
+    assert by_id["s1"]["updated_at"] == "2026-12-19T08:10:00+08:00", "没变的沿用旧值"
+    assert by_id["s2"]["updated_at"] == "2026-12-20T08:10:00+08:00", "降过价 = 有变化"
+    assert by_id["s3"]["updated_at"] == "2026-12-20T08:10:00+08:00", "新出现的用本次时间"
+    assert second["changed"] == 2
+    # 沿用会一路传下去（第三天全没变 → changed=0，时间仍是各自最后一次变化的那天）
+    third = mt.build_snapshot([_show("s1", "演出甲", price=99), _show("s2", "演出乙", price=100),
+                               _show("s3", "演出丙", price=80)], [],
+                              today=TODAY, generated_at="2026-12-21T08:10:00+08:00", previous=second)
+    assert third["changed"] == 0
+    assert {i["id"]: i["updated_at"] for i in third["items"]} == {
+        "s1": "2026-12-19T08:10:00+08:00", "s2": "2026-12-20T08:10:00+08:00",
+        "s3": "2026-12-20T08:10:00+08:00"}
+    # 让位结果变了（裁决变化）也算变化
+    table = mt.PriceTable(str(tmp_path / "prices.json"))
+    table.put(mt.normalize_name("演出甲"), 50, "feishu-culture")
+    fourth = mt.build_snapshot([], [_show("s1", "演出甲", price=99)], [],
+                               today=TODAY, generated_at="2026-12-22T08:10:00+08:00",
+                               price_table=table, previous=third)
+    assert fourth["changed"] == 1 and fourth["items"][0]["yield_to_feishu"] is True
+
+def test_load_previous_snapshot_ignores_missing_broken_or_foreign(tmp_path):
+    p = tmp_path / "shows-snapshot.json"
+    assert mt.load_previous_snapshot(str(p)) is None, "还没有快照 = 首次生成"
+    p.write_text("{not json", encoding="utf-8")
+    assert mt.load_previous_snapshot(str(p)) is None, "损坏的当没有，不中断本次"
+    p.write_text(json.dumps({"scope": "other:thing", "items": []}), encoding="utf-8")
+    assert mt.load_previous_snapshot(str(p)) is None, "换了 scope 的不算上一份"
+    p.write_text(json.dumps({"scope": mt.SNAPSHOT_SCOPE, "items": [{"id": "s1"}]}), encoding="utf-8")
+    assert mt.load_previous_snapshot(str(p)) == {"scope": mt.SNAPSHOT_SCOPE, "items": [{"id": "s1"}]}
+
+def test_main_reuses_previous_snapshot_file_for_updated_at(tmp_path, monkeypatch):
+    """真跑时比对的是磁盘上的上一份快照（不是内存里的），并在输出里报 changed。"""
+    monkeypatch.setattr(mt, "collect", lambda **kw: ([_show("s1", "演出甲", price=99)], []))
+    cfg = _notice_cfg(tmp_path)
+    snap = tmp_path / "run" / "shows-snapshot.json"
+    prices = tmp_path / "run" / "show-prices.json"
+    rc = mt.main(["--snapshot-only", "--notice-config", cfg, "--prices", str(prices)])
+    assert rc == 0
+    t1 = json.loads(snap.read_text(encoding="utf-8"))["items"][0]["updated_at"]
+    rc = mt.main(["--snapshot-only", "--notice-config", cfg, "--prices", str(prices)])
+    assert rc == 0
+    doc = json.loads(snap.read_text(encoding="utf-8"))
+    assert doc["items"][0]["updated_at"] == t1 and doc["changed"] == 0, "两秒内连跑两次：第二次没有变化"
+    # 让位裁决变了（价目表里出现更便宜的飞书价）→ 这一条算变化
+    table = mt.PriceTable(str(prices))
+    table.put(mt.normalize_name("演出甲"), 50, "feishu-culture")
+    table.save()
+    monkeypatch.setattr(mt, "collect", lambda **kw: ([], [_show("s1", "演出甲", price=99)]))
+    rc = mt.main(["--snapshot-only", "--notice-config", cfg, "--prices", str(prices)])
+    assert rc == 0
+    doc = json.loads(snap.read_text(encoding="utf-8"))
+    assert doc["changed"] == 1 and doc["items"][0]["yield_to_feishu"] is True
+    assert doc["items"][0]["updated_at"] >= t1
+
 def test_snapshot_written_on_push_or_snapshot_only_not_on_dry_run(tmp_path, monkeypatch):
     import feishu_gateway.notifier as outlet
 

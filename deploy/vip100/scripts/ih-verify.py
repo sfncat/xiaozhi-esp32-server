@@ -13,6 +13,10 @@
     SSE_SECONDS      门铃观察窗口（秒），默认 40——要跨过一个 30s 心跳
     EXPECT_SOURCES   期望的源数，默认 7
 
+脚本不在生产机的 runspace 里（那里只有发布出来的服务目录）：从仓库拷到临时目录再跑，跑完删掉——
+    scp deploy/vip100/scripts/ih-verify.py <vip>:/tmp/ih-verify/ && ssh <vip> \
+      "sudo bash -c 'set -a; . /etc/his-info-hub.env; set +a; python3 /tmp/ih-verify/ih-verify.py'; rm -rf /tmp/ih-verify"
+
 退出码：全部通过 0，否则 1。覆盖面对应 deploy/vip100/README.md §11.4「验证」。
 """
 import http.client
@@ -175,6 +179,12 @@ st, ps, _ = get("/api/info/preset/pending_schedule", HB)
 ok(st == 200 and isinstance(ps.get("latest_seq"), int), "pending_schedule + latest_seq",
    (len(ps.get("items", [])), ps.get("latest_seq")))
 latest = ps.get("latest_seq", 0)
+# 已登记消费方（HomeBrief 要求单 §1 第 4 项）点名的另外两个预设：在、且来源归属不变
+for name, source in (("upcoming_exhibitions", "expo_feishu"), ("recent_games", "games_feishu")):
+    st, ex, _ = get("/api/info/preset/" + name, HB)
+    ex_items = ex.get("items", []) if isinstance(ex, dict) else []
+    ok(st == 200 and ex_items and all(i["source"] == source for i in ex_items),
+       "%s 全部来自 %s" % (name, source), len(ex_items))
 
 for label, path in (("voice home_weather", "/api/info/voice/answer?preset=home_weather"),
                     ("voice kind=天气（别名）", "/api/info/voice/answer?kind=%E5%A4%A9%E6%B0%94")):

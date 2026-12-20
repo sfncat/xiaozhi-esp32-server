@@ -130,6 +130,71 @@ class ConfigTests(unittest.TestCase):
                 self.assertIn(needle, str(ctx.exception))
 
 
+class RegisteredConsumerContractTests(unittest.TestCase):
+    """已登记消费方依赖的预设与白名单是对外契约（首个终端消费方 HomeBrief，2026-12-20）。
+
+    改名 / 下线 / 换 kind 或 source / 收窄 hb 白名单，在这里先红——要改先走对接指南
+    「已登记消费方与稳定性承诺」的变更流程（登记预告 + 知会 + 过渡期），再改这张表。
+    """
+
+    # 预设名 → (kind, 显式 source；None = 该 kind 的全部源)
+    HOMEBRIEF_PRESETS = {
+        "home_air": ("air", None),
+        "pending_schedule": ("schedule", None),
+        "home_weather": ("weather", None),
+        "upcoming_exhibitions": ("exhibition", None),
+        "recent_shows": ("show", "culture_feishu"),
+        "recent_games": ("game", None),
+        "discount_shows": ("show", "shows_motianlun"),
+    }
+
+    @staticmethod
+    def _real_cfg():
+        return info_hub.load_config(str(HUB_DIR / "config.real-sources.example.json"))
+
+    def test_real_sources_example_is_valid(self):
+        cfg = self._real_cfg()
+        self.assertEqual(cfg["server"]["events_retention_days"], 30)
+        self.assertEqual(set(c["name"] for c in cfg["consumers"]), {"hb", "voice", "console"})
+
+    def test_homebrief_presets_exist_with_stable_kind_and_source(self):
+        cfg = self._real_cfg()
+        hb = next(c for c in cfg["consumers"] if c["name"] == "hb")
+        for name, (kind, source) in self.HOMEBRIEF_PRESETS.items():
+            with self.subTest(preset=name):
+                p = cfg["presets"].get(name)
+                self.assertIsNotNone(p, "预设 %s 被改名或下线：HomeBrief 展示在用" % name)
+                self.assertEqual(p["kind"], kind, "预设 %s 换了 kind" % name)
+                self.assertEqual(p.get("source"), source, "预设 %s 换了 source 归属" % name)
+                self.assertIn(kind, hb["kinds"], "hb 看不到 kind=%s" % kind)
+                if source:
+                    self.assertIn(source, hb["sources"], "hb 看不到 source=%s" % source)
+
+    def test_homebrief_attribute_visibility(self):
+        """`attributes`（全部属性）必须在 hb 的 fields 里：开窗角标 linkage 与天气 today/tomorrow 都靠它。
+
+        收窄成逐个 `attributes.xxx` 也能过这条的话，新增属性（如 linkage 里的新字段）会静默消失——
+        所以这里要求的就是 `attributes` 本身。
+        """
+        cfg = self._real_cfg()
+        hb = next(c for c in cfg["consumers"] if c["name"] == "hb")
+        self.assertIn("attributes", hb["fields"])
+        for sid in ("air_view", "weather_view", "schedule_view"):
+            self.assertIn(sid, hb["sources"], "hb 看不到 source=%s" % sid)
+        # 真用 hb 的白名单过一遍：空气联动 / 今明天气都要原样可见
+        consumer = info_hub.Consumer(cfg, hb, hb["token_env"])
+        air = consumer.filter_item({"id": "bedroom", "title": "卧室空气", "summary": "",
+                                     "attributes": {"room": "bedroom", "co2": 600,
+                                                    "linkage": {"ventilation": "discouraged",
+                                                                "outdoor_weather": {"temperature": 10.0}}}})
+        self.assertEqual(air["attributes"]["linkage"]["ventilation"], "discouraged")
+        self.assertIn("outdoor_weather", air["attributes"]["linkage"])
+        weather = consumer.filter_item({"id": "forecast", "title": "天气预报", "summary": "",
+                                        "attributes": {"today": {"precip_mm": 0.0}, "tomorrow": {"high": 15}}})
+        self.assertEqual(weather["attributes"]["today"], {"precip_mm": 0.0})
+        self.assertEqual(weather["attributes"]["tomorrow"], {"high": 15})
+
+
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

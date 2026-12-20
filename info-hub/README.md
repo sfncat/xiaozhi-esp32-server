@@ -2,7 +2,7 @@
 
 > **定位：正式生产（2026-12-18 转正）。** 统一查询 + 受控投递闸门；四路通知推送（展览/速报/游戏/摩天轮）已全量接管、走唯一出口 `notifier.publish()`；服务 `mode=ha`，随 VIP 在 230/212 双机启停。
 > 七路真实源在线（飞书展览/活动/游戏 + AirMonitor 空气 + schedule-view + 天气预报 + 摩天轮折扣演出；样例源已下线）。查询侧是只读列表契约（无游标分页/`delta`）+ **变更门铃** `GET /api/info/events`（SSE，帧只当闹钟、内容回拉快照）；**通知投递闸门已全量接管四路推送**（独立令牌 `POST /api/info/deliver`，内容指纹去重 + 唯一出口 `notifier.publish()`）；**fact 事件接入已上线真发**（`POST /api/info/fact`，2026-12-18 签认契约，首批 route50 netwatch）。
-> **`1.2.0`（2026-12-19 22:04 已上线生产，提交 `aa6077f9`）**：变更门铃 + 上游变更订阅（`source.wake`，待办秒级跟进）+ 新增两路真实源——`weather_view`（天气预报，读空气视图 `/api/weather`）与 `shows_motianlun`（摩天轮折扣演出，读 `motianlun/notifier.py` 落的快照）——共七路；空气条目 `attributes.linkage` 原样透传（开窗高亮 / reasons / 室外天气角标）。
+> **`1.2.0`（2026-12-19 22:04 已上线生产，提交 `aa6077f9`）**：变更门铃 + 上游变更订阅（`source.wake`，待办秒级跟进）+ 新增两路真实源——`weather_view`（天气预报，读空气视图 `/api/weather`）与 `shows_motianlun`（摩天轮折扣演出，读 `motianlun/notifier.py` 落的快照）——共七路；空气条目 `attributes.linkage` 原样透传（开窗高亮 / reasons / 室外天气角标）。**首个终端消费方 HomeBrief 于 2026-12-20 接入**（`/dashboard` 数据 + 变更门铃）；预设名与消费方白名单从此是对外契约——已登记消费方、稳定性承诺与确认记录见对接指南 §11，纪律见 §5 第 9 条。
 > SQLite 是局部物化/查询索引 + 投递账本 + 源水位，**恢复点由 HA datasync 管理**（不 rsync 活库/WAL）；长期汇总层落点仍是首期边界外的待拍板项。
 > 纯 Python 标准库（无第三方依赖、无 Node/前端构建）。入 HA 的运维步骤见 `docs/design/InfoHub入HA纳管交接单-2026-12-18.md`。
 
@@ -140,6 +140,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 6. **权限默认拒绝**：非管理消费方必须显式 source/kind/字段白名单；查询/预设/kinds/sources/voice 同一授权过滤；`sources` 对非管理方不返回地址/凭据引用/原始错误。
 7. **范围边界**：查询侧不做游标分页/`delta`/跨源比价；变更只走**门铃**（SSE 帧只当闹钟——不当数据、不冒充可重放事件流；上游 `wake` 订阅同理，帧一到只拉快照）；fact 接入**已上线真发**（2026-12-18 签认契约，见上表；入口 `ih.669915.xyz`，首批 route50 netwatch；HA 侧 G3 切换演练待做）。fact 与 notice 闸门完全独立：**fact 入库不触发 `notifier.publish()`、不产生 HB 卡片**；扩 type 走双仓评审。通知切流与 HA 生产化已完成（2026-12-18）；SQLite 恢复/断电两阶段演练见交接单，未做前不宣称 exactly-once（见设计文档 §6）。
 8. **测试**：任何行为改动补离线用例；提交前跑 `info-hub/tests` 与根仓 `main/xiaozhi-server` 基线；文档/索引/`PROJECT_STATUS.md` 同批更新。
+9. **预设名与消费方白名单是对外契约**（2026-12-20，首个终端消费方 HomeBrief 接入后定）：已上线预设不改名、不下线、不改 kind / source 归属；已登记消费方的白名单只增不减。要改先走对接指南 §11 的流程（变更预告 + 知会 + 过渡期）；新增 kind / source / 预设时同批更新对接指南的预设表并点名已登记消费方。`RegisteredConsumerContractTests` 拦改名 / 下线 / 收窄——要改那张表，先改对接指南。
 
 ## 6. 尚未实现（后续阶段，按设计文档另批）
 

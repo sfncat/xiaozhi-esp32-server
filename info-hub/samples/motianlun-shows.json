@@ -9,6 +9,7 @@
  "low_price": 200,
  "kept": 3,
  "skipped_dedup": 1,
+ "changed": 4,
  "items": [
   {
    "id": "6001",

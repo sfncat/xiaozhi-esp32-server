@@ -91,6 +91,7 @@
 
 - **两源各留各的事实**：让位给飞书速报的场次也进快照，只带 `yield_to_feishu=true` + `feishu_price`；「谁便宜谁做主」的规则仍只 `feishu/common.py` 一份，IH 不重算。
 - **抓取不完整不落快照**：上游报错 / 页数耗尽（`MotianlunClient.last_complete=False`）时跳过——IH 那边是「完整快照才提交」，半截列表会被当成「其余都下架了」。dry-run 一律不写（与价目表同一口径）。
+- **`updated_at` 是「内容最近一次变化的时间」**（2026-12-20 起）：落盘前和上一份快照逐场比对（`load_previous_snapshot`，同 scope 才算数），没变的沿用旧值，新出现或有变化的才是本次生成时间；输出里的 `snapshot.changed` 就是后者的条数。背景：首次真跑（2026-12-20 08:10）后 IH 一次落了 77 条 updated——每天刷新都等于「全部演出今天更新」，门铃一次响几十下、IH 预设「按更新时间排序」也没了意义。让位裁决变了（`yield_to_feishu` / `feishu_price`）同样算变化。
 - **字段在这里预整形**（IH 的声明式 mapping 只会按路径取字段）：`date_text` / `venue` / `price`（显示文本）/ `min_price` / `discount` / `yield_to_feishu` / `feishu_price` / `tags` / `url`；`expires_at` = 场次结束日 23:59:59，IH 的 active 查询据此滤掉已结束的场。改字段名要同步改 `info-hub/config.real-sources.example.json` 的 mapping 与 `info-hub/samples/motianlun-shows.json`。
 
 ## 开发纪律
