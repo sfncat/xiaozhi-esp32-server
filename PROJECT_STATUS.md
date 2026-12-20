@@ -3,7 +3,7 @@ project: HomeInfoServer
 path: /home/kali/workspace/homeinfoserver
 status: active
 owner_ai:
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 ## 下个会话开工（2026-12-18 交接）
@@ -12,6 +12,7 @@ updated: 2026-12-19
 
 ### 当前线上状态（230 / vip100；InfoHub 已转正，正式生产 + HA 纳管）
 
+- **（2026-12-20）信息中心重构：方案拍板 + 任务分解建立（仅文档，实施未开工）**：用户对四项取舍拍板（内核保留外围重组 / 读·送令牌可页面签发 / 四路推送迁入 IH / 视图改主动送），方案见 [HIS信息中心重构方案-2026-12-20.md](./docs/design/HIS信息中心重构方案-2026-12-20.md)；评审已归档 `docs/design/history/`（P1 修正全部吸收进分解，含「摩天轮阶段 3 不停旧通知」「首版砍字段映射向导与规则 DSL」等 12 条差异表）。实施分解见 [HIS信息中心重构-任务分解-2026-12-20.md](./docs/design/HIS信息中心重构-任务分解-2026-12-20.md)：R1.1–R5.3 / 门槛 G1–G5 / 现状锚点 / 顺带修缺陷清单；只留三件待确认（管理端口编号 / 送数据入口放行登记 / 阶段 5 做不做）。
 - **（2026-12-20）HB 正式消费 IH**：HomeBrief panel `20261220-d40f7ff` 09:40 起以 `HB_DASH_SOURCE=ih` 上线——`/dashboard` 的天气 / 空气 / 待办改读 IH 预设 `home_air` / `home_weather` / `pending_schedule`，并订阅变更门铃（hb 令牌、无过滤、1 条长连接）；`/health.upstreams.info_hub` = ok。HB 的《IH 消费方要求单》四项要求 HIS 侧实测全部成立并已确认；**预设名与消费方白名单从此是对外契约**（对接指南 §11 + 用例 `RegisteredConsumerContractTests`）。摩天轮快照 `updated_at` 当日修正并发布（只对真有变化的场次记更新）。IH 本体仍是 `1.2.0`（`aa6077f9`），无错误日志。
 - **（2026-12-19 22:04）InfoHub `1.2.0` 已上线（提交 `aa6077f9`）**：变更门铃 `GET /api/info/events`（SSE，帧只当闹钟，可按 `source` / `kind` 过滤）+ 待办上游订阅（秒级）+ 空气 `linkage` 透传 + 两路新源（天气预报 `weather_view`、摩天轮折扣演出 `shows_motianlun`），共七路；生产配置用幂等脚本迁移（只增不减）、无新凭据 / 端口 / unit；7 源全 ok、门铃本机与对外域名实测通过、212 备机已同步。备份 `.bak-20261219-2203-preDoorbell`，审计 `info-hub.doorbell-deploy`，细节见 `deploy/vip100/README.md` §11.4。
 - **（2026-12-18）InfoHub 转正 + 进 HA（已结束）**：服务身份去 pilot（`HUB_VERSION=1.0.0`、`/health mode=production`、unit Description 改 production），**10:42 已部署到 vip100（230）并验证 `/health`=1.0.0/production、五源全 ok、闸门 ids=4、消费方全 active**（提交 `baafd254`/`2949a69f`，审计 `deploy-audit.log` 10:42 条）；registry 第 30 行 `mode=ha`、端口备注改生产口径、两机 unit disabled、212 五样种子齐、sync state fresh、网关 drop-in 加 `Wants/After=his-info-hub`。**职责边界：业务侧只管 vip100；备机同步归 HA filesync/datasync（登记见转正收尾交接单 §2，同步清单模板 `deploy/vip100/sync/his-info-hub.env`），业务侧不直接 scp 212**。切换演练 / SQLite 恢复 / 断电两阶段由 HA 统一管理，业务侧不介入，未做前不宣称 exactly-once。
@@ -19,7 +20,7 @@ updated: 2026-12-19
 - **工作副本**：`workspace/homeinfoserver`（分支 `my_version`）与 `workspace/HomeBrief`（`main`）生产改动均已提交推送；生产改动均有备份 + 审计。本地试点进程已停，生产在 230（双机 212 待命）。
 - **InfoHub**：`his-info-hub.service` active，`127.0.0.1:10098`，**2026-12-18 18:3x 起 1.1.0**（fact 事件接入已上线：`POST /api/info/fact` on + `GET /api/info/facts`；入口 `https://ih.669915.xyz`＝InfoHub 统一对外域名（registry `upstream=127.0.0.1` loopback 代理 + 泛证书，备机拒收 502 实测）；`HIS_INFO_FACT_NETWATCH` 已注入 230 env。**fact 真发已激活（用户 20:4x 拍板提前真发，G2 影子提前终止）**：route50 通道 on、watchdog cron `*/3` 每轮 flush；**G1 双侧完成**（network 隔离实例六类注入 + HIS 生产端六类注入：replay→duplicate、乱序恢复先于开启、400/409→quarantine、断网退避→到期同 id 补发、幽灵对账 replay→accepted）；**G3 HA 切换演练（含 InfoHub 自身 E1/E2）待做，放行批准人=用户**）；**2026-12-17 18:5x 起只用真实只读源**（样例源已下线、旧 DB 备份保留；commit `f970f901`）：`expo_feishu`（158 条）、`culture_feishu`（21 条，15 未过期）、`games_feishu`（173 条）、`air_pilot`（1 条）、`schedule_pilot`（0 条），**5/5 ok**。四路通知闸门 on。**已纳管 mode=ha，212 有副本随 VIP 启停**（212 env 的 fact 令牌双写归 HA 运维；未写前备机侧 fact 请求 401，无副作用）。
 - **HB**：`https://hb.669915.xyz/pilot/feed`（数据 `/panel/feed`）通用只读列表，`/health` 含 `info_hub=ok`；生产实测 `?kind=展览` `ok 20/131`、`?kind=游戏` `ok 20/173` 均为真实数据；旧 `/dashboard`、`/kiosk`、Pi 路径未改。
-- **his-console**：`https://his.669915.xyz/`，15 资源 / 0 配置问题 active；InfoHub 健康卡 + 条目卡读同一实例（真实源 5/5、条目随真实源刷新）；侧栏「设置 → 修改管理口令」已上线。**登录口令已由用户要求重置并验证；口令不写仓库**，凭据在 `/etc/his-console.env`（初始 hash）与页面改密后的 `instances/his-console/console_password.json`（600 override）；改密审计 `instances/his-console/state/console-audit.log`。
+- **his-console**：`https://his.669915.xyz/`，**27 资源 / 6 组、写已放行（2026-12-19，`allow_write=true`）**；InfoHub 健康卡 + 条目卡读同一实例（真实源 5/5、条目随真实源刷新）；侧栏「设置 → 修改管理口令」已上线。**登录口令已由用户要求重置并验证；口令不写仓库**，凭据在 `/etc/his-console.env`（初始 hash）与页面改密后的 `instances/his-console/console_password.json`（600 override）；改密审计 `instances/his-console/state/console-audit.log`。
 - **语音**：230 voiceserver 已启用 `get_weather` + `query_info`；生产 WS 实测「查一下卧室空气」→ ASR→`query_info`→真实读数（CO2/PM2.5/温度/等级/建议）；InfoHub 固定语音入口实测**展览（131 条 total）/活动（15）/游戏（173）/空气**均返回真实数据；「最近有什么展览」生产 WS 未在本轮重跑（1.7B 省略式/误触发限制仍未解决）。**未改 `airmonitor-base-prompt.txt`**。
 - **备份/回退/审计**：`deploy/vip100/README.md` §11/§11.1/§11.2 有每层备份名与回退命令；总审计 `/home/kali/runspace/homeinfoserver/audit/deploy-audit.log`。关键备份：InfoHub 18:5x 切真实源 `/home/kali/info-hub-backup-20261217-preFeishuSources.tgz` + 代码 `*.bak-20261217-preFeishuSources` + `config.json.bak-20261217-preFeishuSources` + `run/info.db.bak-20261217-preFeishuSources` + `/etc/his-info-hub.env.bak-20261217-preFeishuSources`；17:0x 旧备份 `/home/kali/info-hub-backup-20261217-preRealSources.tgz` + `*.bak-20261217-preRealSources`；console `*.bak-20261217-pre{InfoHub,ItemsCard,PasswordUI}`；HB `/home/kali/hb-backup-20261217-preInfoFeed.tgz`；voice `.config.yaml.bak-20261217-preInfoHub`。
 
@@ -32,7 +33,7 @@ updated: 2026-12-19
 - **生产测试实例当前只有真实数据**：展览 158 条 / 活动速报 21 条（15 未过期）/ 游戏全表 173 条 / 空气 1 条 / 待办 pending 0 条；样例源只保留在示例配置与离线测试中（230 已下线）。`culture_feishu` 来自飞书「活动速报」docx（格式变化会拒收保旧标 stale）；`games_feishu` 是全表权威快照（移除条目会 tombstone）；`expo_feishu` 全量分页 + total 不一致整批拒收。
 - `query_info` 部署在 230 语音 drop-in 的 `HIS_INFO_VOICE_TOKEN`；`Intent.function_call.functions` 是整体替换不是追加。
 - his-console 改密后**旧会话立即撤销**（`state/session-revoked-at` + 会话 `iat`），并给当前会话换发新令牌；如需强制退出也可重启 `his-console` 或轮换 `HIS_CONSOLE_SESSION_SECRET`。页面改密写 `console_password.json` 覆盖 env hash，回退时删该文件。
-- his-console 的**业务写仍全部关闭**（`console.allow_write=false`）；写动作的二次确认 / 操作审计 / unknown 告警框架已就位但**尚未放行任何生产写**（B4–B6 待 D2/D3 与 HA 执行边界）。
+- his-console 生产**写已放行**（2026-12-19，`allow_write=true`，提交 `8d795ea3`/`076fa40f`）：订阅=手动拉取、接入=IH 手动同步、运行=视图重启 + 配置发布/回滚、推送=手动推 4 源 + 重推积压；所有写动作仍走二次确认 + 操作 ID 审计。**真推、outbox 重放、高影响配置未开放**（E1/E2 另评）。
 
 ### 需要用户拍板 / 提供（挡后续）
 
