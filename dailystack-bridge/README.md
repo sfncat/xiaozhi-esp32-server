@@ -202,7 +202,32 @@ DB_PLAN 里「待办 / 记录」两类语义不同，DS 1.9.6 起可分开订阅
 其余为 `todo` 且 `done=(状态=="已完成")`；待买 `是否已买=="已买"` → `bought=true`。
 删除事件 `deleted=true` 且无 `payload`，消费方按 `record_id`  tombstone 处理。
 
-## 4. 开发纪律
+## 4. 待办写回服务（`write_server.py`）
+
+> 跨项目闭环：HB kiosk「已办」→ panel 代理 → 本服务 → DailyStack。
+> **不塞进 schedule-view**（只读、不持 DS 凭据）；写回只走持有 DS 令牌的 bridge 侧。
+> 契约与部署前置见 `docs/design/需求单/15-homebrief-待办写回闭环.md`。
+
+- **端点**：`POST /api/todo/done`，Bearer `HIS_TODO_WRITE_TOKEN`，body `{"id": "<DS recordId>"}`
+  → `200 {ok,id,rev,seq,outcome}`；`401` 令牌错 / `503` 令牌未配置（fail-closed）/ `400` id 非法 /
+  `404` 不存在或不是待办 / `409` 版本抢先 / `502` 上游异常。
+- **两个令牌分开**：`HIS_TODO_WRITE_TOKEN` = HB panel 入站鉴权（同值给 HB）；
+  `HIS_DAILYSTACK_WRITE_TOKEN` = 新换发的 DS 写令牌（scope 含 DB_PLAN 的 `write` + `read`）。
+  **现役 `HIS_DAILYSTACK_TOKEN` 是只读的，不能用来写**。
+- **安全写回**：先 `/api/sync/pull`（`kind=todo`）扫出该 recordId 当前 rev，带 `baseRev` 调
+  `/api/db/updateRecord`；抢先被改 → 409 入 DS `conflicts` 表，**不覆盖手机修改**。
+  独立 `deviceId`（默认 `his-todo-writeback`），不冒充 `legacy-web`。已 `已完成` → 幂等 200，不写。
+- **写完触发本地 pull**：只写 B6 控制文件 `run/pull-request.json`（新 nonce），
+  常驻订阅器在既有 `_poll_lock` 串行路径落盘，**不另起进程写 events.jsonl**。
+- **审计**：`run/write-audit.log`（时间 / 来源 / id / 结果，失败也记，禁 `/tmp`）。
+- **配置**：与订阅器**共用同一份 `config.json`**（同 `run/` 目录，控制文件才互通）；
+  写回键见 `config.example.json`（`write_bind`/`write_port` 默认 `127.0.0.1:10101`、
+  `write_token_env`/`ds_token_env`/`write_device_id`/`write_audit_log`）。令牌不进配置。
+- **运行**：`python3 write_server.py --config /path/to/config.json --check-config` 校验；
+  常驻用 `systemd/his-todo-write.service`（HA 双机 disabled，随 VIP 启停，部署件在 `deploy/vip100/`）。
+- **单测**：`tests/test_write_server.py`（假 client，不联网、不碰令牌）；跑法见 §5。
+
+## 5. 开发纪律
 
 - **不改 DailyStack**：它是唯一数据源，订阅语义完全靠它的 `seq` 游标；要加字段先在契约页改。
 - **零依赖**：标准库 + `python3`；不建 venv、不 `pip install`。
@@ -223,5 +248,6 @@ DB_PLAN 里「待办 / 记录」两类语义不同，DS 1.9.6 起可分开订阅
 - **写审计**：`poll` 成功/失败都记到持久路径；`--dry-run` / `--status` 不写。SSE 生命周期事件也记。
 - **新增归一化逻辑必须配离线用例**：`tests/` 用假 client，不联网、不碰真实 token。
   跑法：`cd main/xiaozhi-server && .venv/bin/python -m pytest ../../dailystack-bridge/tests -q`。
-  离线用例分三层：`test_subscriber.py`（归一化与位点）、`test_sse.py`（帧解析与 worker 状态机）、
-  `test_e2e_sse.py`（起 DS **隔离实例**跑真实推送；找不到 DailyStack 源码时自动 skip）。
+  离线用例分四层：`test_subscriber.py`（归一化与位点）、`test_sse.py`（帧解析与 worker 状态机）、
+  `test_e2e_sse.py`（起 DS **隔离实例**跑真实推送；找不到 DailyStack 源码时自动 skip）、
+  `test_write_server.py`（写回鉴权/幂等/409/pull 触发，假 client）。

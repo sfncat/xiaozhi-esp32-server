@@ -41,6 +41,7 @@
 | `12-homebrief-撤除DailyStack直连.md` | homebrief panel / `10060` | **P1** | H-11 / H-12 / H-13 | 撤除 DailyStack 直连死代码（`DailyStackClient` / `map_todo` / `HB_DAILYSTACK_*` 常量 / 前端 labels / README 文档行）；**无前置、可立即撤**（该直连从未通过，屏上待办一直是 null，撤除零风险）；AirMonitor 那条**是活的** → 本单不撤，按 **14 号单**走 |
 | `13-framestory-语义搜图对接.md` | framestory / fsembed（`222:20004` 现役，`231:10055` 旧实例） | **P1** | FS-1 ~ FS-6 | **移交单**：2026-12-15 用户拍板语义搜图归 framestory（建索引 + 检索端点 + 展示），HIS 只当语音入口。**瓶颈是索引不是接口** —— `/search/text`、`/search/image` 早就能用，但正式索引只有 **12 条**（`img.faiss` 24,762 B），19 万张从未入索引；另需唯一生产端点、`taken_at` 过滤、缩略图直取。两套实例（231:10055 停但 enabled / 222:20004 active）真值未定 |
 | `14-homebrief-天气空气改从HIS取.md` | homebrief panel / `10060`（对端 HIS `10071`） | **P1** | S-7 / S-8 | HB 直连 AirMonitor（`10057`）拿天气/空气/联动，**跨业务直连**；口径在 HB 侧复制了三个 `map_*` 函数 → 收进 HIS。**前置已于 2026-12-15 11:05 交付**（`his-airmonitor-view.service`，28 例全绿，跨机 200）。**与 11/12 号单可合并成一次改造**；AM 直连是**活的** → 撤它有顺序要求（先切后删） |
+| `15-homebrief-待办写回闭环.md` | homebrief panel → HIS `127.0.0.1:10101` → DS `10052` | **P1** | 待办「已办」写回 | HB kiosk 加「已办」按钮 → panel 代理调 HIS 写回服务 → DS `updateRecord`。**HIS 侧代码已就绪（60 passed）**；panel 侧已按契约实现。前置待用户：换发带 write scope 的 DS 令牌 + 登记 10101 端口 + 两机 HA 同步。写回不进只读的 schedule-view |
 
 ## 2. 优先级定义
 

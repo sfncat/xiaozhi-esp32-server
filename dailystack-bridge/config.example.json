@@ -18,5 +18,14 @@
   "state_file": "run/cursor.json",
   "event_log": "run/events.jsonl",
   "audit_log": "run/audit.log",
-  "control_file": "run/pull-request.json"
+  "control_file": "run/pull-request.json",
+
+  "_comment_writeback": "写回服务与订阅器共用本 config.json（同 run/ 目录，控制文件才能互通）；下列令牌只从环境变量取，绝不写进本文件。",
+  "write_bind": "127.0.0.1",
+  "write_port": 10101,
+  "write_token_env": "HIS_TODO_WRITE_TOKEN",
+  "ds_token_env": "HIS_DAILYSTACK_WRITE_TOKEN",
+  "write_device_id": "his-todo-writeback",
+  "write_database": "kfcOwpte1qIqLkJaUI4Tnf",
+  "write_audit_log": "run/write-audit.log"
 }

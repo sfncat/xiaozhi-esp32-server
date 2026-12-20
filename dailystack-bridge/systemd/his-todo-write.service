@@ -1,0 +1,21 @@
+[Unit]
+Description=HIS DailyStack todo done write-back (HomeBrief panel -> DS)
+After=network-online.target
+Wants=network-online.target
+# 随订阅器一起被 HA 调度；订阅器又 PartOf=his-console。
+PartOf=his-dailystack-subscriber.service
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/homeinfoserver/dailystack-bridge
+# 600 root:root；只含 HIS_TODO_WRITE_TOKEN / HIS_DAILYSTACK_WRITE_TOKEN，不入库
+EnvironmentFile=/etc/his-todo-write.env
+ExecStart=/usr/bin/python3 /home/kali/runspace/homeinfoserver/dailystack-bridge/write_server.py --config /home/kali/runspace/homeinfoserver/instances/his-dailystack/config.json
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

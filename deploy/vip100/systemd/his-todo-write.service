@@ -1,0 +1,24 @@
+[Unit]
+Description=HIS DailyStack todo done write-back (vip100/home-a)
+After=network-online.target
+Wants=network-online.target
+PartOf=his-dailystack-subscriber.service
+
+[Service]
+Type=simple
+User=kali
+WorkingDirectory=/home/kali/runspace/homeinfoserver/dailystack-bridge
+# 600 root:root；只含 HIS_TODO_WRITE_TOKEN（HB 入站）/ HIS_DAILYSTACK_WRITE_TOKEN（DS 写令牌）
+EnvironmentFile=/etc/his-todo-write.env
+ExecStart=/usr/bin/python3 /home/kali/runspace/homeinfoserver/dailystack-bridge/write_server.py --config /home/kali/runspace/homeinfoserver/instances/his-dailystack/config.json
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+
+# 部署纪律（mode=ha）：两台机器都必须 is-enabled=disabled，
+# 启停由 ha-promote/ha-demote 按 registry 行 his-todo-write 调度，不靠 enabled。
+# 需在 /etc/ha-ports.registry（两机同构）登记：10101|tcp|his-todo-write|127.0.0.1|home-a

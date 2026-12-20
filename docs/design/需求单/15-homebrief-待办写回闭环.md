@@ -1,0 +1,205 @@
+# 需求单 · HomeBrief 待办「已办」写回闭环（HIS → DailyStack）
+
+> 收件方：HomeBrief owner（`workspace/HomeBrief`，panel 侧**已按本契约实现**）
+> 提出：HomeInfoServer　日期：2026-12-20　优先级：**P1**
+> 编号：15（接 14 号单；先 grep 过 `docs/design/需求单/`，无重号）
+> 性质：本单给**接口契约 + HIS 侧实现 + 部署前置**。HIS 写回服务代码已落地并通过离线单测（**60 passed**），
+> 但**未部署、未换发生产令牌、未登记端口**——这些是用户介入项，见 §五。
+> **本服务由 HomeBrief panel 消费**；panel 侧的「已办」按钮与代理调用已按本契约实现，本单不再要求 HB 改代码。
+
+---
+
+## 一、为什么有这单
+
+日程/待办的唯一数据源是 DailyStack（`docs/design/dailystack-日程待办接入.md` §1）。HIS 此前**只读不写**：
+读链是 `DS → dailystack-bridge（SSE 主通道 + pull 兜底）→ schedule-view → HB`。
+HB kiosk 现在要加「已办」按钮，需要一条**受控的写回闭环**。
+
+两条硬规矩决定了写回不能乱塞：
+
+1. **不塞进 schedule-view**：它是只读视图、不持 DS 凭据（bridge README §5 纪律 1/2）。
+   写回必须走**持有 DS 令牌的 `dailystack-bridge` 侧**——本服务 `write_server.py` 就在这里。
+2. **不盲写 DailyStack**：`records` 表带同步层（`rev`/`device_id`/`natural_key`/`content_hash`
+   + `changes`/`tombstones`/`conflicts`）。`api_update` 不带 `baseRev` 就是网页端式盲覆盖，
+   会盖掉手机上刚打的勾；带 `baseRev` 且版本抢先则 409 入 `conflicts` 表等人工裁决。
+   本服务**只带正确 `baseRev` 写**，抢先就 409 交人工，绝不覆盖手机修改。
+
+---
+
+## 二、接口契约（panel 侧已按此实现）
+
+### 端点
+
+```
+POST http://<HIS 写回基址>/api/todo/done
+Authorization: Bearer <HIS_TODO_WRITE_TOKEN>
+Content-Type: application/json
+
+{"id": "<HIS schedule 视图返回的 record_id，即 DS recordId>"}
+
+→ 200 {"ok": true, "id": "...", "rev": <新rev>, "seq": <新seq>, "outcome": "written"|"already_done"}
+→ 401 {"error": "unauthorized"}                   未带令牌 / 令牌错
+→ 503 {"error": "write token not configured"}     令牌未配置（fail-closed，不静默放行）
+→ 404 {"error": "record not found or not a todo"} 该 recordId 不存在 / 不是待办 / 已删除
+→ 409 {"error": "conflict", "id": "...", "serverRev": <服务端当前rev>}  版本抢先被改
+→ 400 {"error": "invalid id"}                     id 非法
+→ 502 {"error": "upstream ..."}                   DS 网络/上游异常（本实现补充，不覆盖手机）
+```
+
+- 写回基址（部署后）：`http://127.0.0.1:10101`（只绑回环，panel 同机代理；端口见 §五）。
+- `id` 即 `/api/schedule` 视图里每条待办的 `record_id`，**原样透传**，不要另造 key。
+- 响应体里 `rev`/`seq` 是 DS `updateRecord` 的返回值（幂等命中时是该条记录当前值）。
+
+### 安全约束（实现已满足）
+
+| 约束 | 实现 |
+|---|---|
+| id 白名单 | 只接受 `^[0-9a-fA-F]{32}$`（DS `uuid4().hex`），长度上限 32，防注入 |
+| 鉴权 | 固定时间比较（`hmac.compare_digest`）；令牌只从 `HIS_TODO_WRITE_TOKEN` 读 |
+| 令牌未配置 | 503 fail-closed，优先于一切；不降级到空令牌 |
+| 幂等 | 已是 `状态=已完成` → 直接 200 `outcome=already_done`，**不写、不产生第二条变更** |
+| 并发同 id | 进程内按 id 串行锁，第二个请求看到已完成走幂等 200 |
+| 审计必写 | `run/write-audit.log`：时间 + 来源 + id + 结果（成功/失败/冲突/401/503/400 全记），禁 `/tmp` |
+| 令牌不外泄 | 不进配置、不进事件、不进审计、不进日志 |
+
+### 写完必须触发本地 pull
+
+写 DS 成功后，服务只写 B6 控制文件 `run/pull-request.json`（`{"ts", "nonce"}`）——
+常驻订阅器在**既有 `_poll_lock` 串行路径**里落盘，**不另起第二个写 events.jsonl 的进程**。
+约 1s 内（订阅器 `batch_delay_s`）事件流前进、schedule-view `latest_seq` 对齐、`done=true`。
+**冲突（409）不触发 pull**（DS 没产生新 change）。
+
+---
+
+## 三、安全写回设计（关键实现依据）
+
+`write_server.py` 的写回路径：
+
+1. **取当前 rev（不盲写）**：`POST /api/sync/pull {databaseId: DB_PLAN, kind:"todo", since:0…}` 分页扫变更流。
+   DS 在 `api_sync_pull` 里把每条 change 的 `rev` 刷成 `records` 表当前值（`server.py:1837-1838`），
+   按 seq 顺序最后一条命中即当前事实。超出 `max_pull_pages`（默认 100）**fail-closed 拒绝写**。
+   - 没有命中 / 已删除 → 404。
+   - `种类=记录` 或 `状态=已记录`（照网页端 `mergePlan()`）→ 404（不是待办）。
+2. **幂等**：`状态=已完成` → 200 `already_done`，不调用 `updateRecord`。
+3. **带 baseRev 写**：`POST /api/db/updateRecord {databaseId, recordId, properties:{"状态":"已完成"},
+   deviceId:"his-todo-writeback", baseRev:<当前rev>}`。
+   - `api_update`（`server.py:1471`）在 `base_rev != row["rev"]` 时返回 **409** 并写 `conflicts` 表，不覆盖；
+   - 用独立 `deviceId`，**不冒充**网页端 `legacy-web` 或手机设备；App 再推旧版本会正常判冲突。
+4. **触发 pull + 审计**：见 §二。
+
+---
+
+## 四、HIS 侧改动清单（本次提交）
+
+| 文件 | 作用 |
+|---|---|
+| `dailystack-bridge/write_server.py` | 写回服务（标准库、零新增依赖），含鉴权/白名单/幂等/审计/pull 触发 |
+| `dailystack-bridge/tests/test_write_server.py` | 离线单测（假 client，不联网、不碰真实令牌）20 例 |
+| `dailystack-bridge/config.example.json` | 增写回配置项（**不含令牌**） |
+| `dailystack-bridge/systemd/his-todo-write.service` | 仓库 unit 样例 |
+| `deploy/vip100/systemd/his-todo-write.service` | 部署 unit 样例（HA 双机 disabled） |
+| `dailystack-bridge/README.md` | 增写回服务段 |
+| `deploy/vip100/README.md` | 端口表 + 部署前置 |
+| 本文件 | 对接契约 |
+
+---
+
+## 五、部署前置（需用户介入）
+
+### 1. DS 写令牌（必须换发，不要动现役只读令牌）
+
+现役订阅令牌 `HIS_DAILYSTACK_TOKEN` 的 scope 是 `{"read":[…4 库…],"write":[]}`（bridge README §2.2），
+**无写权限**。需换发一枚**独立写令牌**（需要 DailyStack 入口密码，明文只下发一次）：
+
+```bash
+curl -s -X POST http://192.168.5.100:10052/api/auth/token/legacy \
+  -H 'Content-Type: application/json' \
+  -d '{"password":"<入口密码>","deviceName":"homeinfoserver-todo-write"}'
+# scope 建议（最小权限，只写 DB_PLAN，pull 也要读）：
+# {"read":["kfcOwpte1qIqLkJaUI4Tnf"],"write":["kfcOwpte1qIqLkJaUI4Tnf"],
+#  "kindLimits":{"kfcOwpte1qIqLkJaUI4Tnf":{"read":["todo"]}}}
+```
+
+- 写令牌只放 `/etc/his-todo-write.env`（600 root:root），env 名 `HIS_DAILYSTACK_WRITE_TOKEN`。
+- **不要**改 `/etc/his-dailystack.env`（订阅器只读令牌），两者互不干扰。
+
+### 2. 两个令牌的环境变量名（分开命名）
+
+| env 名 | 用途 | 放置位置 | 谁需要 |
+|---|---|---|---|
+| `HIS_TODO_WRITE_TOKEN` | **入站**鉴权（HB panel 带 Bearer 调本服务） | `/etc/his-todo-write.env` | HIS 生成；**同值给 HomeBrief** |
+| `HIS_DAILYSTACK_WRITE_TOKEN` | **出站**写 DailyStack 的设备令牌 | `/etc/his-todo-write.env` | 仅 HIS，不给 HB |
+| `HIS_DAILYSTACK_TOKEN` | 订阅器只读令牌（现状） | `/etc/his-dailystack.env` | 不变 |
+
+入站令牌用 `openssl rand -hex 24` 之类随机生成即可（库存 SHA256 的场景不适用，本服务只看是否等于配置值）。
+
+### 3. 端口登记（必须）
+
+- 端口选 **10101**（grep 过仓库：10090–10098 已登记，10099 曾被 HB 本地测试占用，10101 未出现）。
+- 绑定 `127.0.0.1`，只给同机 panel 代理用。
+- 两机 `/etc/ha-ports.registry`（`/home/kali/runspace/haServer/etc/ha-ports.registry`）同构追加：
+  `10101|tcp|his-todo-write|127.0.0.1|home-a`（改前备份 `.bak-20261220-preTodoWrite`）。
+
+### 4. HA 同步（mode=ha）
+
+- 两机放 `deploy/vip100/systemd/his-todo-write.service`，`daemon-reload`，
+  **`is-enabled` 必须 disabled**（与 HIS 全链纪律一致），启停由 HA 按 registry 调度；
+  unit 内 `PartOf=his-dailystack-subscriber.service` 让订阅器重启时连带重启。
+- **不需要新 filesync 清单**：代码 `dailystack-bridge/` 与配置 `instances/his-dailystack/`
+  已被 `sync/his-dailystack.env` 覆盖；只需两机各放一份 unit 与受管 env 文件（env 不随同步通道）。
+- 生产 `instances/his-dailystack/config.json` **追加**写回键（照 `config.example.json`），
+  不手改令牌；建议用脚本幂等追加，不覆盖既有订阅配置。
+
+### 5. HomeBrief 侧（panel 已按契约实现，这里只列 env 对齐名）
+
+| HB env 名（建议/需对齐） | 值 |
+|---|---|
+| `HB_HIS_TODO_DONE_URL` | `http://127.0.0.1:10101`（或经 panel 代理后的对外地址） |
+| `HB_HIS_TODO_WRITE_TOKEN` | 与 `HIS_TODO_WRITE_TOKEN` 同值（入站令牌） |
+
+---
+
+## 六、部署步骤
+
+1. 换发 DS 写令牌 + 生成入站令牌 → 两机 `/etc/his-todo-write.env`（600 root:root）。
+2. 两机放 unit 文件 → `systemctl daemon-reload` → 保持 disabled。
+3. 两机 registry 加 10101 行（备份后改）→ HA promote 拉起 `his-todo-write.service`。
+4. 生产 config.json 追加写回键 → 重启订阅器与写回服务（让控制文件路径一致）。
+5. 冒烟验证（本机）：
+
+```bash
+B=http://127.0.0.1:10101
+RID=<从 /api/schedule 拿一条待办 record_id>
+curl -s -o /dev/null -w "%{http_code}\n" -X POST $B/api/todo/done -H 'Content-Type: application/json' -d "{\"id\":\"$RID\"}"                                      # 401
+curl -s -o /dev/null -w "%{http_code}\n" -X POST $B/api/todo/done -H "Authorization: Bearer $HIS_TODO_WRITE_TOKEN" -H 'Content-Type: application/json' -d '{"id":"bad"}'  # 400
+curl -s -X POST $B/api/todo/done -H "Authorization: Bearer $HIS_TODO_WRITE_TOKEN" -H 'Content-Type: application/json' -d "{\"id\":\"$RID\"}"                           # 200
+curl -s -X POST $B/api/todo/done -H "Authorization: Bearer $HIS_TODO_WRITE_TOKEN" -H 'Content-Type: application/json' -d "{\"id\":\"$RID\"}"                           # 200 already_done（幂等）
+```
+
+6. 看审计 `instances/his-dailystack/run/write-audit.log`；约 1s 内 `/api/schedule` 该条 `done=true`、`latest_seq` 前进。
+
+> **409 不建议在真实库上造**（会写 `conflicts` 表）；离线用例已覆盖。
+
+---
+
+## 七、回滚步骤
+
+1. 两机 `systemctl stop his-todo-write.service`（registry 删 10101 行前先停，避免 fencing 拉起）。
+2. registry 删 10101 行（保留 `.bak-20261220-preTodoWrite`），HA 同步状态重算。
+3. HB panel 关掉「已办」按钮/写调用（保留读链，不受影响）。
+4. 如需撤权：`POST /api/auth/devices/revoke {deviceId}` 吊销写令牌（**不影响**订阅器只读令牌）。
+5. 已写入的 `已完成` 状态**不自动回退**；确需撤销由 DS 网页端手动改回，另开设计。
+6. unit 文件与受管 env 文件保留可回退（disabled），审计日志保留。
+
+---
+
+## 八、离线测试（真实结果）
+
+```bash
+cd /home/kali/workspace/homeinfoserver/main/xiaozhi-server
+.venv/bin/python -m pytest ../../dailystack-bridge/tests -q
+# 60 passed in 3.74s（含本次新增 20 例；无网络、无真实令牌）
+```
+
+覆盖：鉴权三态（503/401/200）、幂等、id 非法（9 组参数化）、404（缺失/记录/删除）、409、审计写入、
+成功触发 pull（控制文件 nonce）、上游异常 fail-closed、HTTP 端点契约。
