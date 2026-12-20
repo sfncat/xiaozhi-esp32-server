@@ -80,7 +80,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 | 路径 | 鉴权 | 用途 |
 |---|---|---|
-| `GET /health` | 公开 | 存活、`version=1.3.0`、`mode=production` |
+| `GET /health` | 公开 | 存活、`version=1.4.0`、`mode=production` |
 | `GET /` | 公开（页面壳） | 通用只读页（数据接口仍需令牌） |
 | `GET /api/info/query?kind=&source=&q=&window=&status=&sort=&order=&limit=` | 消费方令牌 | 统一有上限只读列表 + freshness + truncated |
 | `GET /api/info/preset/{name}` | 消费方令牌 | 配置化预设（`upcoming_exhibitions` / `recent_articles` / `recent_collected`） |
@@ -96,6 +96,34 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 | `POST /api/info/admin/sync` | **独立同步令牌** `HIS_INFO_SYNC_TOKEN`（不复用查询/fact/投递） | 管理同步（B5）：请求受限来源的手动同步，与后台调度共享「抓取→提交」锁；**默认关闭**（`admin_sync.enabled`），受 `allowed_sources` 白名单约束；**不触发任何投递** |
 
 查询接口其余 `POST/PUT/DELETE` 一律 405 `READ_ONLY`（`deliver`/`fact`/`admin/sync` 三个受控写路径除外）。
+
+### 管理接口（2026-12-20，重构阶段 1 / R1.1 + R1.5）
+
+同进程**第二个 HTTP 监听**：只绑 `127.0.0.1`（写死，配置里没有 bind 项），独立端口 `server.admin_port`
+（属「需重启」项，缺省 = 管理接口关闭），独立令牌 `HIS_INFO_ADMIN_TOKEN`（env，常数时间比对）。
+不经反代、不进 registry 域名行，只有同机 HISC 能调（HISC 经 `/api/ih/*` 转调，浏览器碰不到令牌）。
+阶段 1 只读 + 令牌签发/吊销；配置写操作在阶段 2（R2.2）。
+
+| 路径 | 方法 | 用途 |
+|---|---|---|
+| `/api/admin/summary` | GET | 总览：类型/来源/状态条数、消费方数、今日发送成败、问题列表 |
+| `/api/admin/config` | GET | 当前配置（`_tz` 等运行时键剔除，密钥形键值脱敏） |
+| `/api/admin/items?kind=&source=&status=&q=&limit=&offset=` | GET | 条目列表（管理口径全字段）+ `kind_counts`，翻页/筛选 |
+| `/api/admin/timeline?channel=in/out/all&limit=&offset=` | GET | 流水：进入=events、发出=投递审计 |
+| `/api/admin/consumers` | GET | 消费方表：权限/白名单/令牌来源（env 名与库内签发令牌元数据，无任何令牌值） |
+| `/api/admin/deliveries?limit=&status=` | GET | 发送账本（`kind='delivery'` 真实发送） |
+| `/api/admin/facts?source=&level=&since=&limit=` | GET | fact 历史只读（同 `/api/info/facts` 口径；未启用时回 `enabled:false`） |
+| `/api/admin/tokens` | POST | **签发令牌**（`{subject_type: consumer/source, subject_id, label}`）；明文只在响应出现一次 |
+| `/api/admin/tokens/{id}` | DELETE | **吊销令牌**（立刻生效；幂等） |
+
+**页面签发令牌**（`tokens.py`，R1.5）：库表 `api_tokens` 只存哈希（pbkdf2_sha256），明文只在签发
+响应出现一次；签发/吊销全量审计且不含明文（`server.admin_audit_log`，缺省只进 stderr）。令牌与主体
+绑定：`consumer` → 充当该消费方的取数令牌（白名单跟消费方配置走，主查询接口在 env 令牌未命中后回落查库）；
+`source` → 阶段 2 送数据入口用。消费方配置的 `token_env` 现在可省略（省略 = 只用页面签发令牌）；
+已有 env 令牌优先且不受影响，吊销只影响库内令牌。库文件随 datasync 通道同步备机，重启后令牌仍有效。
+
+**管理审计**：令牌写操作落 `server.admin_audit_log`（JSONL：时间/经手/动作/对象/结果）；读操作不写审计
+（照既有纪律）。阶段 2 的配置写操作沿用同一审计文件（R2.2 起全量覆盖管理写动作）。
 
 **fact 契约**：信封 `{v,id,source,type,key,occurred_at,payload}`，`ts` 由服务端赋值（请求携带即 400）；
 `key` 语义=故障折叠键（对规范 §3.1「源侧主键」的**已签认偏离**，源侧主键=id 本身）；首批仅 route50
@@ -128,6 +156,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 - `samples/exhibitions.json`：受控结构化展览快照（3 条，1 条过期用于窗口过滤，explore 映射/时间格式/shadow 过期跳过）。
 - `samples/engineering_news.xml` / `.atom.xml`：受控 RSS/Atom 样例（含缺稳定 ID 隔离样例、缺发布日期由用例覆盖）。
 - `server.events_retention_days`（缺省 30，0 = 不清理）：变更门铃 `events` 表的保留期，调度线程每日清一次；`air_view` 15s 一变时约 17 万行/月，不设上限库会一直涨。
+- `server.admin_port`（缺省无 = 管理接口关闭）+ `server.admin_audit_log`（缺省 stderr）：管理接口独立端口与管理审计路径（见上「管理接口」节）；端口编号部署时从端口台账取（登记后再入实例配置，不进代码）。
 - 第二同 kind 源只加配置的验证在 `tests/test_info_hub.py::SnapshotTests::test_mapping_and_page_pagination_config_only`（不同字段路径/时间格式/`page` 分页 `has_more_path`，以及分页部分失败保旧）；**不改任何消费端或 connector 代码**。
 
 ## 5. 开发纪律
@@ -135,7 +164,10 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 1. **正式生产 / 投递边界**：查询侧只读（不写 HB/Pi，业务不直推展示层）；通知只经受控闸门 + 唯一出口 `notifier.publish()` 发 HB，四个发送点命中闸门后本进程不再本地发（单发送者）；新增推送源/扩白名单须走变更 + 审计。生产变更一律备份 + 审计 + 回退说明。
    - **fact 接入边界**（2026-12-18 签认契约）：fact 是外部推入的写路径，与 notice 闸门**完全独立**——独立路由/独立令牌（令牌↔source 绑定，授权不看请求体自报）/独立限流/独立审计；**fact 入库不触发通知、不产生 HB 卡片**；`payload.action` 任何下游不得执行；扩 type/扩生产者走双仓评审 + 来源注册，不随代码放开；跨来源/未注册来源拒绝并落审计。
 2. **零依赖**：只用 Python 标准库 + `sqlite3`；不引 pip 包、不加 Node/前端构建。
-3. **凭据**：令牌只走环境变量（配置只写 `token_env` 名字）；`info-hub/run/`（DB、本地 env）不入库、不提交；样例不得含真实令牌/真实源地址。
+3. **凭据**：令牌默认只走环境变量（配置只写 `token_env` 名字）；**登记例外（2026-12-20 拍板）**：页面签发的
+   读令牌与送数据令牌存 IH 本地库哈希（`api_tokens` 表，明文只在签发响应出现一次，库文件 700/600、不入库），
+   管理令牌 / HB 推送令牌 / 飞书密钥 / 管理台口令仍只在环境文件。`info-hub/run/`（DB、本地 env）不入库、
+   不提交；样例不得含真实令牌/真实源地址。
 4. **配置不可越权**：只用白名单 engine；非法配置加载时拒绝、不替换运行中有效配置；源配置不能提高推送等级/扩大可见性；不执行任意脚本/表达式/SQL/模板。
 5. **写入纪律**：所有 connector 走统一写入路径；快照必须声明 scope 且完整才提交；不完整/畸形/失败保留旧快照与水位；`rolling_window` 滚出 ≠ 删除；无可靠版本不冒充 delta；通知影子试算只写 `delivery_intents(status='shadow')`，**正式投递只走 `POST /api/info/deliver` + 唯一出口**，不得在 InfoHub 内自带 HTTP/MQTT 发送。
 6. **权限默认拒绝**：非管理消费方必须显式 source/kind/字段白名单；查询/预设/kinds/sources/voice 同一授权过滤；`sources` 对非管理方不返回地址/凭据引用/原始错误。

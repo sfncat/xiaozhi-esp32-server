@@ -26,15 +26,23 @@ from urllib.parse import parse_qs, urlparse
 import adapters
 import alerts
 import auth
+import ih
 import kinds
 import operations
 import schema
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
+# R1.3：外壳（app.js）+ 信息中心每页一个文件；加页面文件必须同步这里（白名单只放行列出的文件名）
 STATIC_TYPES = {
     "index.html": "text/html; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+    "ih-overview.js": "text/javascript; charset=utf-8",
+    "ih-sources.js": "text/javascript; charset=utf-8",
+    "ih-data.js": "text/javascript; charset=utf-8",
+    "ih-users.js": "text/javascript; charset=utf-8",
+    "ih-push.js": "text/javascript; charset=utf-8",
+    "ih-flow.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
     "favicon.svg": "image/svg+xml",
 }
@@ -303,6 +311,20 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/schema":
                 _send_json(self, 200, schema.schema_payload(cfg))
+                return
+            if path == "/api/ih" or path.startswith("/api/ih/"):
+                # IH 信息流只读数据（R1.2）：服务端持令牌转调 IH 管理接口，
+                # 白名单内的只读端点；响应体不含任何 IH 令牌。
+                name = path[len("/api/ih/"):].strip("/")
+                status, body, ctype = ih.proxy_get(
+                    cfg.get("console") or {}, name, parsed.query)
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(body)
                 return
             if path == "/api/view":
                 params = parse_qs(parsed.query)

@@ -85,15 +85,21 @@ config.json ──► schema.py（校验/归一化）
 
 ## 2. 页面
 
+**2026-12-20 起按信息流重做导航（重构阶段 1）**：侧栏两段——「信息中心」（总览 / 接入 / 数据 / 取用 / 推送 / 流水，各页一个 `ih-*.js`，数据来自 `/api/ih/*` 只读转调 IH 管理接口）+「运维」（旧通用卡片渲染器全量保留，按配置分组以页内子标签切换）。推送页阶段 1 是占位（规则表单随 R4.2 上线）；接入页的「添加信息源 / 立即同步」、取用页的「签发 / 吊销令牌」在阶段 2（R2.4）点亮。
+
+运维页子标签（来自 `config.json` groups，旧「接入」组名停用）：
+
 | 分组（样例） | 来源 | 一期能力 | 明确不做 |
 |---|---|---|---|
-| 总览 | 全部资源的聚合（`kind: summary`） | KPI（含配置问题 / 数据陈旧）+ 状态表，配置体检 | 不判断业务正确性 |
-| 订阅 | `dailystack-bridge --status`、`events.jsonl`、`audit.log` | 游标/事件数/尾部；`--dry-run --once` 试跑 | 不重置游标、不启停 unit |
-| 流水 | `events.jsonl`（接收）+ 通知出口 `notice-audit.log`·`outbox`（发送） | **整页全宽**时间线；中文摘要 + 同批聚合（`group_window_s` 默认 10s → 「共 N 条」）；点条目展开看**脱敏原文** | 不重放、不真推；发送审计本身只记 id/成败（正文只在失败的 outbox 里） |
-| 推送 | 通知出口审计/outbox/价目表、网关 `/health`、脚本 dry-run | 看积压、预览载荷、日志 | **不真推**（无 `push=1`、无 `--push`） |
-| 接入 | 插件源码 AST、MCP 配置、共享目录、端口、凭据 | 名单 / 服务 / 可达 / 存在性 | 不显示凭据值、不在线改配置 |
-| 操作 | `state/operations.jsonl`（`/api/operations`） | 写动作的操作 ID / 已受理 / 执行中 / 成功 / 失败 / 结果未知 | 不把「已受理」当成功；不自动重放 |
-| 设置 | 侧栏底部「设置」菜单 | **修改管理口令**（验证当前口令，落 600 override 文件 + 审计） | 不展示/不导出任何凭据值 |
+| 巡检 | 全部资源的聚合（`kind: summary`） | KPI（含配置问题 / 数据陈旧）+ 状态表，配置体检 | 不判断业务正确性 |
+| 运行 | 受管 unit、视图配置、审计摘要、IH 健康卡 | unit 状态 / 授权重启；IH 健康与来源新鲜度 | 不判断业务正确性 |
+| 订阅 | `dailystack-bridge --status`、`events.jsonl`、`audit.log`、IH 条目/fact/手动同步旧卡（R2.5 删） | 游标/事件数/尾部；`--dry-run --once` 试跑 | 不重置游标、不启停 unit |
+| 流水 | `events.jsonl`（接收）+ 通知出口 `notice-audit.log`·`outbox`（发送） | **整页全宽**时间线；中文摘要 + 同批聚合；点条目展开看**脱敏原文**（信息流「流水」页是 IH 时间线，与此卡并行，R2.5 收口） | 不重放、不真推 |
+| 通知出口 | 通知出口审计/outbox/价目表、网关 `/health`、脚本 dry-run | 看积压、预览载荷、日志 | **不真推**（无 `push=1`、无 `--push`） |
+| 插件与端口 | 插件源码 AST、MCP 配置、共享目录、端口 | 名单 / 服务 / 可达 | 不显示凭据值、不在线改配置 |
+| 凭据 | `env_presence` | 凭据存在性（含 `HIS_INFO_ADMIN_TOKEN`） | 不显示凭据值 |
+| 操作 | `state/operations.jsonl`（`/api/operations`，任意页右上「操作」按钮浮层） | 写动作的操作 ID / 已受理 / 执行中 / 成功 / 失败 / 结果未知 | 不把「已受理」当成功；不自动重放 |
+| 设置 | 侧栏「设置」 | **修改管理口令**（验证当前口令，落 600 override 文件 + 审计） | 不展示/不导出任何凭据值 |
 
 统一事件层（DuckDB + markdown）**仍未实现**；本页直接读各源现状，不伪装成统一事件库。
 
@@ -106,7 +112,7 @@ config.json ──► schema.py（校验/归一化）
 - **不引外网字体**：声明 `Fira Sans / Fira Code` 但保留系统栈兜底，内网无外网也能正常渲染；数字统一 `tabular-nums`。
 - 无障碍：跳转链接、`aria-current` 导航、`:focus-visible` 2px 环、`aria-live="polite"` 动作输出、`prefers-reduced-motion` 关闭动效、表格 `scope="col"`。
 - 响应式：≥900px 侧栏 + 卡片网格；<700px 总览自动从表格切卡片，避免横向裁切。
-- **零依赖**：无 npm / 无 CDN / 无构建；`app.js` 只认 `/api/schema` 与 `/api/view` 两个契约。
+- **零依赖**：无 npm / 无 CDN / 无构建。`app.js` 是外壳（登录、导航、hash 路由、api 封装、运维页旧渲染器），信息中心每页一个 `ih-*.js`（经 `window.CPAGES` 注册）；加页面文件必须同步后端 `STATIC_TYPES` 白名单。
 
 ## 4. 接口
 
@@ -118,6 +124,7 @@ config.json ──► schema.py（校验/归一化）
 | POST | `/api/password` | 需登录：`{current_password,new_password}` 改管理口令（8–128 位，写 `<config 目录>/console_password.json` 600，优先于 env hash；审计写 `<config 目录>/state/console-audit.log`，不记口令/hash） |
 | GET | `/api/operations?limit=&pending=1` | 操作审计：操作 ID 串联的意图 / 结果记录；`pending=1` 只给已受理未出结果或 `unknown` 的 |
 | GET | `/api/session` · POST `/api/login` · POST `/api/logout` | 会话（HttpOnly + SameSite=Lax；HTTPS/代理下加 `Secure`）；登录失败限速（默认 5 次/60s → 429） |
+| GET | `/api/ih/<name>` | **IH 信息流只读转调**（2026-12-20，R1.2）：`name ∈ summary/config/items/timeline/consumers/deliveries/facts` 白名单，服务端持 env `HIS_INFO_ADMIN_TOKEN` 转调 IH 管理接口（`console.ih_admin_base`，同机回环）；需登录；**浏览器永远接触不到 IH 的任何令牌**；未配置地址/令牌 503、IH 不可达 502、IH 错误码透传 |
 
 ## 5. 运行
 
@@ -188,7 +195,7 @@ cd his-console
 ## 7. 开发纪律
 
 - **零依赖**：只用标准库 + 静态资源。不建 venv、不 `pip install`；测试借主仓 `.venv` 的 pytest。
-- **业务进配置，不进代码**：新业务默认只加 `config.json`；前端不得出现业务名/分组名硬编码。发现要改 `app.js` 才能接业务，说明 `kind` 抽象漏了一层，先补 kind。
+- **业务进配置，不进代码（2026-12-20 修订）**：本纪律约束**「运维」页**——新业务默认只加 `config.json`；运维页前端不得出现业务名/分组名硬编码。**信息中心专用页（总览/接入/数据/取用/推送/流水）不受此约束**：这里只有「信息中心」一个业务，按重构方案 §5.1 写专用表单与页面（`ih-*.js`），后续向导/写操作也在这些文件里做。
 - **只读优先**：新增 kind 的动作默认只读；会改生产状态的动作要过范围确认 + 持久审计（时间/来源/参数/结果，失败也记），并在 `console.allow_write` 显式打开前一律拒绝。
 - **授权默认拒绝**（B1 / 评审 P0-2）：资源必须**显式**声明 `actions` 才可能出现按钮，未声明/显式空一律无动作（不回退 kind）；`allow_write` 严格解析（字符串 `"false"`/`"0"` 不放行）；停用资源在执行端也拒绝；写动作执行前先确认审计可写，不可写即拒绝。
 - **会话与登录防护**（B1）：改密后撤销所有旧会话并换发当前会话；`Secure` Cookie 只在 HTTPS / `X-Forwarded-Proto: https` 或 `console.secure_cookie` 时下发；登录失败限速（`login_max_failures` / `login_window_s`，默认 5/60s → 429）。

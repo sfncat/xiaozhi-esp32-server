@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-HUB_VERSION = "1.3.0"   # 1.3.0：预设枚举 GET /api/info/presets（2026-12-20，HB 设置页免手填）
+HUB_VERSION = "1.4.0"   # 1.4.0：管理接口（127.0.0.1 独立监听 + 只读端点）+ 页面签发令牌（重构阶段 1）
 # 门铃事件默认保留 30 天：events 表只服务续传（没有别的读者），空气 15s 一变时约 17 万行/月
 DEFAULT_EVENTS_RETENTION_DAYS = 30
 
@@ -75,7 +75,8 @@ ALLOWED_FACT_SOURCE_KEYS = {"token_env", "types", "href_prefixes", "description"
 ALLOWED_ADMIN_SYNC_KEYS = {
     "enabled", "token_env", "allowed_sources", "audit_log", "description",
 }
-ALLOWED_SERVER_KEYS = {"bind", "port", "events_retention_days"}
+ALLOWED_SERVER_KEYS = {"bind", "port", "events_retention_days",
+                       "admin_port", "admin_audit_log"}
 ALLOWED_KIND_KEYS = {
     "display_name", "required", "fields", "time", "aliases",
     "default_query", "voice_template", "card_fields", "shadow_rule",
@@ -284,6 +285,16 @@ def validate_config(raw, base_dir):
         retain = server.get("events_retention_days", DEFAULT_EVENTS_RETENTION_DAYS)
         if not isinstance(retain, int) or isinstance(retain, bool) or retain < 0:
             errors.append("server.events_retention_days 必须是非负整数")
+        # 管理接口（重构阶段 1）：独立端口（需重启生效）+ 管理审计路径；
+        # 监听地址写死 127.0.0.1（admin.ADMIN_BIND），配置里只有端口
+        if "admin_port" in server:
+            admin_port = server.get("admin_port")
+            if not isinstance(admin_port, int) or isinstance(admin_port, bool) \
+                    or not (1 <= admin_port <= 65535):
+                errors.append("server.admin_port 必须在 1..65535")
+        if server.get("admin_audit_log") is not None and not isinstance(
+                server.get("admin_audit_log"), str):
+            errors.append("server.admin_audit_log 必须是字符串")
 
     kinds = raw.get("kinds")
     if not isinstance(kinds, dict) or not kinds:
@@ -502,11 +513,13 @@ def validate_config(raw, base_dir):
             errors.append("%s.name 重复: %s" % (where, name))
         names.add(name)
         env = c.get("token_env")
-        if not isinstance(env, str) or not env:
-            errors.append("%s.token_env 必填（只写环境变量名）" % where)
-        elif env in env_names:
-            errors.append("%s.token_env 重复: %s" % (where, env))
-        env_names.add(env)
+        if env is not None and (not isinstance(env, str) or not env):
+            # token_env 可省略 = 该消费方只用页面签发令牌（R1.5，与 token_env 并存的另一形态）
+            errors.append("%s.token_env 必须是非空环境变量名" % where)
+        elif env:
+            if env in env_names:
+                errors.append("%s.token_env 重复: %s" % (where, env))
+            env_names.add(env)
         if not isinstance(c.get("admin", False), bool):
             errors.append("%s.admin 必须是布尔值" % where)
         if not c.get("admin", False):
@@ -1512,6 +1525,113 @@ class InfoStore:
         finally:
             conn.close()
 
+    # ---------- 管理接口（admin.py / 阶段 1 只读）用 ----------
+
+    def status_counts(self):
+        """全库条目按 status 计数（管理总览用；不看 expires，粗口径）。"""
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS n FROM items GROUP BY status").fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def kind_counts(self, now=None):
+        """每个 kind 的条目数（active=未过期有效，total=含 tombstone/过期）。"""
+        now = now or now_iso()
+        conn = self._conn()
+        try:
+            rows = []
+            for r in conn.execute(
+                "SELECT kind, COUNT(*) AS total FROM items GROUP BY kind ORDER BY kind"
+            ).fetchall():
+                active = conn.execute(
+                    "SELECT COUNT(*) AS n FROM items WHERE kind=? AND status='active' "
+                    "AND (expires_at IS NULL OR expires_at > ?)",
+                    (r["kind"], now),
+                ).fetchone()["n"]
+                rows.append({"kind": r["kind"], "total": r["total"], "active": active})
+            return rows
+        finally:
+            conn.close()
+
+    def admin_items(self, clauses, params, limit=50, offset=0):
+        """管理条目列表（全字段、管理口径，无消费方白名单；admin.py 专用）。"""
+        where_sql = " AND ".join(clauses) if clauses else "1=1"
+        conn = self._conn()
+        try:
+            sql = ("SELECT * FROM items WHERE %s "
+                   "ORDER BY observed_at DESC, source ASC, kind ASC, id ASC "
+                   "LIMIT ? OFFSET ?" % where_sql)
+            rows = conn.execute(sql, list(params) + [int(limit), int(offset)]).fetchall()
+            total = conn.execute(
+                "SELECT COUNT(*) AS n FROM items WHERE %s" % where_sql,
+                list(params)).fetchone()["n"]
+            return [self._row_to_item(dict(r)) for r in rows], total
+        finally:
+            conn.close()
+
+    def events_recent(self, limit=50, offset=0):
+        """最新事件（倒序，供管理流水「进入」栏）。payload 里的 title 提出来给人看。"""
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT seq, source, kind, item_id, op, observed_at, payload_json "
+                "FROM events ORDER BY seq DESC LIMIT ? OFFSET ?",
+                (int(limit), int(offset)),
+            ).fetchall()
+            total = conn.execute("SELECT COUNT(*) AS n FROM events").fetchone()["n"]
+            out = []
+            for r in rows:
+                try:
+                    payload = json.loads(r["payload_json"] or "{}")
+                except ValueError:
+                    payload = {}
+                out.append({
+                    "seq": r["seq"], "source": r["source"], "kind": r["kind"],
+                    "item_id": r["item_id"], "op": r["op"], "observed_at": r["observed_at"],
+                    "title": payload.get("title"),
+                    "status": payload.get("status"),
+                })
+            return out, total
+        finally:
+            conn.close()
+
+    def list_deliveries(self, limit=50, status=None):
+        """发送账本最近记录（kind='delivery' 的真实发送；影子意图不在此列）。"""
+        conn = self._conn()
+        try:
+            if status:
+                rows = conn.execute(
+                    "SELECT notice_id, title, level, status, expires_at, created_at, "
+                    "payload_json FROM delivery_intents WHERE kind='delivery' AND status=? "
+                    "ORDER BY id DESC LIMIT ?",
+                    (status, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT notice_id, title, level, status, expires_at, created_at, "
+                    "payload_json FROM delivery_intents WHERE kind='delivery' "
+                    "ORDER BY id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            out = []
+            for r in rows:
+                try:
+                    payload = json.loads(r["payload_json"] or "{}")
+                except ValueError:
+                    payload = {}
+                out.append({
+                    "notice_id": r["notice_id"], "title": r["title"], "level": r["level"],
+                    "status": r["status"], "expires_at": r["expires_at"],
+                    "created_at": r["created_at"],
+                    "last_error": payload.get("last_error"),
+                })
+            return out
+        finally:
+            conn.close()
+
 
 # ---------------------------------------------------------------- 连接器 ----
 
@@ -2406,10 +2526,15 @@ def consumer_from_token(cfg, token):
         return None
     import hmac
     for row in cfg["consumers"]:
-        expected = os.environ.get(row["token_env"], "")
+        expected = os.environ.get(row.get("token_env") or "", "")
         if expected and hmac.compare_digest(expected, token):
-            return Consumer(cfg, row, row["token_env"])
+            return Consumer(cfg, row, row.get("token_env") or "issued-token")
     return None
+
+
+def consumer_from_config_row(cfg, row):
+    """按配置行直接构造 Consumer（页面签发令牌命中后用，不再比对 env）。"""
+    return Consumer(cfg, row, row.get("token_env") or "issued-token")
 
 
 def _window_bounds(window, kind_cfg, time_field, now_dt_obj):

@@ -1,0 +1,264 @@
+"""IH 只读转调层测试（重构阶段 1 / R1.2）。
+
+起一个 IH 管理接口桩服务（同进程 ThreadingHTTPServer），验证：
+- 未登录 401；登录后转调成功；
+- 响应里永远不出现 IH 管理令牌值（含敏感字段的测试数据完整核对）；
+- 白名单外 404；未配置地址 / 令牌 503；IH 不可达 502；IH 错误状态码透传。
+"""
+import auth as auth_mod
+import console_server
+import ih
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+ADMIN_TOKEN = "unit-admin-token-abcdef123456"
+PASSWORD = "unit-pass-1234"
+
+
+class _StubIH(BaseHTTPRequestHandler):
+    """IH 管理接口桩：校验 Bearer，回一份含敏感字段形状的数据。"""
+
+    seen_auth = []
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_GET(self):
+        _StubIH.seen_auth.append(self.headers.get("Authorization", ""))
+        if self.path.startswith("/api/admin/secretless"):
+            body = {"ok": True, "data": "should-never-be-proxied"}
+            return self._send(404, body)
+        auth = self.headers.get("Authorization", "")
+        if auth != "Bearer " + ADMIN_TOKEN:
+            return self._send(401, {"ok": False, "error": {"code": "UNAUTHORIZED",
+                                                           "message": "bad token"}})
+        if self.path.startswith("/api/admin/summary"):
+            # 故意带上「像令牌」的字段形状，验证代理不会把任何令牌值带给浏览器
+            return self._send(200, {
+                "ok": True,
+                "items": {"total": 3, "active": 3,
+                          "status": {"active": 3, "tombstone": 0, "expired": 0, "cancelled": 0}},
+                "kind_counts": [{"kind": "exhibition", "display_name": "展览",
+                                 "active": 2, "total": 2}],
+                "sources": [{"id": "expo_sample", "kind": "exhibition", "connector": "http_json",
+                             "enabled": True, "state": "ok", "counts": {"active": 2, "total": 2}}],
+                "consumers": {"count": 2, "admin": 1},
+                "deliveries_today": {"sent": 1, "failed": 0, "dedup": 0},
+                "problems": [],
+            })
+        if self.path.startswith("/api/admin/items"):
+            return self._send(200, {"ok": True, "items": [], "total": 0,
+                                    "limit": 50, "offset": 0, "kind_counts": []})
+        return self._send(404, {"ok": False, "error": {"code": "NOT_FOUND", "message": "x"}})
+
+    def _send(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def _start_stub():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _StubIH)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    return httpd, thread
+
+
+class ProxyGetUnitTests(unittest.TestCase):
+    def test_unknown_name_404(self):
+        status, body, _ = ih.proxy_get({"ih_admin_base": "http://127.0.0.1:1"}, "nope")
+        self.assertEqual(status, 404)
+
+    def test_missing_base_503(self):
+        status, body, _ = ih.proxy_get({}, "summary")
+        self.assertEqual(status, 503)
+        self.assertIn("ih_admin_base", body.decode("utf-8"))
+
+    def test_missing_token_503(self):
+        with mock.patch.dict(os.environ, {ih.IH_TOKEN_ENV: ""}):
+            status, body, _ = ih.proxy_get({"ih_admin_base": "http://127.0.0.1:1"}, "summary")
+            self.assertEqual(status, 503)
+
+    def test_unreachable_502(self):
+        with mock.patch.dict(os.environ, {ih.IH_TOKEN_ENV: "x"}):
+            status, body, _ = ih.proxy_get({"ih_admin_base": "http://127.0.0.1:1"}, "summary")
+            self.assertEqual(status, 502)
+
+    def test_error_status_passthrough(self):
+        httpd, _thread = _start_stub()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = "http://127.0.0.1:%d" % httpd.server_address[1]
+        with mock.patch.dict(os.environ, {ih.IH_TOKEN_ENV: "wrong-token"}):
+            status, body, _ = ih.proxy_get({"ih_admin_base": base}, "summary")
+        self.assertEqual(status, 401)
+        self.assertIn("UNAUTHORIZED", body.decode("utf-8"))
+
+    def test_query_string_forwarded(self):
+        captured = {}
+
+        class _Resp:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+            def read(self):
+                return b'{"ok":true}'
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["auth"] = req.headers.get("Authorization")
+            return _Resp()
+
+        with mock.patch.dict(os.environ, {ih.IH_TOKEN_ENV: "tk"}):
+            with mock.patch.object(ih.urllib.request, "urlopen", fake_urlopen):
+                status, body, _ = ih.proxy_get(
+                    {"ih_admin_base": "http://127.0.0.1:10099"}, "items",
+                    query="kind=exhibition&limit=10")
+        self.assertEqual(status, 200)
+        self.assertTrue(captured["url"].startswith("http://127.0.0.1:10099/api/admin/items?"))
+        self.assertIn("kind=exhibition", captured["url"])
+        self.assertEqual(captured["auth"], "Bearer tk")
+
+
+class IhProxyEndpointTests(unittest.TestCase):
+    """端到端：真起 HISC + IH 桩，走登录 → /api/ih/summary。"""
+
+    def _http(self, port, method, path, body=None, cookie=None):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        payload = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"}
+        if cookie:
+            headers["Cookie"] = cookie
+        try:
+            conn.request(method, path, body=payload, headers=headers)
+            response = conn.getresponse()
+            data = response.read().decode("utf-8")
+            return response.status, data, response.getheader("Set-Cookie")
+        finally:
+            conn.close()
+
+    def test_endpoint_flow(self):
+        stub, _thread = _start_stub()
+        self.addCleanup(stub.server_close)
+        self.addCleanup(stub.shutdown)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {
+                "console": {
+                    "title": "T",
+                    "allow_actions": ["probe"],
+                    "allow_write": False,
+                    "secret_envs": [ih.IH_TOKEN_ENV],
+                    "ih_admin_base": "http://127.0.0.1:%d" % stub.server_address[1],
+                },
+                "groups": [{"id": "g1", "name": "G1"}],
+                "resources": [],
+            }
+            server = console_server.ConsoleServer(
+                ("127.0.0.1", 0), console_server.ConsoleHandler, cfg,
+                config_path=str(Path(tmp) / "config.json"))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            env = {
+                auth_mod.PASSWORD_ENV: auth_mod.hash_password(PASSWORD, iterations=1000),
+                auth_mod.SECRET_ENV: "unit-session-secret",
+                ih.IH_TOKEN_ENV: ADMIN_TOKEN,
+            }
+            _StubIH.seen_auth = []
+            with mock.patch.dict(os.environ, env):
+                thread.start()
+                self.addCleanup(thread.join)
+                self.addCleanup(server.shutdown)
+                self.addCleanup(server.server_close)
+                port = server.server_address[1]
+
+                # 未登录 → 401（HISC 会话门槛，而非 IH 的 401）
+                status, body, _ = self._http(port, "GET", "/api/ih/summary")
+                self.assertEqual(status, 401)
+
+                # 登录后转调成功
+                status, _, cookie = self._http(port, "POST", "/api/login", {"password": PASSWORD})
+                self.assertEqual(status, 200)
+                cookie = cookie.split(";", 1)[0]
+                status, body, _ = self._http(port, "GET", "/api/ih/summary", cookie=cookie)
+                self.assertEqual(status, 200, body)
+                data = json.loads(body)
+                self.assertEqual(data["consumers"]["count"], 2)
+
+                # 白名单外 → 404（不允许任意路径转发）
+                status, body, _ = self._http(port, "GET", "/api/ih/secretless", cookie=cookie)
+                self.assertEqual(status, 404)
+                self.assertIn("白名单", body)
+
+                # 带查询串转发
+                status, body, _ = self._http(port, "GET", "/api/ih/items?limit=5", cookie=cookie)
+                self.assertEqual(status, 200)
+
+                # **完整响应不得含 IH 管理令牌值**
+                self.assertNotIn(ADMIN_TOKEN, body)
+                status, body, _ = self._http(port, "GET", "/api/ih/summary", cookie=cookie)
+                self.assertNotIn(ADMIN_TOKEN, body)
+
+                # IH 桩收到了且只收到了 Bearer 令牌（由服务端持有）
+                self.assertTrue(_StubIH.seen_auth)
+                self.assertTrue(all(a == "Bearer " + ADMIN_TOKEN for a in _StubIH.seen_auth))
+
+    def test_endpoint_without_ih_base_503(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {
+                "console": {"title": "T", "allow_actions": ["probe"], "allow_write": False,
+                            "ih_admin_base": ""},
+                "groups": [{"id": "g1", "name": "G1"}],
+                "resources": [],
+            }
+            server = console_server.ConsoleServer(
+                ("127.0.0.1", 0), console_server.ConsoleHandler, cfg,
+                config_path=str(Path(tmp) / "config.json"))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            env = {
+                auth_mod.PASSWORD_ENV: auth_mod.hash_password(PASSWORD, iterations=1000),
+                auth_mod.SECRET_ENV: "unit-session-secret",
+                ih.IH_TOKEN_ENV: ADMIN_TOKEN,
+            }
+            with mock.patch.dict(os.environ, env):
+                thread.start()
+                self.addCleanup(thread.join)
+                self.addCleanup(server.shutdown)
+                self.addCleanup(server.server_close)
+                port = server.server_address[1]
+                status, _, cookie = self._http(port, "POST", "/api/login", {"password": PASSWORD})
+                cookie = cookie.split(";", 1)[0]
+                status, body, _ = self._http(port, "GET", "/api/ih/summary", cookie=cookie)
+                self.assertEqual(status, 503)
+                self.assertIn("ih_admin_base", body)
+
+
+class IhWhitelistTests(unittest.TestCase):
+    def test_whitelist_matches_ih_admin_read_paths(self):
+        """HISC 白名单与 IH 只读端点表保持同一张表（防止单边漂移）。"""
+        import sys
+        hub_dir = Path(__file__).resolve().parents[2] / "info-hub"
+        sys.path.insert(0, str(hub_dir))
+        try:
+            import admin as ih_admin
+            ih_names = {p.rsplit("/", 1)[1] for p in ih_admin.ADMIN_READ_PATHS}
+            self.assertEqual(set(ih.IH_PROXY_PATHS.keys()), ih_names)
+        finally:
+            sys.path.pop(0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -12,11 +12,17 @@
 | 10091 | 日程/待买只读视图（HB 消费） | `his-schedule-view.service` | `0.0.0.0` |
 | 10092 | AirMonitor 只读视图（HB 消费） | `his-airmonitor-view.service` | `0.0.0.0` |
 | 10093 | 飞书网关 / HIS 通知出口 | `his-feishu-gateway.service` | `127.0.0.1` |
+| 10098 | HIS 信息中心（HB/语音本机代理） | `his-info-hub.service` | `127.0.0.1` |
 | — | DailyStack 订阅器（无端口） | `his-dailystack-subscriber.service` | — |
+| **10101** | **待办写回服务（HB「已办」→ DS）** | **`his-todo-write.service`** | **`127.0.0.1`** |
 
 全部 `User=kali`。**2026-12-15 起整链 + 小智语音纳管 mode=ha 双机（§10）：unit 双机 disabled，
 启停由 ha-promote/ha-demote 按 registry 调度，不再 enabled**；端口台账 `/etc/ha-ports.registry` 两机已登记。
 四个推送 timer 与 DailyStack 订阅器的启停挂靠见 §10。
+
+> **10101 是待登记端口（本次未部署）**：10090–10098 已占用，10099 曾被 HB 本地测试用过，
+> 故选 10101。部署前须两机 registry 同构追加 `10101|tcp|his-todo-write|127.0.0.1|home-a`
+> （备份 `.bak-20261220-preTodoWrite`），unit 双机 disabled、随 VIP 启停；详见 §12 与需求单 15。
 
 > **为什么不是 10080**：10080 在 Chrome / Firefox 的禁用端口表里（实测 `ERR_UNSAFE_PORT`），
 > 浏览器打不开；最初按 10080 上过一版，确认被拦后整块改到 10090-10093。
@@ -268,6 +274,24 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **验证**：`/health` `version=1.3.0`；`/api/info/presets`（hb 令牌）200、7 预设含 `kind_display_name`（discount_shows（活动）/ home_air（空气）/ home_weather（天气）/ pending_schedule（待办）/ recent_games（游戏）/ recent_shows（活动）/ upcoming_exhibitions（展览））；重启后 HB 门铃自动重连（journal `GET /api/info/events?since=3412`）。
 - **回退**：还原两份 `.bak-20261220-0950-prePresets` → 重启（HB 设置页回到手填输入框，`/panel/ih-presets` 返回空表不报错）。212 随 IH filesync 清单同步（本轮已显式发布，unit disabled 未重启）。
 
+### 11.7 IH `1.3.0→1.4.0` 管理接口 + HISC 信息流七页（重构阶段 1 / R1.1–R1.6；**待部署**）
+
+代码已入库（本提交），**上线按下面步骤执行**（D-A 端口取号 → 备份 → 发布 → 验证 → 审计）：
+
+| # | 步骤（双机） | 说明 |
+|---|---|---|
+| 1 | **D-A 端口取号** | 在双机 `ha-ports.registry` 取一个未用端口号给 IH 管理接口（只绑 `127.0.0.1`），登记 `127.0.0.1|tcp|his-info-hub-admin|home-a`；**编号不进代码**，写进实例配置 |
+| 2 | 凭据 | `/etc/his-info-hub.env` 与 `/etc/his-console.env` **双机**各追加 `HIS_INFO_ADMIN_TOKEN=<随机长串>`（600，改前备份 `.bak-20261220-preStage1`；两台同值） |
+| 3 | IH 实例配置 | `instances/info-hub/config.json`（备份 `.bak-20261220-preStage1`）`server` 节增 `admin_port`（第 1 步取的号）与 `admin_audit_log: "run/admin-audit.log"`；`--check-config` 过 |
+| 4 | HISC 实例配置 | `instances/his-console/config.json`（备份同上）`console` 节增 `ih_admin_base: "http://127.0.0.1:<admin端口>"`、`secret_envs` 增 `HIS_INFO_ADMIN_TOKEN`；**分组改名**：旧「接入」组拆为「插件与端口」+「凭据」（资源重归组，27 张卡一张不少）、旧「推送」组名改「通知出口」（对照仓内 `config.example.json`；四张 IH 卡暂留，R2.5 才删） |
+| 5 | 发布代码 | `git archive HEAD info-hub his-console \| tar -x` → `py_compile` → 双机重启 `his-info-hub`、`his-console`（212 unit disabled，filesync 同步代码，不重启） |
+| 6 | 验证 | `/health` `version=1.4.0`；管理接口本机 `200` / 无令牌 `401`；**从 212/230 以外地址连 `<admin端口>` 不通**；HISC 登录后七页有数据；`ih-verify.py` 全过；HB 三预设照常 |
+| 7 | 审计 | `audit/deploy-audit.log` 记 `info-hub.stage1-admin-deploy`（含端口号与备份文件名） |
+
+**回退**（任一侧独立）：IH 还原两份 `.bak-20261220-preStage1`（配置去掉 `admin_port` 即关闭管理监听，主服务不受影响）→ 重启；HISC 还原配置与 `static/` 旧版 → 重启。管理监听是纯新增，回退不影响查询/投递/fact。
+
+
+
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
 ```bash
@@ -298,3 +322,28 @@ ssh linux230 'cp /home/kali/runspace/voiceserver/xiaozhi-server/data/.config.yam
 # 5) 端口台账（如需同时撤销）
 ssh linux230 'cp /home/kali/runspace/haServer/etc/ha-ports.registry.bak-20261217-preInfoHub /home/kali/runspace/haServer/etc/ha-ports.registry'
 ```
+
+---
+
+## 12. 待办写回服务（10101，需求单 15；代码已就绪，待部署）
+
+> HB kiosk「已办」→ panel 代理 → `his-todo-write.service` → DailyStack `updateRecord`。
+> 写回**不进 schedule-view**（只读、不持 DS 凭据）；只走持有 DS 令牌的 bridge 侧。
+> 完整契约/部署/回滚见 `docs/design/需求单/15-homebrief-待办写回闭环.md`。
+
+| 项 | 值（部署后） |
+|---|---|
+| 服务 | `his-todo-write.service`（`127.0.0.1:10101`，只本机 panel 代理） |
+| 代码 | `/home/kali/runspace/homeinfoserver/dailystack-bridge/write_server.py` |
+| 配置 | 与订阅器共用 `instances/his-dailystack/config.json`（追加写回键，不写令牌） |
+| 凭据 | `/etc/his-todo-write.env`（600 root:root）：`HIS_TODO_WRITE_TOKEN`（入站，同值给 HB）+ `HIS_DAILYSTACK_WRITE_TOKEN`（DS 写令牌） |
+| 端口台账 | **待登记** `10101|tcp|his-todo-write|127.0.0.1|home-a`（两机同构，备份 `.bak-20261220-preTodoWrite`） |
+| 审计 | `instances/his-dailystack/run/write-audit.log`（时间/来源/id/结果，禁 `/tmp`） |
+| HA | mode=ha，unit 双机 **disabled**，随 VIP 启停；`PartOf=his-dailystack-subscriber.service` |
+| 同步 | 无新清单：代码与配置已被 `sync/his-dailystack.env` 覆盖；两机各放 unit + 受管 env（env 不随通道） |
+
+**部署前置**：现役 `HIS_DAILYSTACK_TOKEN` 是只读令牌（`write:[]`），必须用 DS 入口密码换发带
+`write:["kfcOwpte1qIqLkJaUI4Tnf"]` 的新令牌（见需求单 15 §五）。本次**未换发、未部署、未登记端口**。
+
+**回滚**：停 unit → 删 registry 10101 行（保留备份）→ HB 关「已办」→ 必要时 `/api/auth/devices/revoke`
+吊销写令牌（不影响订阅器）；已写入的 `已完成` 不自动回退，DS 网页端手动改回。

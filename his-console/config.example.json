@@ -28,21 +28,30 @@
       "FEISHU_APP_ID",
       "FEISHU_APP_SECRET",
       "XIAOZHI_MANAGER_SECRET",
-      "HIS_INFO_CONSOLE_TOKEN"
-    ]
+      "HIS_INFO_CONSOLE_TOKEN",
+      "HIS_INFO_ADMIN_TOKEN"
+    ],
+    "ih_admin_base": "http://127.0.0.1:10099",
+    "ih_timeout_s": 10
   },
   "groups": [
     {
       "id": "overview",
-      "name": "总览",
+      "name": "巡检",
       "kind": "summary",
       "note": "全部资源一屏巡检"
+    },
+    {
+      "id": "runtime",
+      "name": "运行",
+      "kind": "list",
+      "note": "受管 unit 状态与授权重启"
     },
     {
       "id": "subscription",
       "name": "订阅",
       "kind": "list",
-      "note": "上游增量订阅与游标"
+      "note": "上游增量订阅、IH 数据旧卡（R2.5 移除）与游标"
     },
     {
       "id": "stream",
@@ -52,21 +61,21 @@
     },
     {
       "id": "push",
-      "name": "推送",
+      "name": "通知出口",
       "kind": "list",
-      "note": "HIS 统一通知出口与规则"
+      "note": "HIS 统一通知出口与规则（信息流「推送」页见主导航）"
     },
     {
-      "id": "runtime",
-      "name": "运行",
+      "id": "plugins",
+      "name": "插件与端口",
       "kind": "list",
-      "note": "受管 unit 状态与授权重启"
+      "note": "工具、MCP、端口"
     },
     {
-      "id": "access",
-      "name": "接入",
+      "id": "credentials",
+      "name": "凭据",
       "kind": "list",
-      "note": "工具、MCP、端口、凭据"
+      "note": "凭据存在性"
     }
   ],
   "resources": [
@@ -432,7 +441,7 @@
     {
       "id": "audit-summary",
       "name": "审计摘要",
-      "group": "access",
+      "group": "runtime",
       "kind": "audit_log",
       "enabled": true,
       "tags": [
@@ -452,7 +461,7 @@
     {
       "id": "his-secrets",
       "name": "凭据存在性",
-      "group": "access",
+      "group": "credentials",
       "kind": "env_presence",
       "enabled": true,
       "note": "只显示有没有，永不回显值",
@@ -472,7 +481,7 @@
     {
       "id": "info-hub",
       "name": "HIS InfoHub",
-      "group": "access",
+      "group": "runtime",
       "kind": "info_hub",
       "enabled": true,
       "tags": [
@@ -489,7 +498,7 @@
     {
       "id": "info-hub-facts",
       "name": "HIS InfoHub fact 历史",
-      "group": "access",
+      "group": "subscription",
       "kind": "info_hub_facts",
       "enabled": true,
       "tags": [
@@ -507,7 +516,7 @@
     {
       "id": "info-hub-items",
       "name": "HIS InfoHub 条目",
-      "group": "access",
+      "group": "subscription",
       "kind": "info_hub_items",
       "enabled": true,
       "tags": [
@@ -525,7 +534,7 @@
     {
       "id": "info-hub-sync",
       "name": "HIS InfoHub 手动同步",
-      "group": "access",
+      "group": "subscription",
       "kind": "info_hub_admin",
       "enabled": true,
       "tags": [
@@ -546,7 +555,7 @@
     {
       "id": "mcp-catalog",
       "name": "共享 MCP 目录",
-      "group": "access",
+      "group": "plugins",
       "kind": "mcp_catalog",
       "enabled": false,
       "note": "随小智 HTTP/OTA 口一起关闭（当前无 P4/C5）；回用再启",
@@ -561,7 +570,7 @@
     {
       "id": "mcp-settings",
       "name": "MCP 服务端配置",
-      "group": "access",
+      "group": "plugins",
       "kind": "mcp_settings",
       "enabled": true,
       "spec": {
@@ -571,7 +580,7 @@
     {
       "id": "piper-tts",
       "name": "Piper TTS",
-      "group": "access",
+      "group": "plugins",
       "kind": "tcp_port",
       "enabled": true,
       "spec": {
@@ -585,7 +594,7 @@
     {
       "id": "plugin-tools",
       "name": "插件工具目录",
-      "group": "access",
+      "group": "plugins",
       "kind": "plugin_dir",
       "enabled": true,
       "spec": {
@@ -596,7 +605,7 @@
     {
       "id": "xiaozhi-http",
       "name": "小智 HTTP/OTA",
-      "group": "access",
+      "group": "plugins",
       "kind": "tcp_port",
       "enabled": false,
       "note": "OTA 已关（当前无 P4/C5；回用再启，10094）",
@@ -608,7 +617,7 @@
     {
       "id": "xiaozhi-ws",
       "name": "小智 WebSocket",
-      "group": "access",
+      "group": "plugins",
       "kind": "tcp_port",
       "enabled": true,
       "spec": {

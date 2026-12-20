@@ -29,6 +29,7 @@ from info_hub import (
     ConfigError,
     HUB_VERSION,
     InfoStore,
+    consumer_from_config_row,
     consumer_from_token,
     load_config,
     now_iso,
@@ -39,6 +40,8 @@ from info_hub import (
     sync_due_sources,
     sync_source,
 )
+import admin as admin_mod  # 管理接口（阶段 1 只读 + 令牌签发，重构 R1.1/R1.5）
+import tokens as tokens_mod
 from delivery import DeliveryLedger, publish_once
 from fact import (  # noqa: F401  fact 接入（签认单冻结契约）；MAX_BODY_BYTES 供端点用
     FactError,
@@ -188,7 +191,7 @@ def _json_bytes(obj):
     return json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
 
 
-def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
+def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None):
     delivery_ctx = delivery_ctx or {"enabled": False}
     fact_ctx = fact_ctx or {"enabled": False}
 
@@ -224,6 +227,15 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None):
             if auth.startswith("Bearer "):
                 token = auth[len("Bearer "):].strip()
             consumer = consumer_from_token(cfg, token)
+            if consumer is None and token_store is not None:
+                # 回落：页面签发令牌（R1.5）。env 令牌优先匹配，未命中才查库，
+                # 常规流量零额外开销；吊销后 lookup 返回 None → 401。
+                hit = token_store.lookup(token)
+                if hit and hit["subject_type"] == "consumer":
+                    row = next((c for c in cfg["consumers"]
+                                if c["name"] == hit["subject_id"]), None)
+                    if row is not None:
+                        consumer = consumer_from_config_row(cfg, row)
             if consumer is None:
                 raise ApiError(401, "UNAUTHORIZED", "缺少或无效的消费方令牌")
             return consumer
@@ -995,12 +1007,20 @@ def run_server(cfg, store, synced_on_start=False):
         _purge_facts_daily(fact_ctx)
         sys.stderr.write("[info-hub] fact ingest ENABLED (sources=%s)\n"
                          % sorted(fact_ctx["sources"]))
-    handler = make_handler(cfg, store, delivery_ctx, fact_ctx)
+    # 页面签发令牌库（R1.5）：与条目/事件/账本同库，随 datasync 通道同步备机
+    token_store = tokens_mod.TokenStore(cfg["db_path"])
+    handler = make_handler(cfg, store, delivery_ctx, fact_ctx, token_store=token_store)
     bind = cfg["server"]["bind"]
     port = int(cfg["server"]["port"])
     httpd = ThreadingHTTPServer((bind, port), handler)
     httpd.daemon_threads = True
     stop_event = threading.Event()
+    # 管理接口（R1.1）：只绑 127.0.0.1 的独立监听；未配 admin_port = 关闭
+    admin_httpd = None
+    admin_ctx = admin_mod.build_admin_ctx(cfg, store, delivery_ctx, fact_ctx, token_store)
+    started = admin_mod.start_admin_server(admin_ctx)
+    if started:
+        admin_httpd = started[0]
     # 上游变更订阅（source.wake）：每源一条线程，叫醒调度立刻拉快照；轮询仍是兜底
     wake = _WakeSignals()
     for sid, s in cfg["sources"].items():
@@ -1015,16 +1035,19 @@ def run_server(cfg, store, synced_on_start=False):
         name="info-hub-scheduler", daemon=True,
     )
     scheduler.start()
-    sys.stderr.write("[info-hub] listening on http://%s:%s (delivery=%s, fact=%s)\n"
+    sys.stderr.write("[info-hub] listening on http://%s:%s (delivery=%s, fact=%s, admin=%s)\n"
                      % (bind, port,
                         "on" if delivery_ctx.get("enabled") else "readonly",
-                        "on" if fact_ctx.get("enabled") else "off"))
+                        "on" if fact_ctx.get("enabled") else "off",
+                        "on" if admin_httpd else "off"))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         stop_event.set()
+        if admin_httpd:
+            admin_httpd.server_close()
         httpd.server_close()
 
 

@@ -40,6 +40,9 @@ DEFAULT_CONSOLE = {
     "login_window_s": 60,
     # —— D2 告警出口：全部飞书；该级别再加送 HB ——
     "alert_hb_level": "high",
+    # —— R1.2 IH 信息流只读数据源（转调层）：地址按台账登记的管理端口填实例配置 ——
+    "ih_admin_base": "",
+    "ih_timeout_s": 10,
 }
 
 

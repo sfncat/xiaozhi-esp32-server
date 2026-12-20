@@ -1,12 +1,18 @@
 "use strict";
 
-/* 通用渲染器：只认 schema + view 两个契约，不认识任何具体业务。
-   新增业务只改 config.json；这里不需要加代码。 */
+/* HISC 外壳（重构阶段 1 / R1.3）：
+   - 登录 / 会话、导航、hash 路由、api 封装、操作审计面板、设置页 —— 都在这里；
+   - 信息中心六页（总览/接入/数据/取用/推送/流水）各自一个 ih-*.js 文件，
+     通过 window.CPAGES 注册，本外壳只负责调度；
+   - 「运维」页 = 旧通用卡片渲染器全量保留（21 kind / 27 资源不认识任何具体业务），
+     分组以页内子标签切换（巡检 / 运行 / 订阅 / 流水 / 通知出口 / 插件与端口 / 凭据）。
+   仍是无依赖原生 JS，无构建。 */
 
 const state = {
   schema: null,
   view: null,
-  group: null,
+  page: "overview",       // 当前路由
+  opsGroup: null,         // 运维页当前分组
   filter: "",
   outputs: {},
   settingsOpen: false,
@@ -14,6 +20,8 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+/* ------------------------------------------------------------ 公共工具（页面文件经 window.H 使用） */
 
 function esc(value) {
   if (value === null || value === undefined) return "";
@@ -26,26 +34,35 @@ function icon(name) {
   return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 }
 
-const STATE_TEXT = { ok: "正常", warn: "告警", bad: "异常", error: "错误", disabled: "停用", muted: "未知" };
-
-// 操作状态：已受理（只有意图）/ 执行中（保留）/ 成功 / 失败 / 结果未知。
-const OP_STATUS = {
-  accepted: "已受理", running: "执行中", pending: "执行中",
-  success: "成功", failed: "失败", unknown: "结果未知",
-};
-function opStatusText(value) {
-  return OP_STATUS[value] || value || "已受理";
+function fmtTime(iso) {
+  if (!iso) return "-";
+  return String(iso).slice(11, 19);
 }
-function opStatusTone(value) {
-  if (value === "success") return "ok";
-  if (value === "failed") return "bad";
-  if (value === "unknown") return "warn";
-  return "muted";
+function fmtDay(iso) {
+  if (!iso) return "-";
+  return String(iso).slice(0, 10);
+}
+function fmtAgo(iso, nowIso) {
+  if (!iso) return "-";
+  const t = Date.parse(iso);
+  const base = nowIso ? Date.parse(nowIso) : Date.now();
+  if (Number.isNaN(t) || Number.isNaN(base)) return "-";
+  const s = Math.max(0, Math.round((base - t) / 1000));
+  if (s < 60) return `${s}秒前`;
+  if (s < 3600) return `${Math.round(s / 60)}分钟前`;
+  if (s < 86400) return `${Math.round(s / 3600)}小时前`;
+  return `${Math.round(s / 86400)}天前`;
 }
 
-function stateBadge(value) {
+const STATE_TEXT = { ok: "正常", warn: "告警", bad: "异常", error: "错误", disabled: "停用", muted: "未知", stale: "陈旧", never_synced: "未同步",
+  active: "有效", tombstone: "已下架", expired: "已过期", cancelled: "已取消" };
+function badge(value) {
   const known = STATE_TEXT[value] ? value : "muted";
-  return `<span class="badge badge--${known}"><span class="dot"></span>${esc(STATE_TEXT[known])}</span>`;
+  const tone = (known === "stale" || known === "never_synced" || known === "expired") ? "warn"
+    : known === "active" ? "ok"
+    : (known === "tombstone" || known === "cancelled") ? "muted"
+    : known;
+  return `<span class="badge badge--${tone}"><span class="dot"></span>${esc(STATE_TEXT[known])}</span>`;
 }
 
 async function api(path, options = {}) {
@@ -60,11 +77,22 @@ async function api(path, options = {}) {
   return data;
 }
 
+/* IH 信息流数据（R1.2 转调层）：/api/ih/<name>；IH 的业务错误对象转成异常 */
+async function ihGet(name, params) {
+  const query = new URLSearchParams(params || {});
+  const suffix = query.toString() ? `?${query}` : "";
+  const data = await api(`/api/ih/${name}${suffix}`);
+  if (data && data.ok === false && data.error) throw new Error(data.error.message || data.error.code);
+  return data;
+}
+
+window.H = { esc, icon, api, ihGet, badge, fmtTime, fmtDay, fmtAgo };
+window.CPAGES = {};
+
 function showLogin(message) {
   $("app").classList.add("hidden");
   $("login").classList.remove("hidden");
   $("login-error").textContent = message || "";
-  state.settingsOpen = false;
   $("password").focus();
 }
 
@@ -73,25 +101,107 @@ function showApp() {
   $("app").classList.remove("hidden");
 }
 
-/* ------------------------------------------------------------------ schema */
+/* ------------------------------------------------------------------- 路由 */
+
+const PAGE_TITLES = {
+  overview: ["总览", "整条信息流现在健康吗"],
+  sources: ["接入", "有哪些信息源，各自好不好"],
+  data: ["数据", "IH 里现在有什么"],
+  users: ["取用", "谁在取信息，能取什么"],
+  push: ["推送", "什么会推出去，推成没成"],
+  flow: ["流水", "进来了什么、发了什么、谁改了什么"],
+  ops: ["运维", "服务和机器本身（通用巡检卡片）"],
+  settings: ["设置", "管理口令与系统选项"],
+};
+
+function routeFromHash() {
+  const name = (location.hash || "").replace(/^#\/?/, "");
+  return PAGE_TITLES[name] ? name : "overview";
+}
 
 function renderNav() {
+  document.querySelectorAll("#nav .nav__item").forEach((btn) => {
+    const active = btn.dataset.page === state.page;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-current", active ? "page" : "false");
+  });
+}
+
+async function activatePage(refresh) {
+  const page = state.page;
+  const [title, note] = PAGE_TITLES[page];
+  $("view-title").textContent = title;
+  $("view-note").textContent = note;
+  renderNav();
+  const isOps = page === "ops";
+  const isSettings = page === "settings";
+  $("ops-root").classList.toggle("hidden", !isOps);
+  $("search-box").classList.toggle("hidden", !isOps);
+  $("settings-panel").classList.toggle("hidden", !isSettings);
+  // 操作审计面板是浮层：打开时不被路由切换顶掉
+  if (!isOps && !isSettings) $("page-root").classList.remove("hidden");
+  if (isSettings) {
+    $("page-root").classList.add("hidden");
+    $("page-root").innerHTML = "";
+    return;
+  }
+  if (isOps) {
+    $("page-root").innerHTML = "";
+    await renderOpsPage(refresh);
+    return;
+  }
+  const renderer = window.CPAGES[page];
+  const root = $("page-root");
+  root.classList.remove("hidden");
+  root.innerHTML = `<p class="tiny">加载中…</p>`;
+  try {
+    await renderer.render(root, { refresh: !!refresh });
+  } catch (exc) {
+    if (exc.message !== "unauthorized") {
+      root.innerHTML = `<div class="banner banner--warn">加载失败：${esc(exc.message)}</div>`;
+    }
+  }
+}
+
+function go(page) {
+  if (!PAGE_TITLES[page]) return;
+  if (state.page === page) return;
+  state.page = page;
+  location.hash = "/" + page;  // hashchange 只服务前进/后退与直达链接；这里自己激活，别等事件
+  activatePage(false).catch(() => {});
+}
+
+window.addEventListener("hashchange", () => {
+  const page = routeFromHash();
+  if (page !== state.page) {
+    state.page = page;
+    activatePage(false).catch(() => {});
+  }
+});
+
+/* ------------------------------------------------------------ 运维页（旧渲染器全量保留） */
+
+function renderOpsTabs() {
   const groups = state.schema.groups || [];
-  $("nav").innerHTML = groups.map((group) => `
-    <button type="button" class="nav__item${!state.settingsOpen && group.id === state.group ? " is-active" : ""}"
-            data-group="${esc(group.id)}" aria-current="${!state.settingsOpen && group.id === state.group ? "page" : "false"}">
-      ${icon("layers")}
-      <span class="nav__label">${esc(group.name)}</span>
-      <span class="nav__count">${esc(group.count)}</span>
-    </button>`).join("") + `
-    <button type="button" class="nav__item nav__item--settings${state.settingsOpen ? " is-active" : ""}"
-            data-settings="1" aria-current="${state.settingsOpen ? "page" : "false"}">
-      ${icon("settings")}
-      <span class="nav__label">设置</span>
-    </button>`;
-  $("brand-title").textContent = state.schema.title || "HIS 管理控制台";
-  $("brand-sub").textContent = state.schema.subtitle || "";
-  document.title = (state.schema.title || "HIS 管理控制台");
+  $("ops-tabs").innerHTML = groups.map((group) => `
+    <button type="button" class="subtab${group.id === state.opsGroup ? " is-active" : ""}"
+            data-group="${esc(group.id)}">${esc(group.name)}
+      <span class="tiny">${esc(group.count)}</span></button>`).join("");
+}
+
+function groupById(id) {
+  return (state.schema.groups || []).find((g) => g.id === id) || null;
+}
+
+async function loadView(refresh) {
+  const group = groupById(state.opsGroup);
+  const aggregate = !group || group.kind === "summary";
+  const query = new URLSearchParams();
+  if (!aggregate) query.set("group", group.id);
+  if (refresh) query.set("refresh", "1");
+  const data = await api("/api/view?" + query.toString());
+  state.view = data;
+  renderView();
 }
 
 function renderConfigHealth() {
@@ -104,23 +214,6 @@ function renderConfigHealth() {
     <ul>${errors.map((e) => `<li><code>${esc(e.scope)}</code> ${esc(e.message)}</li>`).join("")}</ul>`;
 }
 
-/* ------------------------------------------------------------------- views */
-
-function groupById(id) {
-  return (state.schema.groups || []).find((g) => g.id === id) || null;
-}
-
-async function loadView(refresh) {
-  const group = groupById(state.group);
-  const aggregate = !group || group.kind === "summary";
-  const query = new URLSearchParams();
-  if (!aggregate) query.set("group", group.id);
-  if (refresh) query.set("refresh", "1");
-  const data = await api("/api/view?" + query.toString());
-  state.view = data;
-  renderView();
-}
-
 function renderKpis() {
   const summary = state.view.summary || {};
   const items = [
@@ -131,7 +224,6 @@ function renderKpis() {
     ["未知", summary.muted || 0, "muted"],
     ["停用", summary.disabled, "muted"],
   ];
-  // A2 摘要：配置体检问题数与数据陈旧数（通用聚合，无业务硬编码）。
   if (summary.config_errors !== undefined) {
     items.push(["配置问题", summary.config_errors, summary.config_errors ? "warn" : "ok"]);
   }
@@ -182,10 +274,10 @@ function renderSection(section) {
   if (section.type === "timeline") {
     const rows = (section.items || []).map((it) => {
       const send = it.direction === "send";
-      const badge = send ? "发出" : "收到";
+      const dirBadge = send ? "发出" : "收到";
       return `<details class="tl-item ${send ? "tl-send" : "tl-recv"}">
         <summary class="tl-head">
-          <span class="tl-badge">${badge}</span>
+          <span class="tl-badge">${dirBadge}</span>
           <span class="tl-time">${esc(it.time || "")}</span>
           <span class="tl-summary" title="${esc(it.summary || "")}">${esc(it.summary || "")}</span>
           <span class="tl-source">${esc(it.source || "")}</span>
@@ -218,7 +310,7 @@ function renderCard(resource) {
         <h3 class="card__title">${esc(resource.name)}</h3>
         <p class="card__meta tiny"><code>${esc(resource.id)}</code> · ${esc(resource.kind)}</p>
       </div>
-      ${stateBadge(resource.state)}
+      ${badge(resource.state)}
     </header>
     ${(resource.tags || []).length ? `<ul class="tags">${resource.tags.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
     ${renderMetrics(resource)}
@@ -239,7 +331,7 @@ function renderFullCard(resource) {
         <h3 class="card__title">${esc(resource.name)}</h3>
         <p class="card__meta tiny"><code>${esc(resource.id)}</code> · ${esc(resource.kind)}</p>
       </div>
-      ${stateBadge(resource.state)}
+      ${badge(resource.state)}
     </header>
     ${(resource.tags || []).length ? `<ul class="tags">${resource.tags.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
     ${renderMetrics(resource)}
@@ -254,7 +346,7 @@ function renderSummaryTable() {
   const rows = (state.view.resources || []).filter(matchFilter).map((r) => `
     <tr>
       <td><strong>${esc(r.name)}</strong><br><code class="tiny">${esc(r.id)}</code></td>
-      <td>${stateBadge(r.state)}</td>
+      <td>${badge(r.state)}</td>
       <td class="tiny">${esc(r.kind)}</td>
       <td>${(r.metrics || []).slice(0, 2).map((m) => `<span class="pill">${esc(m.label)} ${esc(m.value)}</span>`).join(" ")}</td>
       <td class="tiny">${esc(r.detail)}</td>
@@ -266,41 +358,31 @@ function renderSummaryTable() {
 
 function renderView() {
   const settings = state.settingsOpen;
-  const ops = state.operationsOpen;
-  const panel = settings || ops;
+  const opsPanel = state.operationsOpen;
+  const overlay = settings || opsPanel;
   $("settings-panel").classList.toggle("hidden", !settings);
-  $("operations-panel").classList.toggle("hidden", !ops);
-  $("kpis").classList.toggle("hidden", panel);
-  $("cards").classList.toggle("hidden", panel);
-  $("empty").classList.toggle("hidden", panel || (state.view.resources || []).filter(matchFilter).length > 0);
-  $("config-health").classList.toggle("hidden", panel || !((state.schema && state.schema.errors) || []).length);
-  $("search-box").classList.toggle("hidden", panel);
-  $("refresh").classList.toggle("hidden", panel);
-  $("ops").setAttribute("aria-pressed", ops ? "true" : "false");
-  if (settings) {
-    $("view-title").textContent = "设置";
-    $("view-note").textContent = "管理口令与系统选项";
-    return;
-  }
-  if (ops) {
+  $("operations-panel").classList.toggle("hidden", !opsPanel);
+  $("kpis").classList.toggle("hidden", overlay);
+  $("cards").classList.toggle("hidden", overlay);
+  $("empty").classList.toggle("hidden", overlay || (state.view.resources || []).filter(matchFilter).length > 0);
+  $("config-health").classList.toggle("hidden", overlay || !((state.schema && state.schema.errors) || []).length);
+  $("ops").setAttribute("aria-pressed", opsPanel ? "true" : "false");
+  if (settings) { $("view-title").textContent = "设置"; return; }
+  if (opsPanel) {
     $("view-title").textContent = "操作审计";
     $("view-note").textContent = "写动作的意图 / 结果追踪（操作 ID）";
     loadOperations();
     return;
   }
-  const group = groupById(state.group);
-  $("view-title").textContent = group ? group.name : "总览";
-  $("view-note").textContent = group ? (group.note || "") : "";
+  const group = groupById(state.opsGroup);
   renderKpis();
   const resources = (state.view.resources || []).filter(matchFilter);
   $("empty").classList.toggle("hidden", resources.length > 0);
-  // 窄屏表格会横向裁切，总览改用卡片，保证首屏可读。
   const narrow = window.matchMedia("(max-width: 700px)").matches;
   if ((!group || group.kind === "summary") && !narrow) {
     $("cards").className = "cards cards--wide";
     $("cards").innerHTML = renderSummaryTable();
   } else if (group && group.kind === "full") {
-    // 整页分组：单列全宽，明细默认铺开（流水这类时间线要看得全）。
     $("cards").className = "cards cards--wide";
     $("cards").innerHTML = resources.map(renderFullCard).join("");
   } else {
@@ -309,19 +391,25 @@ function renderView() {
   }
 }
 
+async function renderOpsPage(refresh) {
+  renderOpsTabs();
+  renderConfigHealth();
+  if (!state.opsGroup) state.opsGroup = (state.schema.groups[0] || {}).id || null;
+  renderOpsTabs();
+  await loadView(false);
+}
+
 /* ----------------------------------------------------------------- actions */
 
 async function runAction(button) {
   const resourceId = button.dataset.resource;
   const actionId = button.dataset.action;
-  // 写动作（非只读）或标记了 confirm 的动作，走服务端二次确认。
   const needsConfirm = button.dataset.confirm === "1" || button.dataset.readonly === "0";
   button.disabled = true;
   state.outputs[resourceId] = "执行中…";
   renderView();
   const url = `/api/action/${encodeURIComponent(resourceId)}/${encodeURIComponent(actionId)}`;
   try {
-    // 需要参数的动作（C2 配置发布）：先要一份候选 JSON（试点用 prompt，后续可换表单）。
     let params = null;
     if (button.dataset.params === "1") {
       const raw = window.prompt("输入候选参数（JSON 对象，只写要改的字段）", "{}");
@@ -384,7 +472,21 @@ async function runAction(button) {
   if (state.operationsOpen) loadOperations();
 }
 
-/* ---------------------------------------------------------- 操作审计页 */
+/* ---------------------------------------------------------- 操作审计浮层 */
+
+const OP_STATUS = {
+  accepted: "已受理", running: "执行中", pending: "执行中",
+  success: "成功", failed: "失败", unknown: "结果未知",
+};
+function opStatusText(value) {
+  return OP_STATUS[value] || value || "已受理";
+}
+function opStatusTone(value) {
+  if (value === "success") return "ok";
+  if (value === "failed") return "bad";
+  if (value === "unknown") return "warn";
+  return "muted";
+}
 
 async function loadOperations() {
   const list = $("operations-list");
@@ -426,10 +528,12 @@ async function boot() {
   }
   showApp();
   state.schema = await api("/api/schema");
-  state.group = (state.schema.groups[0] || {}).id || null;
-  renderNav();
-  renderConfigHealth();
-  await loadView(false);
+  state.opsGroup = (state.schema.groups[0] || {}).id || null;
+  $("brand-title").textContent = state.schema.title || "HIS 管理控制台";
+  $("brand-sub").textContent = state.schema.subtitle || "";
+  document.title = state.schema.title || "HIS 管理控制台";
+  state.page = routeFromHash();
+  await activatePage(false);
 }
 
 $("login-form").addEventListener("submit", async (event) => {
@@ -445,33 +549,21 @@ $("login-form").addEventListener("submit", async (event) => {
 
 $("logout").addEventListener("click", async () => {
   await api("/api/logout", { method: "POST", body: "{}" }).catch(() => {});
-  state.schema = null; state.view = null; state.outputs = {}; state.settingsOpen = false;
-  state.operationsOpen = false;
+  state.schema = null; state.view = null; state.outputs = {};
+  state.settingsOpen = false; state.operationsOpen = false;
   showLogin("");
 });
 
-$("nav").addEventListener("click", async (event) => {
+$("nav").addEventListener("click", (event) => {
   const button = event.target.closest(".nav__item");
   if (!button) return;
-  if (button.dataset.settings) {
-    state.settingsOpen = true;
-    state.operationsOpen = false;
-    renderNav();
-    renderView();
-    $("current-password").focus();
-    return;
-  }
-  state.settingsOpen = false;
-  state.operationsOpen = false;
-  state.group = button.dataset.group;
-  renderNav();
-  await loadView(false).catch((exc) => { if (exc.message !== "unauthorized") $("cards").innerHTML = `<p class="tiny">${esc(exc.message)}</p>`; });
+  go(button.dataset.page);
 });
 
 $("ops").addEventListener("click", () => {
   state.operationsOpen = !state.operationsOpen;
-  if (state.operationsOpen) state.settingsOpen = false;
   renderView();
+  if (state.operationsOpen) loadOperations();
 });
 
 $("password-form").addEventListener("submit", async (event) => {
@@ -510,12 +602,24 @@ $("password-form").addEventListener("submit", async (event) => {
 
 $("refresh").addEventListener("click", async () => {
   state.outputs = {};
-  await loadView(true).catch((exc) => { if (exc.message !== "unauthorized") $("stamp").textContent = exc.message; });
+  if (state.page === "ops") {
+    await loadView(true).catch((exc) => { if (exc.message !== "unauthorized") $("stamp").textContent = exc.message; });
+  } else {
+    await activatePage(true).catch(() => {});
+  }
 });
 
 $("filter").addEventListener("input", (event) => {
   state.filter = event.target.value.trim().toLowerCase();
-  if (state.view) renderView();
+  if (state.page === "ops" && state.view) renderView();
+});
+
+$("ops-tabs").addEventListener("click", async (event) => {
+  const button = event.target.closest(".subtab");
+  if (!button) return;
+  state.opsGroup = button.dataset.group;
+  renderOpsTabs();
+  await loadView(false).catch((exc) => { if (exc.message !== "unauthorized") $("cards").innerHTML = `<p class="tiny">${esc(exc.message)}</p>`; });
 });
 
 $("cards").addEventListener("click", (event) => {
