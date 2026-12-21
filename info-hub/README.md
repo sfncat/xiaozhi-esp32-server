@@ -110,7 +110,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 | `/api/admin/config` | GET | 当前配置（`_tz` 等运行时键剔除，密钥形键值脱敏） |
 | `/api/admin/items?kind=&source=&status=&q=&limit=&offset=` | GET | 条目列表（管理口径全字段）+ `kind_counts`，翻页/筛选 |
 | `/api/admin/timeline?channel=in/out/all&limit=&offset=` | GET | 流水：进入=events、发出=投递审计 |
-| `/api/admin/consumers` | GET | 消费方表：权限/白名单/令牌来源（env 名与库内签发令牌元数据，无任何令牌值） |
+| `/api/admin/consumers` | GET | 消费方表：权限/白名单/令牌来源（env 名与库内签发令牌元数据，无任何令牌值；消费方令牌带 `subject_type/subject_id/subject_display`，另有顶层 `source_tokens`） |
 | `/api/admin/deliveries?limit=&status=` | GET | 发送账本（`kind='delivery'` 真实发送） |
 | `/api/admin/facts?source=&level=&since=&limit=` | GET | fact 历史只读（同 `/api/info/facts` 口径；未启用时回 `enabled:false`） |
 | `/api/admin/tokens` | POST | **签发令牌**（`{subject_type: consumer/source, subject_id, label, scope?}`，scope 缺省 read）；明文只在响应出现一次 |
