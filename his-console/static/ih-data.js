@@ -14,15 +14,18 @@ CPAGES.data = {
     let sourceNames = {};
     let kindNames = {};
     try {
-      const [cons, cfg] = await Promise.all([ihGet("consumers"), ihGet("config")]);
-      consumers = cons.consumers || [];
+      consumers = (await ihGet("consumers")).consumers || [];
+    } catch (e) { consumers = []; }
+    try {
+      const cfgResp = await ihGet("config");
+      const cfg = (cfgResp && cfgResp.config) || {};
       sourceNames = Object.fromEntries(Object.entries(cfg.sources || {}).map(([id, s]) => [
         id, (s && s.display_name) || id,
       ]));
       kindNames = Object.fromEntries(Object.entries(cfg.kinds || {}).map(([id, k]) => [
         id, (k && k.display_name) || id,
       ]));
-    } catch (e) { consumers = []; }
+    } catch (e) { /* 取不到配置时回退内部 ID */ }
     const sourceLabel = (id) => sourceNames[id] || id;
     const kindLabel = (id) => kindNames[id] || id;
 

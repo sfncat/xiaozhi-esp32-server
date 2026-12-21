@@ -13,7 +13,8 @@ CPAGES.users = {
     let sources = [];
     let kindNames = {};
     try {
-      const [cons, cfg] = await Promise.all([ihGet("consumers"), ihGet("config")]);
+      const [cons, cfgResp] = await Promise.all([ihGet("consumers"), ihGet("config")]);
+      const cfg = (cfgResp && cfgResp.config) || {};
       consumers = cons.consumers || [];
       sources = Object.entries(cfg.sources || {}).map(([id, s]) => ({
         id,

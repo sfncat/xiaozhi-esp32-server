@@ -12,7 +12,8 @@ CPAGES.flow = {
     let sourceNames = {};
     let kindNames = {};
     try {
-      const cfg = await ihGet("config");
+      const cfgResp = await ihGet("config");
+      const cfg = (cfgResp && cfgResp.config) || {};
       sourceNames = Object.fromEntries(Object.entries(cfg.sources || {}).map(([id, s]) => [
         id, (s && s.display_name) || id,
       ]));
