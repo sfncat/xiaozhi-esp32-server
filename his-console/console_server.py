@@ -388,6 +388,32 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if not self._require_auth():
             return
         try:
+            if path == "/api/ih/tokens":
+                # 令牌签发转调（R2.4 提前落地，2026-12-21）：登录态 + 审计可写门槛；
+                # 新令牌明文只进响应（页面显示一次），审计只记 id/主体/scope，永不落明文
+                if not self._audit_writable():
+                    _send_json(self, 503, {"error": "审计不可写，已拒绝签发"})
+                    return
+                body = self._read_json()
+                status, resp_body, ctype = ih.proxy_token_issue(
+                    cfg.get("console") or {}, body)
+                detail = {}
+                try:
+                    tok = (json.loads(resp_body.decode("utf-8")) or {}).get("token") or {}
+                    detail = {"id": tok.get("id"), "subject_type": tok.get("subject_type"),
+                              "subject_id": tok.get("subject_id"), "scope": tok.get("scope")}
+                except (ValueError, UnicodeDecodeError):
+                    detail = {}
+                self._audit("ih.token.issue", detail,
+                            "ok" if status == 200 else "failed", ok=(status == 200))
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(resp_body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(resp_body)
+                return
             if path == "/api/logout":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -530,6 +556,44 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 _send_json(self, 200, result)
                 return
             _send_json(self, 404, {"error": "接口不存在"})
+        except Exception as exc:  # noqa: BLE001
+            _send_json(self, 500, {"error": adapters.redact(exc, cfg)})
+
+    def do_DELETE(self):
+        """目前仅承接令牌吊销转调（/api/ih/tokens/<id>，R2.4 提前落地）。"""
+        if self._maybe_redirect_https():
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path
+        cfg = self.server.cfg
+        if not self._require_auth():
+            return
+        try:
+            if path.startswith("/api/ih/tokens/"):
+                # 吊销转调：IH 侧幂等（重复吊销返回 200 + note）；失败也审计
+                if not self._audit_writable():
+                    _send_json(self, 503, {"error": "审计不可写，已拒绝吊销"})
+                    return
+                raw_id = path[len("/api/ih/tokens/"):].strip("/")
+                status, resp_body, ctype = ih.proxy_token_revoke(
+                    cfg.get("console") or {}, raw_id)
+                already = False
+                try:
+                    parsed_body = json.loads(resp_body.decode("utf-8"))
+                    already = "已是吊销状态" in str((parsed_body or {}).get("note") or "")
+                except (ValueError, UnicodeDecodeError):
+                    pass
+                self._audit("ih.token.revoke", {"id": raw_id, "already": already},
+                            "ok" if status == 200 else "failed", ok=(status == 200))
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(resp_body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(resp_body)
+                return
+            _send_json(self, 405, {"error": "不支持的 DELETE 路径"})
         except Exception as exc:  # noqa: BLE001
             _send_json(self, 500, {"error": adapters.redact(exc, cfg)})
 

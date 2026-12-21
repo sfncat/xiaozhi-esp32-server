@@ -6,8 +6,10 @@
   结果原样回给浏览器；**浏览器永远接触不到 IH 的任何令牌**。
 - IH 管理地址写在 HISC 配置 `console.ih_admin_base`（如 http://127.0.0.1:<admin_port>，
   端口按台账登记值填实例配置，不进代码）；未配置 → 503。
-- 只放行只读端点白名单（与 IH admin.ADMIN_READ_PATHS 同一张表），不接受任意路径转发；
-  阶段 2 的写操作（PUT/DELETE/POST 配置）在 R2.4 按同一模式另行加白。
+- 只放行白名单端点（与 IH admin 读端点同一张表），不接受任意路径转发；
+  写转调仅两条固定路径（R2.4 提前落地，2026-12-21）：签发 `POST /api/ih/tokens`、
+  吊销 `DELETE /api/ih/tokens/<id>`，body 由本层先做白名单校验再转发；
+  IH 管理令牌只出现在服务端 env，签发响应里的新令牌明文只经浏览器显示一次（不落 HISC 审计）。
 - 转调失败不吞：IH 不可达 502、超时 504，IH 自己的状态码原样透传。
 """
 
@@ -28,6 +30,14 @@ IH_PROXY_PATHS = {
 }
 IH_TOKEN_ENV = "HIS_INFO_ADMIN_TOKEN"
 DEFAULT_TIMEOUT_S = 10
+# 写转调（令牌签发/吊销）的本层白名单：与 IH tokens.py 的口径一致
+ALLOWED_SCOPES = ("read", "write")
+ALLOWED_SUBJECT_TYPES = ("consumer", "source")
+_JSON = "application/json; charset=utf-8"
+
+
+def _json_bytes(status, obj):
+    return status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), _JSON
 
 
 def ih_settings(console_cfg):
@@ -38,38 +48,82 @@ def ih_settings(console_cfg):
     }
 
 
-def proxy_get(console_cfg, name, query=""):
-    """转调一次 GET。返回 (status, body_bytes, content_type)。
+def _proxy_request(console_cfg, method, target_path, payload=None, query=""):
+    """持 env 令牌对 IH 管理接口发一次请求；返回 (status, body_bytes, content_type)。
 
-    name 必须在 IH_PROXY_PATHS 白名单内；query 是原始查询串（原样透传）。"""
-    target_path = IH_PROXY_PATHS.get(name)
-    if target_path is None:
-        return 404, json.dumps({"error": "未在只读白名单内：%s" % name},
-                               ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8"
+    不可达/超时归一成 502（超时语义由调用方不需要区分）；IH 业务错误码原样透传。"""
     settings = ih_settings(console_cfg)
     if not settings["base"]:
-        return 503, json.dumps({"error": "未配置 IH 管理地址（console.ih_admin_base）"},
-                               ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8"
+        return _json_bytes(503, {"error": "未配置 IH 管理地址（console.ih_admin_base）"})
     token = os.environ.get(IH_TOKEN_ENV, "")
     if not token:
-        return 503, json.dumps({"error": "未配置 %s，无法转调 IH" % IH_TOKEN_ENV},
-                               ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8"
+        return _json_bytes(503, {"error": "未配置 %s，无法转调 IH" % IH_TOKEN_ENV})
     url = settings["base"].rstrip("/") + target_path
     if query:
         url += "?" + query
-    req = urllib.request.Request(url, method="GET")
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Authorization", "Bearer " + token)
+    if data is not None:
+        req.add_header("Content-Type", _JSON)
     try:
         with urllib.request.urlopen(req, timeout=settings["timeout"]) as resp:
-            return resp.status, resp.read(), resp.headers.get("Content-Type") or \
-                "application/json; charset=utf-8"
+            return resp.status, resp.read(), resp.headers.get("Content-Type") or _JSON
     except urllib.error.HTTPError as exc:
         # IH 的业务错误（401/404/400…）原样透传，给页面展示
         try:
             body = exc.read()
         except OSError:
             body = b"{}"
-        return exc.code, body, "application/json; charset=utf-8"
+        return exc.code, body, _JSON
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return 502, json.dumps({"error": "IH 管理接口不可达：%s" % exc},
-                               ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8"
+        return _json_bytes(502, {"error": "IH 管理接口不可达：%s" % exc})
+
+
+def proxy_get(console_cfg, name, query=""):
+    """转调一次 GET。返回 (status, body_bytes, content_type)。
+
+    name 必须在 IH_PROXY_PATHS 白名单内；query 是原始查询串（原样透传）。"""
+    target_path = IH_PROXY_PATHS.get(name)
+    if target_path is None:
+        return _json_bytes(404, {"error": "未在只读白名单内：%s" % name})
+    return _proxy_request(console_cfg, "GET", target_path, query=query)
+
+
+def proxy_token_issue(console_cfg, payload):
+    """签发令牌转调（R2.4 提前落地）：本层先白名单校验，再转发 IH 签发。
+
+    响应体含新令牌明文（只显示一次），HISC 审计只记 id/主体/scope。"""
+    if not isinstance(payload, dict):
+        return _json_bytes(400, {"error": "请求体必须是 JSON 对象"})
+    subject_type = payload.get("subject_type")
+    subject_id = payload.get("subject_id")
+    scope = payload.get("scope") or "read"
+    label = payload.get("label") or ""
+    if subject_type not in ALLOWED_SUBJECT_TYPES:
+        return _json_bytes(400, {"error": "subject_type 只允许 consumer/source"})
+    if not isinstance(subject_id, str) or not subject_id.strip() or len(subject_id) > 64:
+        return _json_bytes(400, {"error": "subject_id 必填且不超过 64 字符"})
+    if scope not in ALLOWED_SCOPES:
+        return _json_bytes(400, {"error": "scope 只允许 read/write"})
+    if not isinstance(label, str) or len(label) > 100:
+        return _json_bytes(400, {"error": "label 必须是字符串且不超过 100 字符"})
+    return _proxy_request(console_cfg, "POST", "/api/admin/tokens", payload={
+        "subject_type": subject_type,
+        "subject_id": subject_id.strip(),
+        "scope": scope,
+        "label": label,
+    })
+
+
+def proxy_token_revoke(console_cfg, token_id):
+    """吊销令牌转调：token_id 必须是正整数；幂等语义由 IH 侧保证。"""
+    try:
+        token_id_int = int(token_id)
+    except (TypeError, ValueError):
+        return _json_bytes(400, {"error": "令牌 id 必须是整数"})
+    if token_id_int <= 0:
+        return _json_bytes(400, {"error": "令牌 id 必须是正整数"})
+    return _proxy_request(console_cfg, "DELETE", "/api/admin/tokens/%d" % token_id_int)

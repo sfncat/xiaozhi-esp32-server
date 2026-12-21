@@ -260,5 +260,200 @@ class IhWhitelistTests(unittest.TestCase):
             sys.path.pop(0)
 
 
+# --------------------------------------------------------- 令牌签发/吊销转调（R2.4 提前）--
+
+ISSUED_PLAINTEXT = "unit-issued-plaintext-token-never-in-audit"
+
+
+class _TokenStubIH(BaseHTTPRequestHandler):
+    """IH 管理接口桩（令牌路径）：POST 签发 / DELETE 吊销；subject_id=bad → 400。"""
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.headers.get("Authorization", "") != "Bearer " + ADMIN_TOKEN:
+            return self._send(401, {"ok": False, "error": {"code": "UNAUTHORIZED",
+                                                           "message": "bad token"}})
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        if payload.get("subject_id") == "bad":
+            return self._send(400, {"ok": False, "error": {"code": "BAD_SUBJECT",
+                                                           "message": "未知消费方: bad"}})
+        self._send(200, {
+            "ok": True,
+            "token": {"id": 42, "token": ISSUED_PLAINTEXT, "prefix": ISSUED_PLAINTEXT[:10],
+                      "subject_type": payload.get("subject_type"),
+                      "subject_id": payload.get("subject_id"),
+                      "scope": payload.get("scope"), "created_at": "now",
+                      "note": "明文只显示这一次，请立即保存"},
+        })
+
+    def do_DELETE(self):
+        if self.headers.get("Authorization", "") != "Bearer " + ADMIN_TOKEN:
+            return self._send(401, {"ok": False, "error": {"code": "UNAUTHORIZED",
+                                                           "message": "bad token"}})
+        token_id = self.path.rsplit("/", 1)[1]
+        if token_id == "77":
+            return self._send(200, {"ok": True, "revoked": None,
+                                    "note": "该令牌已是吊销状态"})
+        self._send(200, {"ok": True, "revoked": True, "note": None})
+
+
+def _start_token_stub():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _TokenStubIH)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    return httpd, thread
+
+
+class TokenProxyUnitTests(unittest.TestCase):
+    """本层白名单校验：非法参数一律 400 且不打到 IH（base 指死端口，通了就说明漏拦）。"""
+
+    DEAD = {"ih_admin_base": "http://127.0.0.1:1"}
+
+    def _issue(self, payload):
+        with mock.patch.dict(os.environ, {ih.IH_TOKEN_ENV: "tk"}):
+            return ih.proxy_token_issue(self.DEAD, payload)
+
+    def test_not_a_dict_400(self):
+        self.assertEqual(self._issue("x")[0], 400)
+
+    def test_bad_subject_type_400(self):
+        self.assertEqual(self._issue({"subject_type": "admin", "subject_id": "hb"})[0], 400)
+
+    def test_bad_scope_400(self):
+        self.assertEqual(self._issue({"subject_type": "consumer", "subject_id": "hb",
+                                      "scope": "root"})[0], 400)
+
+    def test_blank_or_long_subject_400(self):
+        self.assertEqual(self._issue({"subject_type": "consumer", "subject_id": "  "})[0], 400)
+        self.assertEqual(self._issue({"subject_type": "consumer", "subject_id": "x" * 65})[0], 400)
+
+    def test_long_label_400(self):
+        self.assertEqual(self._issue({"subject_type": "consumer", "subject_id": "hb",
+                                      "label": "x" * 101})[0], 400)
+
+    def test_revoke_bad_id_400(self):
+        with mock.patch.dict(os.environ, {ih.IH_TOKEN_ENV: "tk"}):
+            self.assertEqual(ih.proxy_token_revoke(self.DEAD, "abc")[0], 400)
+            self.assertEqual(ih.proxy_token_revoke(self.DEAD, "0")[0], 400)
+            self.assertEqual(ih.proxy_token_revoke(self.DEAD, "-1")[0], 400)
+
+
+class TokenProxyEndpointTests(unittest.TestCase):
+    """端到端：HISC + 令牌桩，登录 → 签发（响应含明文、审计不含）/ 吊销 / 401 / 透传。"""
+
+    def _http(self, port, method, path, body=None, cookie=None):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        payload = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"}
+        if cookie:
+            headers["Cookie"] = cookie
+        try:
+            conn.request(method, path, body=payload, headers=headers)
+            response = conn.getresponse()
+            data = response.read().decode("utf-8")
+            return response.status, data, response.getheader("Set-Cookie")
+        finally:
+            conn.close()
+
+    def _boot(self, tmp, stub):
+        cfg = {
+            "console": {
+                "title": "T", "allow_actions": [], "allow_write": False,
+                "secret_envs": [ih.IH_TOKEN_ENV],
+                "ih_admin_base": "http://127.0.0.1:%d" % stub.server_address[1],
+            },
+            "groups": [{"id": "g1", "name": "G1"}],
+            "resources": [],
+        }
+        server = console_server.ConsoleServer(
+            ("127.0.0.1", 0), console_server.ConsoleHandler, cfg,
+            config_path=str(Path(tmp) / "config.json"))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        env = {
+            auth_mod.PASSWORD_ENV: auth_mod.hash_password(PASSWORD, iterations=1000),
+            auth_mod.SECRET_ENV: "unit-session-secret",
+            ih.IH_TOKEN_ENV: ADMIN_TOKEN,
+        }
+        return server, thread, env
+
+    def _start(self, server, thread, env):
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)  # patch 必须活到整个用例结束，否则服务线程读不到 env
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        return server.server_address[1]
+
+    def test_issue_and_revoke_flow(self):
+        stub, _t = _start_token_stub()
+        self.addCleanup(stub.shutdown)
+        self.addCleanup(stub.server_close)
+        with tempfile.TemporaryDirectory() as tmp:
+            server, thread, env = self._boot(tmp, stub)
+            port = self._start(server, thread, env)
+            audit_file = Path(tmp) / "state" / "console-audit.log"
+
+            # 未登录：401（HISC 会话门槛）
+            self.assertEqual(self._http(port, "POST", "/api/ih/tokens",
+                                        {"subject_type": "consumer"})[0], 401)
+            self.assertEqual(self._http(port, "DELETE", "/api/ih/tokens/42")[0], 401)
+
+            status, _, cookie = self._http(port, "POST", "/api/login", {"password": PASSWORD})
+            cookie = cookie.split(";", 1)[0]
+
+            # 本层白名单拦截：非法 scope → 400，且不打到 IH
+            status, body, _ = self._http(port, "POST", "/api/ih/tokens",
+                                         {"subject_type": "consumer", "subject_id": "hb",
+                                          "scope": "root"}, cookie=cookie)
+            self.assertEqual(status, 400)
+            self.assertIn("scope", body)
+
+            # IH 400 透传（桩对 subject_id=bad 回 BAD_SUBJECT）
+            status, body, _ = self._http(port, "POST", "/api/ih/tokens",
+                                         {"subject_type": "consumer", "subject_id": "bad"},
+                                         cookie=cookie)
+            self.assertEqual(status, 400)
+            self.assertIn("BAD_SUBJECT", body)
+
+            # 正常签发：响应含明文（页面显示一次）
+            status, body, _ = self._http(port, "POST", "/api/ih/tokens",
+                                         {"subject_type": "consumer", "subject_id": "hb",
+                                          "scope": "write", "label": "hb 待办写回"},
+                                         cookie=cookie)
+            self.assertEqual(status, 200)
+            self.assertIn(ISSUED_PLAINTEXT, body)
+
+            # 审计：有 ih.token.issue，但明文绝不落审计
+            audit_text = audit_file.read_text(encoding="utf-8")
+            self.assertIn("ih.token.issue", audit_text)
+            self.assertIn('"scope": "write"', audit_text)
+            self.assertNotIn(ISSUED_PLAINTEXT, audit_text)
+            self.assertNotIn(ADMIN_TOKEN, audit_text)
+
+            # 吊销 + 幂等吊销（note 提示已吊销）
+            status, body, _ = self._http(port, "DELETE", "/api/ih/tokens/42", cookie=cookie)
+            self.assertEqual(status, 200)
+            self.assertIn('"revoked": true', body)
+            status, body, _ = self._http(port, "DELETE", "/api/ih/tokens/77", cookie=cookie)
+            self.assertEqual(status, 200)
+            audit_text = audit_file.read_text(encoding="utf-8")
+            self.assertIn("ih.token.revoke", audit_text)
+            self.assertIn('"already": true', audit_text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
