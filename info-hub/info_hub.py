@@ -720,6 +720,11 @@ def validate_config(raw, base_dir):
         f.setdefault("retain_days", 90)
         if f.get("audit_log"):
             f["audit_log"] = _resolve(base_dir, f["audit_log"])
+    if write_block is not None and cfg.get("write"):
+        w = cfg["write"]
+        # 审计路径与其他审计一致按 config 目录解析（否则落进程 CWD，2026-12-21 冒烟实测踩过）
+        if w.get("audit_log"):
+            w["audit_log"] = _resolve(base_dir, w["audit_log"])
     return cfg
 
 

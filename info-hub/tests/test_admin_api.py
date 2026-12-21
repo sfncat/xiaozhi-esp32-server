@@ -235,17 +235,25 @@ class AdminTimelineTests(_AdminHarness):
         self.tmp_root = tempfile.mkdtemp()
         self.addCleanup(_rmd, self.tmp_root)
         audit = Path(self.tmp_root) / "delivery-audit.log"
+        # 「今天」动态生成（原写死 2026-12-20，跨天必挂）；昨天 = 今天往前推一天
+        import datetime as _dt
+        _cst = _dt.timezone(_dt.timedelta(hours=8))
+        _now = _dt.datetime.now(_cst)
+        _t1 = _now.replace(hour=8, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S%z")
+        _t2 = _now.replace(hour=8, minute=10, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S%z")
+        _t9 = (_now - _dt.timedelta(days=1)).replace(
+            hour=8, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S%z")
         audit.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in [
-            {"ts": "2026-12-20T08:00:00+0800", "actor": "his-infohub",
+            {"ts": _t1, "actor": "his-infohub",
              "action": "notice.deliver",
              "detail": {"id": "expo-1", "status": "sent", "skipped": False,
                         "channel": "http"},
              "result": "ok"},
-            {"ts": "2026-12-20T08:10:00+0800", "actor": "his-infohub",
+            {"ts": _t2, "actor": "his-infohub",
              "action": "notice.deliver",
              "detail": {"id": "expo-2", "status": "failed"},
              "result": "fail", "reason": "boom"},
-            {"ts": "2026-12-19T08:00:00+0800", "actor": "x",
+            {"ts": _t9, "actor": "x",
              "action": "other.action", "detail": {}, "result": "ok"},
         ]), encoding="utf-8")
         cfg = make_cfg(self.tmp_root)
