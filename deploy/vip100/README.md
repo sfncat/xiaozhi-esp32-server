@@ -375,3 +375,5 @@ seq 227→228→229 / `pending_schedule` 读链 200；两份审计齐（IH 闸�
 `subject_id=hb, scope=write`，明文已线下交付）。**待办**：HB panel 切 IH（`HB_HIS_TODO_DONE_URL` 指
 IH、`HB_HIS_TODO_WRITE_TOKEN` 用写令牌、panel 路径一行 `/api/todo/done`→`/api/write/todo/done`）；
 HA 漂移演练（含 10101 随链拉起）留待用户确认后做。
+
+**追加（2026-12-21 12:4x）**：IH `1.5.1` 令牌修改（`PATCH /api/admin/tokens/<id>`，label/scope 明文不变即时生效）+ HISC 取用页签发/吊销/编辑提前落地（提交 `82c42c2c`/`452ba3ca`），两机已发布重启（console→subscriber→todo-write 级联自愈实测 active；未登录签发/吊销/修改实测 401）。
