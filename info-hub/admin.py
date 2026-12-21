@@ -412,11 +412,12 @@ def make_admin_handler(ctx):
                     "kinds": row.get("kinds") or [],
                     "sources": row.get("sources") or [],
                     "fields": row.get("fields") or [],
+                    "allow_write": row.get("allow_write") or [],
                     "token_env": row.get("token_env"),
                     "token_source": source,
                     "issued_tokens": [
-                        {k: t[k] for k in ("id", "label", "token_prefix", "created_at",
-                                           "revoked_at", "last_used_at")}
+                        {k: t[k] for k in ("id", "label", "scope", "token_prefix",
+                                           "created_at", "revoked_at", "last_used_at")}
                         for t in tokens_here
                     ],
                 })
@@ -460,6 +461,9 @@ def make_admin_handler(ctx):
             subject_type = body.get("subject_type")
             subject_id = body.get("subject_id")
             label = body.get("label") or ""
+            # scope（2026-12-20 写控制收进 IH）：read（默认）= 只读取数；write = 额外可调
+            # 受控写路由（仍受消费方 allow_write 收窄）。合法性由 TokenStore.issue 把关。
+            scope = body.get("scope") or "read"
             if subject_type == "consumer":
                 if not any(c["name"] == subject_id for c in cfg["consumers"]):
                     raise ApiError(400, "BAD_SUBJECT", "未知消费方: %s" % subject_id)
@@ -469,19 +473,21 @@ def make_admin_handler(ctx):
             else:
                 raise ApiError(400, "BAD_SUBJECT", "subject_type 只允许 consumer/source")
             try:
-                token_id, plaintext = ctx["tokens"].issue(subject_type, subject_id, label)
+                token_id, plaintext = ctx["tokens"].issue(subject_type, subject_id, label,
+                                                          scope=scope)
             except tokens_mod.TokenError as exc:
                 raise ApiError(400, "BAD_REQUEST", str(exc))
             tokens_mod.write_audit(
                 ctx["audit_path"], "token.issue",
                 {"id": token_id, "subject_type": subject_type, "subject_id": subject_id,
-                 "label": str(label)[:100]})
+                 "label": str(label)[:100], "scope": scope})
             return self._send(200, {
                 "ok": True,
                 "token": {
                     "id": token_id, "token": plaintext,
                     "prefix": plaintext[:10],
                     "subject_type": subject_type, "subject_id": subject_id,
+                    "scope": scope,
                     "created_at": now_iso(),
                     "note": "明文只显示这一次，请立即保存",
                 },

@@ -204,14 +204,17 @@ DB_PLAN 里「待办 / 记录」两类语义不同，DS 1.9.6 起可分开订阅
 
 ## 4. 待办写回服务（`write_server.py`）
 
-> 跨项目闭环：HB kiosk「已办」→ panel 代理 → 本服务 → DailyStack。
+> 跨项目闭环：HB kiosk「已办」→ **IH 写闸门**（`POST /api/write/todo/done`，双重授权 + 审计）
+> → 本服务 → DailyStack。
 > **不塞进 schedule-view**（只读、不持 DS 凭据）；写回只走持有 DS 令牌的 bridge 侧。
-> 契约与部署前置见 `docs/design/需求单/15-homebrief-待办写回闭环.md`。
+> 契约与部署前置见 `docs/design/需求单/15-homebrief-待办写回闭环.md`（§〇 修订 v2 为当前契约：
+> 2026-12-20 写控制收进 IH，本服务改为 **IH 后端执行器**，不再对消费方暴露）。
 
 - **端点**：`POST /api/todo/done`，Bearer `HIS_TODO_WRITE_TOKEN`，body `{"id": "<DS recordId>"}`
   → `200 {ok,id,rev,seq,outcome}`；`401` 令牌错 / `503` 令牌未配置（fail-closed）/ `400` id 非法 /
   `404` 不存在或不是待办 / `409` 版本抢先 / `502` 上游异常。
-- **两个令牌分开**：`HIS_TODO_WRITE_TOKEN` = HB panel 入站鉴权（同值给 HB）；
+- **两个令牌分开**：`HIS_TODO_WRITE_TOKEN` = **IH↔本服务的内部令牌**（同值放 IH 的
+  `/etc/his-info-hub.env`；**v2 起不给 HB**，HB 持 IH 签发的写令牌调 IH 闸门）；
   `HIS_DAILYSTACK_WRITE_TOKEN` = 新换发的 DS 写令牌（scope 含 DB_PLAN 的 `write` + `read`）。
   **现役 `HIS_DAILYSTACK_TOKEN` 是只读的，不能用来写**。
 - **安全写回**：先 `/api/sync/pull`（`kind=todo`）扫出该 recordId 当前 rev，带 `baseRev` 调

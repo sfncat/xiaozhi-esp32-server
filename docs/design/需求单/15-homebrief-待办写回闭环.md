@@ -9,6 +9,33 @@
 
 ---
 
+## 〇、修订 v2（2026-12-20 同日）：写控制收进 IH（用户拍板「读写控制都在信息中心」）
+
+v1 把 HB 入站令牌散在 bridge 侧 env（`HIS_TODO_WRITE_TOKEN` 手工共享给 HB）。同日拍板**写控制收进
+InfoHub**，与读（消费方白名单）、送（fact 契约）、推送（notice 闸门）同一套纪律。本节为**当前契约**，
+与 v1 正文冲突处以本节为准（v1 正文保留作执行器侧真值）：
+
+1. **HB 调 IH，不直连执行器**：`POST https://ih.669915.xyz/api/write/todo/done`（同机内网亦可
+   `http://127.0.0.1:10098/api/write/todo/done`），body 与响应**完全不变**（§二 的 body/状态码/语义
+   原样透传）。HB 侧改动 = 两个 env 值 + panel 代理**一行路径**（`panel/app/main.py` 的
+   `/api/todo/done` → `/api/write/todo/done`，因 panel 把路径硬编码在基址后拼接；见 §五.5）。
+2. **鉴权 = IH 写令牌**：IH 管理接口签发（`POST :10099/api/admin/tokens`，`subject_type=consumer`、
+   `subject_id=hb`、`scope=write`，库存哈希、明文只出现一次）。**双重授权**：令牌 scope=write ∧
+   消费方配置 `allow_write` 含 `todo/done`；缺一即 401/403。IH 侧新增错误码：
+   401 `UNAUTHORIZED`（无/无效令牌）、403 `FORBIDDEN`（令牌无写权）、403 `ROUTE_NOT_ALLOWED`
+   （消费方未开放该路由）、503 `WRITE_DISABLED` / `WRITE_BACKEND_UNCONFIGURED`（闸门/执行器未配好，
+   fail-closed）、502 `WRITE_BACKEND_UNREACHABLE`（执行器不可达）。
+3. **`HIS_TODO_WRITE_TOKEN` 降级为 IH↔执行器内部令牌**：只出现在执行器 env 与 IH env
+   （`/etc/his-info-hub.env`），**不再给 HB**；IH 透传时用它调执行器。
+4. **审计两份**：IH `run/write-audit.log`（消费方/路由/后端状态码）+ 执行器
+   `instances/his-dailystack/run/write-audit.log`（id 级明细），各记各的门。
+5. **撤销即时生效**：IH 吊销写令牌（管理接口 DELETE）→ HB 立即 401，无需改两机 env；
+   执行器仍只认内部令牌，不经手消费者鉴权。
+6. 执行器（write_server.py）代码与 §三 安全写回设计**不变**；它从「HB 直连服务」变为「IH 后端执行器」。
+   测试：IH 侧 `info-hub/tests/test_write_gate.py` 23 例 + 执行器 20 例。
+
+---
+
 ## 一、为什么有这单
 
 日程/待办的唯一数据源是 DailyStack（`docs/design/dailystack-日程待办接入.md` §1）。HIS 此前**只读不写**：
@@ -125,11 +152,15 @@ curl -s -X POST http://192.168.5.100:10052/api/auth/token/legacy \
 
 ### 2. 两个令牌的环境变量名（分开命名）
 
+> **v2 修订**：`HIS_TODO_WRITE_TOKEN` 不再给 HB，改为 **IH↔执行器内部令牌**（IH env 与执行器 env
+> 同值；HB 改持 IH 签发的写令牌，见 §〇.2 与 §五.5）。
+
 | env 名 | 用途 | 放置位置 | 谁需要 |
 |---|---|---|---|
-| `HIS_TODO_WRITE_TOKEN` | **入站**鉴权（HB panel 带 Bearer 调本服务） | `/etc/his-todo-write.env` | HIS 生成；**同值给 HomeBrief** |
-| `HIS_DAILYSTACK_WRITE_TOKEN` | **出站**写 DailyStack 的设备令牌 | `/etc/his-todo-write.env` | 仅 HIS，不给 HB |
+| `HIS_TODO_WRITE_TOKEN` | **IH→执行器内部鉴权**（IH 透传时携带；v2 起不对 HB） | `/etc/his-todo-write.env` + `/etc/his-info-hub.env` | 仅 HIS 内部两处，同值 |
+| `HIS_DAILYSTACK_WRITE_TOKEN` | **出站**写 DailyStack 的设备令牌 | `/etc/his-todo-write.env` | 仅 HIS，不给任何消费方 |
 | `HIS_DAILYSTACK_TOKEN` | 订阅器只读令牌（现状） | `/etc/his-dailystack.env` | 不变 |
+| IH 写令牌（`iht_…`） | **HB→IH 写闸门鉴权** | IH 本地库（哈希） | 经管理接口签发给 HB |
 
 入站令牌用 `openssl rand -hex 24` 之类随机生成即可（库存 SHA256 的场景不适用，本服务只看是否等于配置值）。
 
@@ -152,31 +183,38 @@ curl -s -X POST http://192.168.5.100:10052/api/auth/token/legacy \
 
 ### 5. HomeBrief 侧（panel 已按契约实现，这里只列 env 对齐名）
 
+> **v2 修订**：HB 改调 IH 写闸门，body/响应不变。panel 把路径硬编码在基址后
+> （`TODO_DONE_URL.rstrip("/") + "/api/todo/done"`），所以除两个 env 值外还要改**一行路径**；
+> HIS 侧不代改 HB 仓（对接纪律），此单即改码依据。
+
 | HB env 名（建议/需对齐） | 值 |
 |---|---|
-| `HB_HIS_TODO_DONE_URL` | `http://127.0.0.1:10101`（或经 panel 代理后的对外地址） |
-| `HB_HIS_TODO_WRITE_TOKEN` | 与 `HIS_TODO_WRITE_TOKEN` 同值（入站令牌） |
+| `HB_HIS_TODO_DONE_URL` | IH 基址（生产 `http://127.0.0.1:10098`，同机；或 `https://ih.669915.xyz`） |
+| `HB_HIS_TODO_WRITE_TOKEN` | **IH 签发的 hb 写令牌**（`iht_…`，管理接口签发，非内部令牌） |
+| panel 路径（main.py 一行） | `/api/todo/done` → `/api/write/todo/done` |
 
 ---
 
 ## 六、部署步骤
 
-1. 换发 DS 写令牌 + 生成入站令牌 → 两机 `/etc/his-todo-write.env`（600 root:root）。
+1. 换发 DS 写令牌 + 生成内部令牌 → 两机 `/etc/his-todo-write.env`（600 root:root），**同值进 `/etc/his-info-hub.env`**（v2：该值不再给 HB）。
 2. 两机放 unit 文件 → `systemctl daemon-reload` → 保持 disabled。
 3. 两机 registry 加 10101 行（备份后改）→ HA promote 拉起 `his-todo-write.service`。
-4. 生产 config.json 追加写回键 → 重启订阅器与写回服务（让控制文件路径一致）。
-5. 冒烟验证（本机）：
+4. 生产 config.json 追加写回键 → 重启订阅器与写回服务（让控制文件路径一致）；
+   **IH 生产配置追加 `write` 节 + `hb.allow_write`（v2）→ 重启 `his-info-hub`**。
+5. 冒烟验证（v2：从 IH 闸门走，令牌 = IH 签发的 hb 写令牌）：
 
 ```bash
-B=http://127.0.0.1:10101
+IH=http://127.0.0.1:10098
+WTK=<IH 管理接口签发的 hb 写令牌>
 RID=<从 /api/schedule 拿一条待办 record_id>
-curl -s -o /dev/null -w "%{http_code}\n" -X POST $B/api/todo/done -H 'Content-Type: application/json' -d "{\"id\":\"$RID\"}"                                      # 401
-curl -s -o /dev/null -w "%{http_code}\n" -X POST $B/api/todo/done -H "Authorization: Bearer $HIS_TODO_WRITE_TOKEN" -H 'Content-Type: application/json' -d '{"id":"bad"}'  # 400
-curl -s -X POST $B/api/todo/done -H "Authorization: Bearer $HIS_TODO_WRITE_TOKEN" -H 'Content-Type: application/json' -d "{\"id\":\"$RID\"}"                           # 200
-curl -s -X POST $B/api/todo/done -H "Authorization: Bearer $HIS_TODO_WRITE_TOKEN" -H 'Content-Type: application/json' -d "{\"id\":\"$RID\"}"                           # 200 already_done（幂等）
+curl -s -o /dev/null -w "%{http_code}\n" -X POST $IH/api/write/todo/done -H 'Content-Type: application/json' -d "{\"id\":\"$RID\"}"                                     # 401（无令牌）
+curl -s -o /dev/null -w "%{http_code}\n" -X POST $IH/api/write/todo/done -H "Authorization: Bearer $HIS_INFO_HB_TOKEN" -H 'Content-Type: application/json' -d "{\"id\":\"$RID\"}"  # 403（读令牌无写权）
+curl -s -X POST $IH/api/write/todo/done -H "Authorization: Bearer $WTK" -H 'Content-Type: application/json' -d "{\"id\":\"$RID\"}"                                     # 200
+curl -s -X POST $IH/api/write/todo/done -H "Authorization: Bearer $WTK" -H 'Content-Type: application/json' -d "{\"id\":\"$RID\"}"                                     # 200 already_done（幂等）
 ```
 
-6. 看审计 `instances/his-dailystack/run/write-audit.log`；约 1s 内 `/api/schedule` 该条 `done=true`、`latest_seq` 前进。
+6. 看两份审计：IH `run/write-audit.log`（闸门侧）+ 执行器 `instances/his-dailystack/run/write-audit.log`（id 级）；约 1s 内 `/api/schedule` 该条 `done=true`、`latest_seq` 前进。
 
 > **409 不建议在真实库上造**（会写 `conflicts` 表）；离线用例已覆盖。
 

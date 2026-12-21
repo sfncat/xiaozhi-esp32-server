@@ -8,6 +8,9 @@
 - 令牌与主体（消费方 / 信息源）绑定：subject_type ∈ {consumer, source}。
   consumer → 充当该消费方的取数令牌（白名单跟消费方配置走）；
   source   → 阶段 2 送数据入口（/api/info/ingest）用，令牌↔源一对一。
+- scope ∈ {read, write}（2026-12-20 写控制收进 IH）：read = 只读取数；
+  write = 额外可调受控写路由（仍受消费方 allow_write 白名单二次收窄）。
+  环境变量令牌永远是 read——写能力只认库签发令牌，env 令牌意外获得写权限不可能。
 - 已有环境变量令牌继续有效且优先匹配（consumer_from_token 先查 env，
   查不到才回落这里）；吊销只影响库内令牌。
 - last_used_at 供页面显示「最近使用」；节流写入（60s 内不重复落盘）。
@@ -25,6 +28,7 @@ import time
 from pathlib import Path
 
 SUBJECT_TYPES = ("consumer", "source")
+SCOPES = ("read", "write")
 # 明文形态：可读前缀 + 192bit 随机；前缀只用于页面辨识，不参与校验
 TOKEN_PREFIX = "iht_"
 PBKDF2_ITERATIONS = 60000
@@ -36,6 +40,7 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   label TEXT NOT NULL DEFAULT '',
   subject_type TEXT NOT NULL,
   subject_id TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'read',
   token_hash TEXT NOT NULL,
   token_prefix TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
@@ -86,14 +91,25 @@ class TokenStore:
         try:
             with conn:
                 conn.executescript(_SCHEMA)
+                # 旧库迁移（1.4.0 前无 scope 列）：补列，存量令牌默认 read，行为不变
+                cols = {r["name"] for r in conn.execute("PRAGMA table_info(api_tokens)")}
+                if "scope" not in cols:
+                    conn.execute(
+                        "ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'read'")
         finally:
             conn.close()
 
     # ------------------------------------------------------------- 签发/吊销
-    def issue(self, subject_type, subject_id, label="", created_at=None):
+    def issue(self, subject_type, subject_id, label="", created_at=None, scope="read"):
         """生成新令牌：返回 (token_id, 明文)。明文只在返回值里存在这一次。"""
         if subject_type not in SUBJECT_TYPES:
             raise TokenError("subject_type 只允许 %s" % "/".join(SUBJECT_TYPES))
+        scope = scope or "read"
+        if scope not in SCOPES:
+            raise TokenError("scope 只允许 %s" % "/".join(SCOPES))
+        if subject_type == "source" and scope != "read":
+            # 送数据能力走 fact 契约的令牌↔源绑定，不跟 write scope 走
+            raise TokenError("source 令牌不支持 write scope")
         if not isinstance(subject_id, str) or not subject_id:
             raise TokenError("subject_id 必填")
         label = str(label or "")[:100]
@@ -103,9 +119,9 @@ class TokenStore:
         try:
             with conn:
                 cur = conn.execute(
-                    "INSERT INTO api_tokens(label, subject_type, subject_id, token_hash, "
-                    "token_prefix, created_at) VALUES (?,?,?,?,?,?)",
-                    (label, subject_type, subject_id, hash_token(plaintext),
+                    "INSERT INTO api_tokens(label, subject_type, subject_id, scope, "
+                    "token_hash, token_prefix, created_at) VALUES (?,?,?,?,?,?,?)",
+                    (label, subject_type, subject_id, scope, hash_token(plaintext),
                      plaintext[:10], now),
                 )
                 token_id = cur.lastrowid
@@ -141,7 +157,7 @@ class TokenStore:
         conn = self._conn()
         try:
             rows = conn.execute(
-                "SELECT id, subject_type, subject_id, token_hash, last_used_at "
+                "SELECT id, subject_type, subject_id, scope, token_hash, last_used_at "
                 "FROM api_tokens WHERE revoked_at IS NULL ORDER BY id").fetchall()
         finally:
             conn.close()
@@ -149,7 +165,7 @@ class TokenStore:
             if _verify(plaintext, row["token_hash"]):
                 self._touch(row["id"], row["last_used_at"], now)
                 return {"token_id": row["id"], "subject_type": row["subject_type"],
-                        "subject_id": row["subject_id"]}
+                        "subject_id": row["subject_id"], "scope": row["scope"] or "read"}
         return None
 
     def _touch(self, token_id, last_used_at, now):
@@ -174,7 +190,7 @@ class TokenStore:
     # --------------------------------------------------------------- 列表
     def list(self, subject_type=None, subject_id=None):
         """令牌列表（不含哈希明文之外的一切敏感物；页面 / consumers 端点用）。"""
-        sql = ("SELECT id, label, subject_type, subject_id, token_prefix, created_at, "
+        sql = ("SELECT id, label, subject_type, subject_id, scope, token_prefix, created_at, "
                "revoked_at, last_used_at FROM api_tokens")
         conds, args = [], []
         if subject_type:

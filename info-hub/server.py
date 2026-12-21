@@ -18,6 +18,7 @@ import os
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -81,6 +82,22 @@ _streams = threading.BoundedSemaphore(SSE_MAX_STREAMS)
 WAKE_READ_TIMEOUT_SEC = 90      # 须大于上游心跳间隔（schedule-view 30s），否则空等也超时
 WAKE_BACKOFF_MAX_SEC = 30.0
 WAKE_CURSOR_WAIT_SEC = 15.0     # 冷启动时等首轮同步写出游标的最长时间，别抢着重复拉
+
+# 受控写闸门（2026-12-20 写控制收进 IH）：IH 只做门（写令牌 + allow_write + 审计），
+# body 原样透传配置的后端执行器（待办写回 = dailystack-bridge write_server）；
+# 执行器上游凭据（DS 写令牌）不进 IH。后端令牌每次请求现读 env（测试可改、换值即生效）。
+WRITE_BACKEND_TIMEOUT_S = 5.0
+DEFAULT_WRITE_BODY_BYTES = 4096
+
+
+def build_write_ctx(cfg):
+    """从配置取受控写闸门 ctx；无 write 块 = 整闸门关闭（不放行）。"""
+    raw = cfg.get("write") or {}
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "routes": dict(raw.get("routes") or {}),
+        "audit_log": raw.get("audit_log") or "",
+    }
 
 
 class _WakeSignals:
@@ -194,6 +211,7 @@ def _json_bytes(obj):
 def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None):
     delivery_ctx = delivery_ctx or {"enabled": False}
     fact_ctx = fact_ctx or {"enabled": False}
+    write_ctx = build_write_ctx(cfg)
 
     class HubHandler(BaseHTTPRequestHandler):
         server_version = "his-info-hub/" + HUB_VERSION
@@ -408,9 +426,15 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None)
             sse_event("bye", {"reason": "rotation", "cursor": last_seq})
 
         def do_POST(self):
-            """受控写路径：/api/info/deliver（通知闸门）与 /api/info/fact（fact 接入）。
-            两者凭据、账本、限流完全独立；其余路径一律 405 只读。"""
+            """受控写路径：/api/write/<route>（写闸门）、/api/info/deliver（通知闸门）、
+            /api/info/fact（fact 接入）与 /api/info/admin/sync（管理同步）。
+            四者凭据、账本、限流完全独立；其余路径一律 405 只读。"""
             path, _ = self._params()
+            if path.startswith("/api/write/"):
+                try:
+                    return self._handle_write(path[len("/api/write/"):])
+                except ApiError as exc:
+                    return self._error(exc.status, exc.code, exc.message)
             if path == "/api/info/fact":
                 return self._handle_fact()
             if path == "/api/info/admin/sync":
@@ -420,8 +444,8 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None)
                     return self._error(exc.status, exc.code, exc.message)
             if path != "/api/info/deliver":
                 return self._error(405, "READ_ONLY",
-                                   "查询服务只读；仅 /api/info/deliver、/api/info/fact 与 "
-                                   "/api/info/admin/sync 可受控调用")
+                                   "查询服务只读；仅 /api/write/<route>、/api/info/deliver、"
+                                   "/api/info/fact 与 /api/info/admin/sync 可受控调用")
             if not delivery_ctx.get("enabled"):
                 return self._error(403, "DELIVERY_DISABLED", "受控投递未启用")
             # 独立令牌：不复用消费方 token，避免 console/HB 凭据意外获得推送能力
@@ -543,6 +567,93 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None)
                     fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
             except Exception as exc:  # noqa: BLE001 —— 审计失败不影响投递结果
                 sys.stderr.write("[info-hub] deliver audit failed: %s\n" % exc)
+
+        # ------------------------------------------- 受控写闸门（透传执行器）--
+        def _handle_write(self, route):
+            """POST /api/write/<route>：IH 受控写入口（2026-12-20 写控制收进 IH）。
+
+            双重授权才放行：库签发令牌 scope=write（env 令牌永远只读，不在写路径认）
+            ∧ 消费方配置 allow_write 含该路由。IH 只做门，body 原样透传后端执行器
+            （待办写回 = dailystack-bridge write_server），响应状态码/body 原样回传；
+            执行器的上游凭据（DS 写令牌）不进 IH。写失败语义由执行器定义
+            （409 = 版本抢先交人工、400 = id 非法、404 = 非待办），IH 不改写。
+            """
+            if not write_ctx["enabled"]:
+                raise ApiError(503, "WRITE_DISABLED", "受控写未启用")
+
+            # 鉴权先于路由判定：未认证者一律 401，不给探测路由清单的机会
+            auth = self.headers.get("Authorization", "")
+            token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
+            hit = token_store.lookup(token) if (token and token_store) else None
+            if hit is None:
+                raise ApiError(401, "UNAUTHORIZED", "缺少或无效的写令牌")
+            if hit.get("scope") != "write":
+                raise ApiError(403, "FORBIDDEN", "该令牌无写权限（写需 write scope 令牌）")
+            row = next((c for c in cfg["consumers"] if c["name"] == hit["subject_id"]), None)
+            if row is None:
+                raise ApiError(403, "FORBIDDEN", "写令牌绑定的消费方已不存在")
+
+            route_cfg = write_ctx["routes"].get(route)
+            if route_cfg is None:
+                raise ApiError(404, "UNKNOWN_ROUTE", "未登记的写路由")
+            if route not in (row.get("allow_write") or []):
+                raise ApiError(403, "ROUTE_NOT_ALLOWED", "消费方未开放该写路由")
+
+            max_body = route_cfg.get("max_body_bytes") or DEFAULT_WRITE_BODY_BYTES
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            if length <= 0 or length > max_body:
+                raise ApiError(400, "BAD_REQUEST", "请求体为空或过大")
+            raw = self.rfile.read(length)
+
+            backend_token = os.environ.get(route_cfg.get("backend_token_env") or "", "")
+            if not backend_token:
+                # fail-closed：执行器令牌缺失宁可 503 拒写，不静默降级
+                raise ApiError(503, "WRITE_BACKEND_UNCONFIGURED", "后端执行器令牌未配置")
+            status, body, ctype = self._proxy_write(
+                route_cfg["backend_url"], backend_token, raw, route,
+                timeout_s=float(route_cfg.get("timeout_s") or WRITE_BACKEND_TIMEOUT_S))
+            self._audit_write(hit["subject_id"], route, status, 200 <= status < 300)
+            self._send(status, body, ctype or "application/json; charset=utf-8")
+
+        def _proxy_write(self, backend_url, backend_token, raw, route, timeout_s):
+            """把已过闸门的请求体原样转给后端执行器；HTTPError 的状态码/body 一样算透传。"""
+            req = urllib.request.Request(
+                backend_url, data=raw, method="POST",
+                headers={"Content-Type": "application/json",
+                         "Authorization": "Bearer " + backend_token})
+            try:
+                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                    return resp.status, resp.read(), resp.headers.get("Content-Type")
+            except urllib.error.HTTPError as exc:
+                return exc.code, exc.read(), exc.headers.get("Content-Type")
+            except Exception as exc:  # noqa: BLE001 —— 上游不可达不猜结果
+                sys.stderr.write("[info-hub] write backend error (%s): %s\n" % (route, exc))
+                raise ApiError(502, "WRITE_BACKEND_UNREACHABLE", "后端执行器不可达")
+
+        def _audit_write(self, consumer, route, backend_status, ok):
+            """写闸门审计（时间 + 消费方 + 路由 + 后端状态码 + 结果；不记 body/令牌）。"""
+            rec = {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "actor": consumer,
+                "action": "write." + route,
+                "detail": {"backend_status": backend_status},
+                "result": "ok" if ok else "fail",
+            }
+            line = json.dumps(rec, ensure_ascii=False) + "\n"
+            path = write_ctx.get("audit_log") or ""
+            try:
+                if not path:
+                    sys.stderr.write("[info-hub] write-audit %s" % line)
+                    return
+                p = Path(path)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                with p.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
+            except OSError as exc:
+                sys.stderr.write("[info-hub] write audit failed: %s\n" % exc)
 
         def _handle_fact(self):
             """fact 接入端点（签认单 §2/§3 冻结契约）：令牌↔source 绑定、幂等三分、

@@ -327,25 +327,29 @@ ssh linux230 'cp /home/kali/runspace/haServer/etc/ha-ports.registry.bak-20261217
 
 ---
 
-## 12. 待办写回服务（10101，需求单 15；代码已就绪，待部署）
+## 12. 待办写回服务（10101，需求单 15 修订 v2；IH 闸门已入库，全链待部署）
 
-> HB kiosk「已办」→ panel 代理 → `his-todo-write.service` → DailyStack `updateRecord`。
+> HB kiosk「已办」→ **IH 写闸门 `POST /api/write/todo/done`（双重授权 + 审计）** →
+> `his-todo-write.service` → DailyStack `updateRecord`。
 > 写回**不进 schedule-view**（只读、不持 DS 凭据）；只走持有 DS 令牌的 bridge 侧。
-> 完整契约/部署/回滚见 `docs/design/需求单/15-homebrief-待办写回闭环.md`。
+> 完整契约/部署/回滚见 `docs/design/需求单/15-homebrief-待办写回闭环.md`（§〇 修订 v2 为当前契约）。
 
 | 项 | 值（部署后） |
 |---|---|
-| 服务 | `his-todo-write.service`（`127.0.0.1:10101`，只本机 panel 代理） |
+| 服务 | `his-todo-write.service`（`127.0.0.1:10101`，**IH 后端执行器**，不对消费方暴露） |
 | 代码 | `/home/kali/runspace/homeinfoserver/dailystack-bridge/write_server.py` |
-| 配置 | 与订阅器共用 `instances/his-dailystack/config.json`（追加写回键，不写令牌） |
-| 凭据 | `/etc/his-todo-write.env`（600 root:root）：`HIS_TODO_WRITE_TOKEN`（入站，同值给 HB）+ `HIS_DAILYSTACK_WRITE_TOKEN`（DS 写令牌） |
+| 配置 | 与订阅器共用 `instances/his-dailystack/config.json`（追加写回键，不写令牌）；IH 侧 `instances/info-hub/config.json` 追加 `write` 节 + `hb.allow_write:["todo/done"]` |
+| 凭据 | 执行器 `/etc/his-todo-write.env`（600 root:root）：`HIS_TODO_WRITE_TOKEN`（**IH↔执行器内部令牌，不给 HB**）+ `HIS_DAILYSTACK_WRITE_TOKEN`（DS 写令牌）；IH `/etc/his-info-hub.env` 追加同值 `HIS_TODO_WRITE_TOKEN` |
+| HB 凭据 | `HB_HIS_TODO_DONE_URL` = IH 基址 + `/api/write/todo/done`；`HB_HIS_TODO_WRITE_TOKEN` = **IH 签发的 hb 写令牌**（管理接口签发，明文只出现一次） |
 | 端口台账 | **待登记** `10101|tcp|his-todo-write|127.0.0.1|home-a`（两机同构，备份 `.bak-20261220-preTodoWrite`） |
-| 审计 | `instances/his-dailystack/run/write-audit.log`（时间/来源/id/结果，禁 `/tmp`） |
-| HA | mode=ha，unit 双机 **disabled**，随 VIP 启停；`PartOf=his-dailystack-subscriber.service` |
+| 审计 | 两份：IH `run/write-audit.log`（闸门）+ `instances/his-dailystack/run/write-audit.log`（id 级明细），禁 `/tmp` |
+| HA | mode=ha，unit 双机 **disabled**，随 VIP 启停；`PartOf=his-dailystack-subscriber.service`；**执行器必须与 IH 同机调度**（都挂 VIP 组，registry 同组登记） |
 | 同步 | 无新清单：代码与配置已被 `sync/his-dailystack.env` 覆盖；两机各放 unit + 受管 env（env 不随通道） |
 
 **部署前置**：现役 `HIS_DAILYSTACK_TOKEN` 是只读令牌（`write:[]`），必须用 DS 入口密码换发带
-`write:["kfcOwpte1qIqLkJaUI4Tnf"]` 的新令牌（见需求单 15 §五）。本次**未换发、未部署、未登记端口**。
+`write:["kfcOwpte1qIqLkJaUI4Tnf"]` 的独立写令牌（见需求单 15 §五；用户已办）。本次**未部署、未登记
+端口、未配 IH write 节**。
 
-**回滚**：停 unit → 删 registry 10101 行（保留备份）→ HB 关「已办」→ 必要时 `/api/auth/devices/revoke`
-吊销写令牌（不影响订阅器）；已写入的 `已完成` 不自动回退，DS 网页端手动改回。
+**回滚**：停 unit → 删 registry 10101 行（保留备份）→ HB 关「已办」→ **IH 侧直接吊销 hb 写令牌
+（管理接口 DELETE，立刻 401）**，必要时 `/api/auth/devices/revoke` 吊销 DS 设备令牌（不影响订阅器）；
+已写入的 `已完成` 不自动回退，DS 网页端手动改回。

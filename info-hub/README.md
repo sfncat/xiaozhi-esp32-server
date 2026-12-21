@@ -113,7 +113,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 | `/api/admin/consumers` | GET | 消费方表：权限/白名单/令牌来源（env 名与库内签发令牌元数据，无任何令牌值） |
 | `/api/admin/deliveries?limit=&status=` | GET | 发送账本（`kind='delivery'` 真实发送） |
 | `/api/admin/facts?source=&level=&since=&limit=` | GET | fact 历史只读（同 `/api/info/facts` 口径；未启用时回 `enabled:false`） |
-| `/api/admin/tokens` | POST | **签发令牌**（`{subject_type: consumer/source, subject_id, label}`）；明文只在响应出现一次 |
+| `/api/admin/tokens` | POST | **签发令牌**（`{subject_type: consumer/source, subject_id, label, scope?}`，scope 缺省 read）；明文只在响应出现一次 |
 | `/api/admin/tokens/{id}` | DELETE | **吊销令牌**（立刻生效；幂等） |
 
 **页面签发令牌**（`tokens.py`，R1.5）：库表 `api_tokens` 只存哈希（pbkdf2_sha256），明文只在签发
@@ -124,6 +124,16 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 **管理审计**：令牌写操作落 `server.admin_audit_log`（JSONL：时间/经手/动作/对象/结果）；读操作不写审计
 （照既有纪律）。阶段 2 的配置写操作沿用同一审计文件（R2.2 起全量覆盖管理写动作）。
+
+**受控写闸门（2026-12-20 写控制收进 IH，需求单 15 修订 v2）**：`POST /api/write/<route>`（主端口，
+与读同一令牌库）。IH 只做门，body 原样透传配置的后端执行器（待办写回 = `dailystack-bridge
+write_server` `127.0.0.1:10101`），响应状态码/body 原样回传；执行器的上游凭据（DS 写令牌）不进 IH。
+**双重授权**才放行：库签发令牌 `scope=write`（env 令牌永远只读）∧ 消费方配置 `allow_write` 含该路由
+（缺省 = 只读；引用未登记路由配置校验直接拒绝）。配置节 `write`（routes：`backend_url` /
+`backend_token_env` / `max_body_bytes`≤65536 / `timeout_s`≤30）+ `audit_log`；执行器令牌缺失 →
+503 fail-closed；执行器不可达 → 502；409/404/400 等执行器语义原样透传。写闸门审计
+`run/write-audit.log`（时间/消费方/路由/后端状态码/结果，不记 body）。写令牌兼有同消费方读权
+（读仍受该消费方白名单收窄）；要纯只读就签 read 令牌。
 
 **fact 契约**：信封 `{v,id,source,type,key,occurred_at,payload}`，`ts` 由服务端赋值（请求携带即 400）；
 `key` 语义=故障折叠键（对规范 §3.1「源侧主键」的**已签认偏离**，源侧主键=id 本身）；首批仅 route50

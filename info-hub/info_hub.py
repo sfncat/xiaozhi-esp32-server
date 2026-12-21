@@ -29,7 +29,8 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-HUB_VERSION = "1.4.0"   # 1.4.0：管理接口（127.0.0.1 独立监听 + 只读端点）+ 页面签发令牌（重构阶段 1）
+HUB_VERSION = "1.5.0"   # 1.5.0：受控写闸门（写令牌 scope=write + 消费方 allow_write + 透传执行器，需求单 15 修订 v2）
+                        # 1.4.0：管理接口（127.0.0.1 独立监听 + 只读端点）+ 页面签发令牌（重构阶段 1）
 # 门铃事件默认保留 30 天：events 表只服务续传（没有别的读者），空气 15s 一变时约 17 万行/月
 DEFAULT_EVENTS_RETENTION_DAYS = 30
 
@@ -58,7 +59,7 @@ PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
 ALLOWED_TOP_KEYS = {
     "config_version", "timezone", "db_path", "server", "kinds",
     "sources", "presets", "consumers", "description", "delivery", "fact",
-    "admin_sync",
+    "admin_sync", "write",
 }
 # 受控投递闸门（单发送者切流）：默认不存在=关闭；开启时由 endpoint 走唯一出口。
 ALLOWED_DELIVERY_KEYS = {
@@ -75,6 +76,14 @@ ALLOWED_FACT_SOURCE_KEYS = {"token_env", "types", "href_prefixes", "description"
 ALLOWED_ADMIN_SYNC_KEYS = {
     "enabled", "token_env", "allowed_sources", "audit_log", "description",
 }
+# 受控写闸门（2026-12-20 写控制收进 IH，需求单 15 修订）：IH 只做门
+# （库签发写令牌 + 消费方 allow_write 双重授权 + 审计），body 原样透传后端执行器；
+# DS 等上游凭据留在执行器侧，不进 IH。路由名 = URL 里的动作名，段内小写字母数字下划线。
+ALLOWED_WRITE_KEYS = {"enabled", "routes", "audit_log", "description"}
+ALLOWED_WRITE_ROUTE_KEYS = {
+    "backend_url", "backend_token_env", "max_body_bytes", "timeout_s", "description",
+}
+WRITE_ROUTE_ID_RE = re.compile(r"^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)?$")
 ALLOWED_SERVER_KEYS = {"bind", "port", "events_retention_days",
                        "admin_port", "admin_audit_log"}
 ALLOWED_KIND_KEYS = {
@@ -104,7 +113,7 @@ ALLOWED_PAGINATION_KEYS = {
     "max_pages", "has_more_path", "total_pages_path",
 }
 ALLOWED_PRESET_KEYS = {"kind", "source", "window", "time_field", "sort", "order", "limit", "status"}
-ALLOWED_CONSUMER_KEYS = {"name", "token_env", "admin", "kinds", "sources", "fields"}
+ALLOWED_CONSUMER_KEYS = {"name", "token_env", "admin", "kinds", "sources", "fields", "allow_write"}
 
 FIELD_TYPES = ("string", "number", "bool", "datetime", "money")
 SHADOW_TRIGGERS = ("new_item",)
@@ -496,6 +505,45 @@ def validate_config(raw, base_dir):
         if p.get("kind") not in kinds:
             errors.append("%s.kind 未注册: %s" % (where, p.get("kind")))
 
+    # write：受控写闸门（2026-12-20 写控制收进 IH；IH 只做门，执行器另配后端）
+    # 校验先于 consumers，消费方 allow_write 要交叉引用这里登记的路由名
+    write_block = raw.get("write")
+    write_routes = set()
+    if write_block is not None:
+        if not isinstance(write_block, dict):
+            errors.append("write 必须是对象")
+        elif _check_keys(write_block, ALLOWED_WRITE_KEYS, "write", errors):
+            if not isinstance(write_block.get("enabled", False), bool):
+                errors.append("write.enabled 必须是布尔值")
+            if write_block.get("audit_log") is not None and not isinstance(
+                    write_block.get("audit_log"), str):
+                errors.append("write.audit_log 必须是字符串")
+            wroutes = write_block.get("routes") or {}
+            if not isinstance(wroutes, dict):
+                errors.append("write.routes 必须是对象")
+            else:
+                for rid, r in wroutes.items():
+                    rwhere = "write.routes.%s" % rid
+                    if not WRITE_ROUTE_ID_RE.match(str(rid)):
+                        errors.append("%s 路由名不合法（小写段 [a-z0-9_]，可用 / 分段）" % rwhere)
+                        continue
+                    if not isinstance(r, dict) or not _check_keys(
+                            r, ALLOWED_WRITE_ROUTE_KEYS, rwhere, errors):
+                        continue
+                    url = r.get("backend_url")
+                    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                        errors.append("%s.backend_url 必须是 http(s) 地址" % rwhere)
+                    if not isinstance(r.get("backend_token_env"), str) or not r["backend_token_env"]:
+                        errors.append("%s 必须配置 backend_token_env（只写环境变量名）" % rwhere)
+                    mb = r.get("max_body_bytes", 4096)
+                    if not isinstance(mb, int) or isinstance(mb, bool) or not (1 <= mb <= 65536):
+                        errors.append("%s.max_body_bytes 必须在 1..65536" % rwhere)
+                    wt = r.get("timeout_s", 5)
+                    if not isinstance(wt, (int, float)) or isinstance(wt, bool) \
+                            or not (0 < wt <= 30):
+                        errors.append("%s.timeout_s 必须在 (0,30]" % rwhere)
+                    write_routes.add(rid)
+
     consumers = raw.get("consumers")
     if not isinstance(consumers, list) or not consumers:
         errors.append("consumers 必须是非空列表")
@@ -536,6 +584,16 @@ def validate_config(raw, base_dir):
             for ff in c.get("fields") or []:
                 if ff not in CORE_ITEM_FIELDS and not ff.startswith("attributes."):
                     errors.append("%s.fields 只允许公共字段或 attributes.<key>: %s" % (where, ff))
+        aw = c.get("allow_write")
+        if aw is not None:
+            # allow_write 是消费方的「写路由」白名单（缺省 = 只读）；与 write.routes 交叉引用，
+            # 引用未登记路由视为配置错误（fail-fast，不许配置里悄悄写通）
+            if not isinstance(aw, list) or not aw or not all(isinstance(x, str) and x for x in aw):
+                errors.append("%s.allow_write 必须是非空字符串列表" % where)
+            else:
+                for rid in aw:
+                    if rid not in write_routes:
+                        errors.append("%s.allow_write 引用未登记写路由 %s（write.routes）" % (where, rid))
 
     # delivery：受控投递闸门（默认关闭；开启要求显式令牌 env + 通知配置路径）
     delivery = raw.get("delivery")

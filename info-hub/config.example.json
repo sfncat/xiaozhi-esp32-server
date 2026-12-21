@@ -139,7 +139,8 @@
       "admin": false,
       "kinds": ["exhibition", "article"],
       "sources": ["expo_sample", "engineering_news"],
-      "fields": ["source", "kind", "id", "title", "summary", "status", "start_at", "end_at", "published_at", "updated_at", "observed_at", "expires_at", "tags", "attributes", "url"]
+      "fields": ["source", "kind", "id", "title", "summary", "status", "start_at", "end_at", "published_at", "updated_at", "observed_at", "expires_at", "tags", "attributes", "url"],
+      "allow_write": ["todo/done"]
     },
     {
       "name": "voice",
@@ -192,5 +193,19 @@
     "description": "管理同步（评审 P0-4）：归属组件接收受限来源的手动同步；独立令牌，与后台调度共享「抓取→提交」锁；不触发投递。默认关闭。",
     "token_env": "HIS_INFO_SYNC_TOKEN",
     "allowed_sources": []
+  },
+  "write": {
+    "enabled": true,
+    "description": "受控写闸门（2026-12-20 写控制收进 IH）：IH 只做门（write scope 令牌 + 消费方 allow_write 双重授权 + 审计），body 原样透传后端执行器；上游凭据（DS 写令牌）留在执行器侧不进 IH。消费方写权限 = 令牌 scope=write ∧ 本表 allow_write 含该路由",
+    "routes": {
+      "todo/done": {
+        "description": "HB 待办「已办」写回 DailyStack（执行器 = dailystack-bridge write_server 127.0.0.1:10101，契约见 docs/design/需求单/15-homebrief-待办写回闭环.md）",
+        "backend_url": "http://127.0.0.1:10101/api/todo/done",
+        "backend_token_env": "HIS_TODO_WRITE_TOKEN",
+        "max_body_bytes": 4096,
+        "timeout_s": 5
+      }
+    },
+    "audit_log": "run/write-audit.log"
   }
 }
