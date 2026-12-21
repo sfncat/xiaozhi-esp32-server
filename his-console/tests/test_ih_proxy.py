@@ -311,6 +311,20 @@ class _TokenStubIH(BaseHTTPRequestHandler):
         if self.headers.get("Authorization", "") != "Bearer " + ADMIN_TOKEN:
             return self._send(401, {"ok": False, "error": {"code": "UNAUTHORIZED",
                                                            "message": "bad token"}})
+        if self.path.startswith("/api/admin/sources/"):
+            sid = self.path.rsplit("/", 1)[1]
+            if sid == "nope":
+                return self._send(404, {"ok": False, "error": {"code": "NOT_FOUND",
+                                                               "message": "未知信息源: nope"}})
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            name = payload.get("display_name", "")
+            changes = ({"display_name": {"from": "旧名", "to": name or sid}}
+                       if name != "旧名" else {})
+            return self._send(200, {
+                "ok": True,
+                "source": {"id": sid, "display_name": name or sid, "custom": bool(name)},
+                "changes": changes, "note": "已保存并立即生效"})
         token_id = self.path.rsplit("/", 1)[1]
         if token_id == "99":
             return self._send(404, {"ok": False, "error": {"code": "NOT_FOUND",
@@ -337,6 +351,29 @@ def _start_token_stub():
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     return httpd, thread
+
+
+class SourceRenameProxyUnitTests(unittest.TestCase):
+    """信息源显示名称转调的本层校验：非法参数一律 400 且不打到 IH。"""
+
+    DEAD = {"ih_admin_base": "http://127.0.0.1:1"}
+
+    def _update(self, sid, payload):
+        with mock.patch.dict(os.environ, {ih.IH_TOKEN_ENV: "tk"}):
+            return ih.proxy_source_update(self.DEAD, sid, payload)
+
+    def test_bad_source_id_400(self):
+        self.assertEqual(self._update("Bad-ID", {"display_name": "x"})[0], 400)
+        self.assertEqual(self._update("", {"display_name": "x"})[0], 400)
+        self.assertEqual(self._update("1abc", {"display_name": "x"})[0], 400)
+
+    def test_bad_body_400(self):
+        self.assertEqual(self._update("expo_sample", "x")[0], 400)
+        self.assertEqual(self._update("expo_sample", {"name": "x"})[0], 400)
+        self.assertEqual(self._update("expo_sample", {})[0], 400)
+        self.assertEqual(self._update("expo_sample", {"display_name": 1})[0], 400)
+        self.assertEqual(self._update("expo_sample", {"display_name": "x" * 41})[0], 400)
+        self.assertEqual(self._update("expo_sample", {"display_name": "a\nb"})[0], 400)
 
 
 class TokenProxyUnitTests(unittest.TestCase):
@@ -517,6 +554,49 @@ class TokenProxyEndpointTests(unittest.TestCase):
             # 未登录 PATCH → 401
             self.assertEqual(self._http(port, "PATCH", "/api/ih/tokens/42",
                                         {"label": "x"})[0], 401)
+
+    def test_source_rename_flow(self):
+        stub, _t = _start_token_stub()
+        self.addCleanup(stub.shutdown)
+        self.addCleanup(stub.server_close)
+        with tempfile.TemporaryDirectory() as tmp:
+            server, thread, env = self._boot(tmp, stub)
+            port = self._start(server, thread, env)
+            audit_file = Path(tmp) / "state" / "console-audit.log"
+
+            # 未登录 → 401
+            self.assertEqual(self._http(port, "PATCH", "/api/ih/sources/expo_sample",
+                                        {"display_name": "x"})[0], 401)
+
+            status, _, cookie = self._http(port, "POST", "/api/login", {"password": PASSWORD})
+            self.assertEqual(status, 200)
+            cookie = cookie.split(";", 1)[0]
+
+            # 本层校验：未知键 / 非法 ID → 400
+            status, body, _ = self._http(port, "PATCH", "/api/ih/sources/expo_sample",
+                                         {"name": "x"}, cookie=cookie)
+            self.assertEqual(status, 400)
+            status, body, _ = self._http(port, "PATCH", "/api/ih/sources/Bad-ID",
+                                         {"display_name": "x"}, cookie=cookie)
+            self.assertEqual(status, 400)
+
+            # 正常改名：响应含新名称与 changes；审计记动作与来源 ID，不含管理令牌
+            status, body, _ = self._http(port, "PATCH", "/api/ih/sources/expo_sample",
+                                         {"display_name": " 飞书展览 "}, cookie=cookie)
+            self.assertEqual(status, 200, body)
+            data = json.loads(body)
+            self.assertEqual(data["source"]["display_name"], "飞书展览")
+            self.assertEqual(data["changes"]["display_name"]["to"], "飞书展览")
+            audit_text = audit_file.read_text(encoding="utf-8")
+            self.assertIn("ih.source.rename", audit_text)
+            self.assertIn('"source": "expo_sample"', audit_text)
+            self.assertIn("飞书展览", audit_text)
+            self.assertNotIn(ADMIN_TOKEN, audit_text)
+
+            # IH 404 原样透传
+            status, body, _ = self._http(port, "PATCH", "/api/ih/sources/nope",
+                                         {"display_name": "x"}, cookie=cookie)
+            self.assertEqual(status, 404)
 
 
 if __name__ == "__main__":

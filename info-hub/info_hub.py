@@ -29,7 +29,8 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-HUB_VERSION = "1.6.0"   # 1.6.0：待办写回内化到写闸门（todo_done 执行器，10101 下线）；1.5.1：令牌修改（PATCH label/scope）
+HUB_VERSION = "1.6.1"   # 1.6.1：信息源显示名称/别名（source.display_name 可编辑，引用处显示别名）
+                        # 1.6.0：待办写回内化到写闸门（todo_done 执行器，10101 下线）；1.5.1：令牌修改（PATCH label/scope）
                         # 1.5.0：受控写闸门（写令牌 scope=write + 消费方 allow_write + 透传执行器，需求单 15 修订 v2）
                         # 1.4.0：管理接口（127.0.0.1 独立监听 + 只读端点）+ 页面签发令牌（重构阶段 1）
 # 门铃事件默认保留 30 天：events 表只服务续传（没有别的读者），空气 15s 一变时约 17 万行/月
@@ -102,11 +103,13 @@ ALLOWED_KIND_TIME_KEYS = {"mode", "field", "alternate_fields", "start_field", "e
 ALLOWED_KIND_QUERY_KEYS = {"window", "sort", "order", "limit", "status", "time_field"}
 ALLOWED_SHADOW_KEYS = {"trigger", "level", "ttl_seconds", "body_template"}
 ALLOWED_SOURCE_KEYS = {
-    "kind", "connector", "sync_mode", "enabled", "path", "url", "scope",
+    "display_name", "kind", "connector", "sync_mode", "enabled", "path", "url", "scope",
     "mapping", "identity", "poll_every_s", "retention_days", "timeout_s",
     "shadow_notice", "token_env", "projection", "wake",
     "app_token", "table_id", "doc_token", "app_id_env", "app_secret_env", "api_base",
 }
+# 信息源显示名称/别名（2026-12-21 界面可编辑）：引用处显示它，内部 ID 仍做键
+MAX_SOURCE_DISPLAY_NAME_LEN = 40
 # 变更订阅（source.wake）：上游 SSE 只当闹钟，触发立刻拉快照；轮询仍是兜底。
 ALLOWED_WAKE_KEYS = {"url", "token_env"}
 ALLOWED_MAPPING_KEYS = {
@@ -380,6 +383,13 @@ def validate_config(raw, base_dir):
             errors.append("%s id 不合法" % where)
         if not _check_keys(s, ALLOWED_SOURCE_KEYS, where, errors):
             continue
+        if "display_name" in s:
+            dn = s.get("display_name")
+            if (not isinstance(dn, str) or not dn.strip()
+                    or len(dn.strip()) > MAX_SOURCE_DISPLAY_NAME_LEN
+                    or any(ord(ch) < 32 for ch in dn)):
+                errors.append("%s.display_name 必须是 1..%d 字符的单行文本"
+                              % (where, MAX_SOURCE_DISPLAY_NAME_LEN))
         k = s.get("kind")
         if k not in kinds:
             errors.append("%s.kind 未注册: %s" % (where, k))
@@ -751,7 +761,9 @@ def validate_config(raw, base_dir):
 
 def load_config(path):
     raw = _load_json(path)
-    return validate_config(raw, Path(path).resolve().parent)
+    cfg = validate_config(raw, Path(path).resolve().parent)
+    cfg["_config_path"] = str(Path(path).resolve())
+    return cfg
 
 
 def resolve_kind_id(cfg, value):

@@ -570,6 +570,111 @@ class TokenUpdateTests(_AdminHarness):
         self.assertNotIn(self.plaintext, text)
 
 
+class SourceDisplayNameTests(_AdminHarness):
+    """信息源显示名称/别名（2026-12-21）：PATCH 落配置文件 + 内存立即生效 + 引用处显示。"""
+
+    def setUp(self):
+        self.tmp_root = tempfile.mkdtemp()
+        self.addCleanup(_rmd, self.tmp_root)
+        raw = copy.deepcopy(EXAMPLE)
+        raw["db_path"] = str(Path(self.tmp_root) / "info.db")
+        raw.setdefault("server", {})["admin_audit_log"] = str(
+            Path(self.tmp_root) / "admin-audit.log")
+        for s in raw["sources"].values():
+            if s.get("path"):
+                s["path"] = str(HUB_DIR / s["path"])
+        self.cfg_path = Path(self.tmp_root) / "config.json"
+        self.cfg_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2),
+                                 encoding="utf-8")
+        self.cfg = info_hub.load_config(str(self.cfg_path))
+        self.audit = Path(self.tmp_root) / "admin-audit.log"
+        self.start(self.cfg)
+        _seed_items(self.store, self.cfg)
+
+    def _source_row(self):
+        st, body = self.admin_get("/api/admin/summary")
+        self.assertEqual(st, 200, body)
+        return [s for s in body["sources"] if s["id"] == "expo_sample"][0]
+
+    def test_rename_persists_and_shows_everywhere(self):
+        self.assertEqual(self._source_row()["display_name"], "样例展览")
+        st, body = self.admin_patch("/api/admin/sources/expo_sample",
+                                    {"display_name": " 我的展览 "})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["source"]["display_name"], "我的展览")
+        self.assertTrue(body["source"]["custom"])
+        self.assertEqual(body["changes"]["display_name"],
+                         {"from": "样例展览", "to": "我的展览"})
+        # 内存立即生效：summary / config / items / timeline 都带新名称
+        self.assertEqual(self._source_row()["display_name"], "我的展览")
+        st, conf = self.admin_get("/api/admin/config")
+        self.assertEqual(st, 200)
+        self.assertEqual(conf["config"]["sources"]["expo_sample"]["display_name"], "我的展览")
+        self.assertNotIn("_config_path", json.dumps(conf, ensure_ascii=False))
+        st, items = self.admin_get("/api/admin/items?status=active")
+        self.assertEqual(st, 200)
+        self.assertTrue(items["items"])
+        self.assertTrue(all(it["source_display"] == "我的展览" for it in items["items"]))
+        st, tl = self.admin_get("/api/admin/timeline?channel=in&limit=5")
+        self.assertEqual(st, 200)
+        self.assertTrue(tl["in"]["rows"])
+        self.assertTrue(all(r["source_display"] == "我的展览"
+                            for r in tl["in"]["rows"]))
+        # 已落配置文件：重载仍生效；审计记录 from/to
+        reloaded = info_hub.load_config(str(self.cfg_path))
+        self.assertEqual(reloaded["sources"]["expo_sample"]["display_name"], "我的展览")
+        text = self.audit.read_text(encoding="utf-8")
+        self.assertIn("source.display_name.update", text)
+        self.assertIn("我的展览", text)
+
+    def test_clear_display_name_falls_back_to_id(self):
+        st, body = self.admin_patch("/api/admin/sources/expo_sample",
+                                    {"display_name": "   "})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["source"]["display_name"], "expo_sample")
+        self.assertFalse(body["source"]["custom"])
+        self.assertEqual(body["changes"]["display_name"],
+                         {"from": "样例展览", "to": "expo_sample"})
+        raw = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertNotIn("display_name", raw["sources"]["expo_sample"])
+        self.assertEqual(self._source_row()["display_name"], "expo_sample")
+
+    def test_validation_errors_do_not_touch_config(self):
+        before = self.cfg_path.read_text(encoding="utf-8")
+        self.assertEqual(self.admin_patch("/api/admin/sources/nope",
+                                          {"display_name": "x"})[0], 404)
+        self.assertEqual(self.admin_patch("/api/admin/sources/expo_sample",
+                                          {"name": "x"})[0], 400)
+        self.assertEqual(self.admin_patch("/api/admin/sources/expo_sample", {})[0], 400)
+        self.assertEqual(self.admin_patch("/api/admin/sources/expo_sample",
+                                          {"display_name": 5})[0], 400)
+        self.assertEqual(self.admin_patch("/api/admin/sources/expo_sample",
+                                          {"display_name": "x" * 41})[0], 400)
+        self.assertEqual(self.admin_patch("/api/admin/sources/expo_sample",
+                                          {"display_name": "a\nb"})[0], 400)
+        self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), before)
+
+    def test_source_token_listing_uses_display_name(self):
+        st, body = self.admin_post("/api/admin/tokens", {
+            "subject_type": "source", "subject_id": "expo_sample", "label": "ingest"})
+        self.assertEqual(st, 200, body)
+        self.admin_patch("/api/admin/sources/expo_sample", {"display_name": "我的展览"})
+        st, cons = self.admin_get("/api/admin/consumers")
+        self.assertEqual(st, 200)
+        tokens = [t for t in cons["source_tokens"] if t["subject_id"] == "expo_sample"]
+        self.assertEqual(len(tokens), 1)
+        self.assertEqual(tokens[0]["subject_type"], "source")
+        self.assertEqual(tokens[0]["subject_display"], "我的展览")
+
+    def test_problem_uses_display_name(self):
+        self.store.record_source_failure("expo_sample", "upstream boom")
+        st, body = self.admin_get("/api/admin/summary")
+        problems = [p for p in body["problems"] if p["scope"] == "source:expo_sample"]
+        self.assertEqual(len(problems), 1)
+        self.assertEqual(problems[0]["source"], "expo_sample")
+        self.assertEqual(problems[0]["display_name"], "样例展览")
+
+
 class TokenConfigTests(unittest.TestCase):
     """配置校验：admin_port / admin_audit_log 进白名单；token_env 可省略。"""
 
@@ -610,6 +715,14 @@ class TokenConfigTests(unittest.TestCase):
     def test_empty_token_env_still_rejected(self):
         self.raw["consumers"][0]["token_env"] = ""
         self.assertTrue(any("token_env" in e for e in self._errors(self.raw)))
+
+    def test_source_display_name_accepted_and_bounded(self):
+        self.raw["sources"]["expo_sample"]["display_name"] = "飞书展览"
+        self.assertEqual(self._errors(self.raw), [])
+        for bad in ("", "   ", "x" * 41, "a\nb", 5):
+            self.raw["sources"]["expo_sample"]["display_name"] = bad
+            self.assertTrue(any("display_name" in e for e in self._errors(self.raw)),
+                            "应拒绝 display_name=%r" % (bad,))
 
 
 def _rmd(path):

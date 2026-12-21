@@ -22,7 +22,7 @@ CPAGES.overview = {
       <section class="blk blk--problem">
         <h4>需要关注（${problems.length}）</h4>
         <ul class="problem-list">${problems.map((p) => `
-          <li>${badge(p.state)} <code>${esc(p.scope)}</code> <span>${esc(p.message)}</span></li>`).join("")}</ul>
+          <li>${badge(p.state)} <code title="范围: ${esc(p.scope)}">${esc(p.display_name || p.scope)}</code> <span>${esc(p.message)}</span></li>`).join("")}</ul>
       </section>` : "";
 
     root.innerHTML = `

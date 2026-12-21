@@ -293,6 +293,25 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 
 **回退**（任一侧独立）：IH 还原两份 `.bak-20261220-preStage1`（配置去掉 `admin_port` 即关闭管理监听，主服务不受影响）→ 重启；HISC 还原配置与 `static/` 旧版 → 重启。管理监听是纯新增，回退不影响查询/投递/fact。
 
+### 11.8 IH `1.6.0→1.6.1`：信息源显示名称/别名可编辑（2026-12-21）
+
+- **变更**：IH `info_hub.py` 配置白名单增 `sources.<id>.display_name`（≤40 字符单行，可选）；`admin.py`
+  增 `PATCH /api/admin/sources/{id}`（写回 `instances/info-hub/config.json` 原子替换 + 白名单校验，
+  立即更新内存；审计 `source.display_name.update` 记 from/to，失败也记）；`summary` / `config` / `items` /
+  `timeline` / `consumers`（新增 `source_tokens`）带显示名称；`/api/info/sources` 带 `display_name`。
+  HISC 接入页增「改名称」，取用/数据/流水/总览与旧 InfoHub 健康卡优先显示别名；新增转调
+  `PATCH /api/ih/sources/<sid>`（审计 `ih.source.rename`）。
+- **配置迁移**：`deploy/vip100/scripts/ih-migrate-config-1.6.1.py <生产 config> <输出>`（幂等，只补缺
+  不覆盖已有别名；给七路源补默认中文名：飞书展览 / 飞书活动 / 摩天轮演出 / 飞书游戏 / 空气监测 /
+  天气预报 / 日程待办）；先 `--check-config` 再替换。
+- **步骤（230；212 由 filesync 同步代码与配置，不启动）**：备份 `info-hub/`、`his-console/`、
+  `instances/info-hub/config.json` → `git archive HEAD info-hub his-console deploy/vip100/scripts | tar -x`
+  → `py_compile` → 迁移配置并 `--check-config` → `restart his-info-hub` + `restart his-console` →
+  验证 `/health` `1.6.1`、summary 七源带 display_name、管理接口 PATCH 生效并落盘 → 审计
+  `info-hub.source-display-name-deploy`。
+- **回退**：还原备份的 `info-hub/`、`his-console/` 与 `instances/info-hub/config.json` → 重启两服务；
+  已改的 display_name 只是展示元数据，回退后回退到内部 ID，不影响数据/令牌/消费方。
+
 
 
 ### 回退步骤（任一层独立可回退；先停依赖再回退）

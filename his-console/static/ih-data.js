@@ -11,7 +11,20 @@ CPAGES.data = {
     const pageState = { kind: "", source: "", status: "active", q: "", offset: 0, limit: 50, facts: false };
 
     let consumers = [];
-    try { consumers = (await ihGet("consumers")).consumers || []; } catch (e) { consumers = []; }
+    let sourceNames = {};
+    let kindNames = {};
+    try {
+      const [cons, cfg] = await Promise.all([ihGet("consumers"), ihGet("config")]);
+      consumers = cons.consumers || [];
+      sourceNames = Object.fromEntries(Object.entries(cfg.sources || {}).map(([id, s]) => [
+        id, (s && s.display_name) || id,
+      ]));
+      kindNames = Object.fromEntries(Object.entries(cfg.kinds || {}).map(([id, k]) => [
+        id, (k && k.display_name) || id,
+      ]));
+    } catch (e) { consumers = []; }
+    const sourceLabel = (id) => sourceNames[id] || id;
+    const kindLabel = (id) => kindNames[id] || id;
 
     async function fetchPage() {
       const params = { limit: pageState.limit, offset: pageState.offset };
@@ -38,7 +51,7 @@ CPAGES.data = {
     function itemDetail(it) {
       const fields = [
         ["id", it.id], ["标题", it.title], ["摘要", it.summary], ["状态", it.status],
-        ["来源", it.source], ["类型", it.kind],
+        ["来源", sourceLabel(it.source)], ["类型", kindLabel(it.kind)],
         ["开始", it.start_at], ["结束", it.end_at],
         ["发布", it.published_at], ["更新", it.updated_at], ["入库", it.observed_at],
         ["失效", it.expires_at], ["链接", it.url],
@@ -57,7 +70,7 @@ CPAGES.data = {
       const rows = facts.map((f) => `
         <tr>
           <td class="tiny">${esc(f.ts)}</td>
-          <td class="tiny">${esc(f.source)}</td>
+          <td class="tiny">${esc(sourceLabel(f.source))}</td>
           <td class="tiny">${esc(f.type)}${f.level ? ` <span class="badge badge--${f.level === "P0" ? "bad" : "warn"}"><span class="dot"></span>${esc(f.level)}</span>` : ""}</td>
           <td class="tiny">${esc(f.key || "-")}</td>
           <td>${esc((f.payload || {}).title || f.id)}
@@ -72,10 +85,10 @@ CPAGES.data = {
     function renderItems(data) {
       const rows = (data.items || []).map((it) => `
         <tr>
-          <td class="tiny">${esc(it.kind)}</td>
+          <td class="tiny">${esc(kindLabel(it.kind))}</td>
           <td><strong>${esc(it.title)}</strong>
             <details class="more"><summary class="tiny">详情（全部字段 + 可见消费方）</summary>${itemDetail(it)}</details></td>
-          <td class="tiny">${esc(it.source)}</td>
+          <td class="tiny"><span title="内部 ID: ${esc(it.source)}">${esc(sourceLabel(it.source))}</span></td>
           <td>${badge(it.status)}</td>
           <td class="tiny">${esc(fmtTime(it.updated_at))}</td>
         </tr>`).join("");

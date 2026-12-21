@@ -135,7 +135,7 @@ class InfoHub(Kind):
                 )
                 age = src.get("age_s")
                 rows.append([
-                    src.get("id") or "-",
+                    src.get("display_name") or src.get("id") or "-",
                     src.get("kind") or "-",
                     src.get("sync_mode") or "-",
                     fr,

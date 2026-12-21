@@ -62,6 +62,7 @@
   },
   "sources": {
     "expo_sample": {
+      "display_name": "样例展览",
       "kind": "exhibition",
       "connector": "http_json",
       "sync_mode": "snapshot",
@@ -92,6 +93,7 @@
       }
     },
     "engineering_news": {
+      "display_name": "工程资讯",
       "kind": "article",
       "connector": "rss_atom",
       "sync_mode": "rolling_window",

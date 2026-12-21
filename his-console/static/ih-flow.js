@@ -9,6 +9,19 @@ CPAGES.flow = {
     const { esc, api, ihGet, fmtTime } = window.H;
     const flowState = { channel: "all", offset: 0, limit: 50 };
     const OP_CN = { created: "新增", updated: "更新", tombstone: "下架" };
+    let sourceNames = {};
+    let kindNames = {};
+    try {
+      const cfg = await ihGet("config");
+      sourceNames = Object.fromEntries(Object.entries(cfg.sources || {}).map(([id, s]) => [
+        id, (s && s.display_name) || id,
+      ]));
+      kindNames = Object.fromEntries(Object.entries(cfg.kinds || {}).map(([id, k]) => [
+        id, (k && k.display_name) || id,
+      ]));
+    } catch (e) { /* 取不到配置时回退内部 ID */ }
+    const sourceLabel = (id, display) => display || sourceNames[id] || id;
+    const kindLabel = (id) => kindNames[id] || id;
 
     /* 同批聚合：连续且同键的行折成一条「共 N 条」，展开看明细。 */
     function groupRows(rows, keyFn, labelFn, rowFn) {
@@ -37,7 +50,7 @@ CPAGES.flow = {
       return groupRows(
         rows,
         (r) => `${r.source}|${r.kind}|${r.op}`,
-        (r, n) => `${esc(r.source)} ${OP_CN[r.op] || esc(r.op)} 共 ${n} 条（${esc(r.kind)}）`,
+        (r, n) => `${esc(sourceLabel(r.source, r.source_display))} ${OP_CN[r.op] || esc(r.op)} 共 ${n} 条（${esc(kindLabel(r.kind))}）`,
         (r) => `${fmtTime(r.observed_at)} ${r.title ? r.title + " " : ""}[${r.item_id}]`,
       ) || '<p class="tiny">（没有进入流水）</p>';
     }

@@ -73,7 +73,12 @@ async function api(path, options = {}) {
   });
   if (response.status === 401) { showLogin("会话已过期，请重新登录"); throw new Error("unauthorized"); }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  if (!response.ok) {
+    const err = data && data.error;
+    const message = typeof err === "string" ? err
+      : (err && (err.message || err.code)) || `HTTP ${response.status}`;
+    throw new Error(message);
+  }
   return data;
 }
 

@@ -918,6 +918,7 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None)
                 fr = store.freshness(cfg, sid)
                 row = {
                     "id": sid,
+                    "display_name": s.get("display_name") or sid,
                     "kind": s["kind"],
                     "sync_mode": s["sync_mode"],
                     "freshness": fr["state"],

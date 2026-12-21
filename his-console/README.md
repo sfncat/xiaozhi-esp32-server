@@ -85,7 +85,7 @@ config.json ──► schema.py（校验/归一化）
 
 ## 2. 页面
 
-**2026-12-20 起按信息流重做导航（重构阶段 1）**：侧栏两段——「信息中心」（总览 / 接入 / 数据 / 取用 / 推送 / 流水，各页一个 `ih-*.js`，数据来自 `/api/ih/*` 只读转调 IH 管理接口）+「运维」（旧通用卡片渲染器全量保留，按配置分组以页内子标签切换）。推送页阶段 1 是占位（规则表单随 R4.2 上线）；接入页的「添加信息源 / 立即同步」在阶段 2（R2.4）点亮；**取用页的「签发 / 吊销 / 编辑令牌」已提前落地（2026-12-21）**——签发表单（消费方/信息源 + read/write + 备注）、逐枚吊销与行内编辑（改备注/读写权限，明文不变、提权再确认），明文只显示一次，审计落 `state/console-audit.log`（不含明文）。
+**2026-12-20 起按信息流重做导航（重构阶段 1）**：侧栏两段——「信息中心」（总览 / 接入 / 数据 / 取用 / 推送 / 流水，各页一个 `ih-*.js`，数据来自 `/api/ih/*` 只读转调 IH 管理接口）+「运维」（旧通用卡片渲染器全量保留，按配置分组以页内子标签切换）。推送页阶段 1 是占位（规则表单随 R4.2 上线）；接入页的「添加信息源 / 立即同步」在阶段 2（R2.4）点亮，**「改名称」已提前落地（2026-12-21）**——给信息源编辑显示名称/别名（写回 IH 配置并立即生效；留空恢复内部 ID），取用页主体下拉 / 可看来源 / 信息源令牌、数据页、流水页、总览问题列表都优先显示该名称；**取用页的「签发 / 吊销 / 编辑令牌」已提前落地（2026-12-21）**——签发表单（消费方/信息源 + read/write + 备注）、逐枚吊销与行内编辑（改备注/读写权限，明文不变、提权再确认），明文只显示一次，审计落 `state/console-audit.log`（不含明文）。
 
 运维页子标签（来自 `config.json` groups，旧「接入」组名停用）：
 
@@ -128,6 +128,7 @@ config.json ──► schema.py（校验/归一化）
 | POST | `/api/ih/tokens` | **令牌签发转调**（2026-12-21，R2.4 提前落地）：body `{subject_type, subject_id, scope(read/write), label}`，本层白名单校验后转调 IH 签发；需登录 + 审计可写门槛；**新令牌明文只进响应（页面显示一次），HISC 审计只记 id/主体/scope** |
 | DELETE | `/api/ih/tokens/<id>` | **令牌吊销转调**（同上）：IH 侧幂等；失败也审计 |
 | PATCH | `/api/ih/tokens/<id>` | **令牌修改转调**（2026-12-21）：`{label?, scope?}`，本层白名单校验后转调 IH；审计记 changes（from/to，提权可视）；无明文概念（明文不回显） |
+| PATCH | `/api/ih/sources/<sid>` | **信息源显示名称/别名修改转调**（2026-12-21）：`{display_name}`（空串=清空别名回退内部 ID）；本层白名单校验后转调 IH（IH 落配置文件并立即生效）；审计 `ih.source.rename` 记来源 ID 与 from/to；失败也审计 |
 
 ## 5. 运行
 
@@ -190,7 +191,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://192.168.5.100:10090/api/schema
 
 ```bash
 cd his-console
-../main/xiaozhi-server/.venv/bin/python -m pytest tests -q     # 33 passed
+../main/xiaozhi-server/.venv/bin/python -m pytest tests -q     # 143 passed（2026-12-21）
 ```
 
 覆盖：口令/会话签名；脱敏与 `--push` 剥离与路径表达式；配置校验（未知 kind / 分组 / 重复 id / 缺 spec / 未知字段）；示例配置 0 问题；`fields` 覆盖指标；单资源异常不影响整页；动作白名单；`script_dryrun` 剥 push；`dailystack` 只走 `--dry-run --once`；`notice_gateway` outbox 积压；`info_hub` 健康/来源表格/Bearer 头/令牌不回显/缺令牌 muted/401 warn；`info_hub_items` 列表/截断/缺令牌 muted/畸形 warn；改密覆盖优先级 + 全流程（错当前口令 400 / 旧口令 401 / 新口令 200 / override 600 / 审计脱敏）；kind 重名检查；服务端动作越权拒绝；**缺凭据不算故障**（MCP 配置不存在 / 共享目录缺 secret → `muted`，不报 `bad`）。

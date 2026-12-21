@@ -2,7 +2,7 @@
 
 > **定位：正式生产（2026-12-18 转正）。** 统一查询 + 受控投递闸门；四路通知推送（展览/速报/游戏/摩天轮）已全量接管、走唯一出口 `notifier.publish()`；服务 `mode=ha`，随 VIP 在 230/212 双机启停。
 > 七路真实源在线（飞书展览/活动/游戏 + AirMonitor 空气 + schedule-view + 天气预报 + 摩天轮折扣演出；样例源已下线）。查询侧是只读列表契约（无游标分页/`delta`）+ **变更门铃** `GET /api/info/events`（SSE，帧只当闹钟、内容回拉快照）；**通知投递闸门已全量接管四路推送**（独立令牌 `POST /api/info/deliver`，内容指纹去重 + 唯一出口 `notifier.publish()`）；**fact 事件接入已上线真发**（`POST /api/info/fact`，2026-12-18 签认契约，首批 route50 netwatch）。
-> **`1.2.0`（2026-12-19 22:04 已上线生产，提交 `aa6077f9`）**：变更门铃 + 上游变更订阅（`source.wake`，待办秒级跟进）+ 新增两路真实源——`weather_view`（天气预报，读空气视图 `/api/weather`）与 `shows_motianlun`（摩天轮折扣演出，读 `motianlun/notifier.py` 落的快照）——共七路；空气条目 `attributes.linkage` 原样透传（开窗高亮 / reasons / 室外天气角标）。**首个终端消费方 HomeBrief 于 2026-12-20 接入**（`/dashboard` 数据 + 变更门铃）；预设名与消费方白名单从此是对外契约——已登记消费方、稳定性承诺与确认记录见对接指南 §11，纪律见 §5 第 9 条。
+> **`1.6.1`（2026-12-21）**：信息源显示名称/别名可编辑（`source.display_name`，HISC 接入页「改名称」）；令牌签发主体、消费方可看来源、源令牌列表、条目/流水/问题列表都优先显示编辑后的名称，内部 ID 仍做键。**`1.2.0`（2026-12-19 22:04 已上线生产，提交 `aa6077f9`）**：变更门铃 + 上游变更订阅（`source.wake`，待办秒级跟进）+ 新增两路真实源——`weather_view`（天气预报，读空气视图 `/api/weather`）与 `shows_motianlun`（摩天轮折扣演出，读 `motianlun/notifier.py` 落的快照）——共七路；空气条目 `attributes.linkage` 原样透传（开窗高亮 / reasons / 室外天气角标）。**首个终端消费方 HomeBrief 于 2026-12-20 接入**（`/dashboard` 数据 + 变更门铃）；预设名与消费方白名单从此是对外契约——已登记消费方、稳定性承诺与确认记录见对接指南 §11，纪律见 §5 第 9 条。
 > SQLite 是局部物化/查询索引 + 投递账本 + 源水位，**恢复点由 HA datasync 管理**（不 rsync 活库/WAL）；长期汇总层落点仍是首期边界外的待拍板项。
 > 纯 Python 标准库（无第三方依赖、无 Node/前端构建）。入 HA 的运维步骤见 `docs/design/InfoHub入HA纳管交接单-2026-12-18.md`。
 
@@ -80,13 +80,13 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 | 路径 | 鉴权 | 用途 |
 |---|---|---|
-| `GET /health` | 公开 | 存活、`version=1.4.0`、`mode=production` |
+| `GET /health` | 公开 | 存活、`version=1.6.1`、`mode=production` |
 | `GET /` | 公开（页面壳） | 通用只读页（数据接口仍需令牌） |
 | `GET /api/info/query?kind=&source=&q=&window=&status=&sort=&order=&limit=` | 消费方令牌 | 统一有上限只读列表 + freshness + truncated |
 | `GET /api/info/preset/{name}` | 消费方令牌 | 配置化预设（`upcoming_exhibitions` / `recent_articles` / `recent_collected`） |
 | `GET /api/info/kinds` | 消费方令牌 | 可见 kind 字段提示/别名/模板 |
 | `GET /api/info/presets` | 消费方令牌 | **预设枚举**（`1.3.0`）：可见预设名 + kind + 查询参数，按 kind 白名单过滤（不在的「不出现」），配置页免手填 |
-| `GET /api/info/sources` | 消费方令牌 | 可见来源新鲜度（非管理方隐藏地址/原始错误） |
+| `GET /api/info/sources` | 消费方令牌 | 可见来源新鲜度（非管理方隐藏地址/原始错误；带 `display_name`） |
 | `GET /api/info/shadow-notices` | 仅管理令牌 | 影子通知意图（兼容只读入口，无副作用） |
 | `GET /api/info/voice/answer?preset=...` | 消费方令牌 | 固定语音只读入口（模板 ≤500 字） |
 | `GET /api/info/events?since=<seq>` | 消费方令牌 | **变更门铃**（SSE）：帧只当闹钟，收到就回拉快照；`since` 缺省回落 `Last-Event-ID`（见 §1 与对接指南 §5.5） |
@@ -102,7 +102,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 同进程**第二个 HTTP 监听**：只绑 `127.0.0.1`（写死，配置里没有 bind 项），独立端口 `server.admin_port`
 （属「需重启」项，缺省 = 管理接口关闭），独立令牌 `HIS_INFO_ADMIN_TOKEN`（env，常数时间比对）。
 不经反代、不进 registry 域名行，只有同机 HISC 能调（HISC 经 `/api/ih/*` 转调，浏览器碰不到令牌）。
-阶段 1 只读 + 令牌签发/吊销；配置写操作在阶段 2（R2.2）。
+阶段 1 只读 + 令牌签发/吊销；**信息源显示名称/别名**（`source.display_name`）可经界面编辑并立即生效（2026-12-21 提前落地，见下）；其余配置写操作在阶段 2（R2.2）。
 
 | 路径 | 方法 | 用途 |
 |---|---|---|
@@ -116,12 +116,18 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 | `/api/admin/tokens` | POST | **签发令牌**（`{subject_type: consumer/source, subject_id, label, scope?}`，scope 缺省 read）；明文只在响应出现一次 |
 | `/api/admin/tokens/{id}` | DELETE | **吊销令牌**（立刻生效；幂等） |
 | `/api/admin/tokens/{id}` | PATCH | **修改令牌**（2026-12-21：`{label?, scope?}`，明文不变、scope 即时生效；审计记 changes from/to；带 subject 等其他键 400——换绑请吊销重签；已吊销为终态不可改） |
+| `/api/admin/sources/{id}` | PATCH | **修改信息源显示名称/别名**（2026-12-21：`{display_name}`，空串=清空别名、回退内部 ID）；写回配置文件（原子替换、保留权限、白名单校验通过才生效）并立即更新内存；审计记 from/to，失败也记 |
 
 **页面签发令牌**（`tokens.py`，R1.5）：库表 `api_tokens` 只存哈希（pbkdf2_sha256），明文只在签发
 响应出现一次；签发/吊销全量审计且不含明文（`server.admin_audit_log`，缺省只进 stderr）。令牌与主体
 绑定：`consumer` → 充当该消费方的取数令牌（白名单跟消费方配置走，主查询接口在 env 令牌未命中后回落查库）；
 `source` → 阶段 2 送数据入口用。消费方配置的 `token_env` 现在可省略（省略 = 只用页面签发令牌）；
 已有 env 令牌优先且不受影响，吊销只影响库内令牌。库文件随 datasync 通道同步备机，重启后令牌仍有效。
+
+**信息源显示名称/别名（2026-12-21，`1.6.1`）**：`sources.<id>.display_name`（≤40 字符单行，可选）；
+内部 ID 仍是键与配置引用，页面/令牌主体/消费方可看来源/条目/流水等引用处优先显示 `display_name`，缺省回退内部 ID。
+HISC「接入」页可改（走 `PATCH /api/admin/sources/{id}`）；写回 `instances/info-hub/config.json` 并立即在内存生效，
+不需重启；清空即恢复内部 ID。消费方令牌记录在 `/api/admin/consumers` 的 `source_tokens` 里带 `subject_display`。
 
 **管理审计**：令牌写操作落 `server.admin_audit_log`（JSONL：时间/经手/动作/对象/结果）；读操作不写审计
 （照既有纪律）。阶段 2 的配置写操作沿用同一审计文件（R2.2 起全量覆盖管理写动作）。
@@ -174,6 +180,7 @@ DS 写令牌缺失 → 503 fail-closed；409/404/400 等执行器语义原样回
 - `samples/engineering_news.xml` / `.atom.xml`：受控 RSS/Atom 样例（含缺稳定 ID 隔离样例、缺发布日期由用例覆盖）。
 - `server.events_retention_days`（缺省 30，0 = 不清理）：变更门铃 `events` 表的保留期，调度线程每日清一次；`air_view` 15s 一变时约 17 万行/月，不设上限库会一直涨。
 - `server.admin_port`（缺省无 = 管理接口关闭）+ `server.admin_audit_log`（缺省 stderr）：管理接口独立端口与管理审计路径（见上「管理接口」节）；端口编号部署时从端口台账取（登记后再入实例配置，不进代码）。
+- `sources.<id>.display_name`（可选，≤40 字符单行）：信息源显示名称/别名；界面可编辑并写回本配置文件；缺省/清空时引用处显示内部 ID。
 - 第二同 kind 源只加配置的验证在 `tests/test_info_hub.py::SnapshotTests::test_mapping_and_page_pagination_config_only`（不同字段路径/时间格式/`page` 分页 `has_more_path`，以及分页部分失败保旧）；**不改任何消费端或 connector 代码**。
 
 ## 5. 开发纪律

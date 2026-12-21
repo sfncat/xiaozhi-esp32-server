@@ -342,6 +342,7 @@
   },
   "sources": {
     "expo_sample": {
+      "display_name": "样例展览",
       "kind": "exhibition",
       "connector": "http_json",
       "sync_mode": "snapshot",
@@ -405,6 +406,7 @@
       }
     },
     "engineering_news": {
+      "display_name": "工程资讯",
       "kind": "article",
       "connector": "rss_atom",
       "sync_mode": "rolling_window",
@@ -417,6 +419,7 @@
       "retention_days": 30
     },
     "air_view": {
+      "display_name": "空气监测",
       "kind": "air",
       "connector": "his_air_view",
       "sync_mode": "snapshot",
@@ -429,6 +432,7 @@
       "poll_every_s": 15
     },
     "weather_view": {
+      "display_name": "天气预报",
       "kind": "weather",
       "connector": "his_weather_view",
       "sync_mode": "snapshot",
@@ -440,6 +444,7 @@
       "poll_every_s": 900
     },
     "schedule_view": {
+      "display_name": "日程待办",
       "kind": "schedule",
       "connector": "his_schedule_view",
       "sync_mode": "snapshot",
@@ -455,6 +460,7 @@
       }
     },
     "expo_feishu": {
+      "display_name": "飞书展览",
       "kind": "exhibition",
       "connector": "feishu_bitable",
       "sync_mode": "snapshot",
@@ -533,6 +539,7 @@
       }
     },
     "culture_feishu": {
+      "display_name": "飞书活动",
       "kind": "show",
       "connector": "feishu_docx_culture",
       "sync_mode": "snapshot",
@@ -583,6 +590,7 @@
       }
     },
     "shows_motianlun": {
+      "display_name": "摩天轮演出",
       "kind": "show",
       "connector": "http_json",
       "sync_mode": "snapshot",
@@ -649,6 +657,7 @@
       }
     },
     "games_feishu": {
+      "display_name": "飞书游戏",
       "kind": "game",
       "connector": "feishu_docx_games",
       "sync_mode": "snapshot",

@@ -15,6 +15,7 @@
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -30,9 +31,11 @@ IH_PROXY_PATHS = {
 }
 IH_TOKEN_ENV = "HIS_INFO_ADMIN_TOKEN"
 DEFAULT_TIMEOUT_S = 10
-# 写转调（令牌签发/吊销）的本层白名单：与 IH tokens.py 的口径一致
+# 写转调（令牌签发/吊销/修改 + 信息源显示名称）的本层白名单：与 IH 口径一致
 ALLOWED_SCOPES = ("read", "write")
 ALLOWED_SUBJECT_TYPES = ("consumer", "source")
+SOURCE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+MAX_SOURCE_DISPLAY_NAME_LEN = 40
 _JSON = "application/json; charset=utf-8"
 
 
@@ -162,3 +165,30 @@ def proxy_token_update(console_cfg, token_id, payload):
         clean["scope"] = scope
     return _proxy_request(console_cfg, "PATCH", "/api/admin/tokens/%d" % token_id_int,
                           payload=clean)
+
+
+def proxy_source_update(console_cfg, source_id, payload):
+    """信息源显示名称修改转调（2026-12-21）：本层校验后 PATCH 给 IH。
+
+    - source_id 走 IH 同一套 ID 规则；body 只允许 display_name（字符串，≤40 字符，
+      单行；空串 = 清空别名、回退内部 ID）。
+    - 真正落盘/校验/审计在 IH 侧；HISC 只做转调与自己的操作审计。"""
+    if not isinstance(source_id, str) or not SOURCE_ID_RE.match(source_id):
+        return _json_bytes(400, {"error": "信息源 ID 不合法"})
+    if not isinstance(payload, dict):
+        return _json_bytes(400, {"error": "请求体必须是 JSON 对象"})
+    unknown = set(payload.keys()) - {"display_name"}
+    if unknown:
+        return _json_bytes(400, {"error": "信息源只允许改 display_name；%s 不可改"
+                                          % "/".join(sorted(unknown))})
+    if "display_name" not in payload:
+        return _json_bytes(400, {"error": "display_name 必填（空串=清空别名）"})
+    raw_name = payload.get("display_name")
+    if not isinstance(raw_name, str):
+        return _json_bytes(400, {"error": "display_name 必须是字符串"})
+    name = raw_name.strip()
+    if len(name) > MAX_SOURCE_DISPLAY_NAME_LEN or any(ord(ch) < 32 for ch in name):
+        return _json_bytes(400, {
+            "error": "display_name 必须是 0..%d 字符的单行文本" % MAX_SOURCE_DISPLAY_NAME_LEN})
+    return _proxy_request(console_cfg, "PATCH", "/api/admin/sources/%s" % source_id,
+                          payload={"display_name": name})

@@ -19,14 +19,26 @@ import hmac
 import json
 import os
 import re
+import stat
 import sys
+import tempfile
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 import tokens as tokens_mod
-from info_hub import ApiError, HUB_VERSION, now_iso, resolve_kind_id, STATUSES
+from info_hub import (
+    ApiError,
+    ConfigError,
+    HUB_VERSION,
+    MAX_SOURCE_DISPLAY_NAME_LEN,
+    STATUSES,
+    now_iso,
+    resolve_kind_id,
+    validate_config,
+)
 
 ADMIN_TOKEN_ENV = "HIS_INFO_ADMIN_TOKEN"
 ADMIN_BIND = "127.0.0.1"  # 管理监听只允许本机回环；端口才进配置
@@ -69,7 +81,45 @@ def sanitize_config(cfg):
     clean = copy.deepcopy(cfg)
     clean.pop("_tz", None)
     clean.pop("_base_dir", None)
+    clean.pop("_config_path", None)
     return walk(clean)
+
+
+def source_display_name(cfg, source_id):
+    """信息源显示名称：配置里的 display_name（可界面编辑）优先，缺省回退内部 ID。"""
+    src = (cfg.get("sources") or {}).get(source_id) or {}
+    return src.get("display_name") or source_id
+
+
+def source_display_names(cfg):
+    return {sid: (s.get("display_name") or sid)
+            for sid, s in (cfg.get("sources") or {}).items()}
+
+
+def _atomic_write_json(path, obj):
+    """原子写配置文件（保留原权限；写临时文件 → fsync → replace）。"""
+    p = Path(path)
+    try:
+        mode = stat.S_IMODE(p.stat().st_mode)
+    except OSError:
+        mode = 0o644
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".ih-config-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, p)
+    except OSError as exc:
+        raise ApiError(500, "CONFIG_WRITE_FAILED", "写配置文件失败: %s" % exc)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def _delivery_audit_tail(path, limit):
@@ -90,7 +140,8 @@ def _delivery_audit_tail(path, limit):
     return rows[-limit:]
 
 
-def build_admin_ctx(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None):
+def build_admin_ctx(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None,
+                    config_path=None):
     return {
         "cfg": cfg,
         "store": store,
@@ -98,6 +149,8 @@ def build_admin_ctx(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=No
         "fact": fact_ctx or {"enabled": False},
         "tokens": token_store,
         "audit_path": (cfg.get("server") or {}).get("admin_audit_log"),
+        "config_path": config_path or cfg.get("_config_path"),
+        "config_lock": threading.Lock(),
     }
 
 
@@ -224,7 +277,24 @@ def make_admin_handler(ctx):
                 if path.startswith("/api/admin/tokens/"):
                     token_id = unquote(path[len("/api/admin/tokens/"):]).strip("/")
                     return self._handle_token_update(token_id)
-                raise ApiError(405, "METHOD_NOT_ALLOWED", "PATCH 仅用于令牌修改（label/scope）")
+                if path.startswith("/api/admin/sources/"):
+                    source_id = unquote(path[len("/api/admin/sources/"):]).strip("/")
+                    try:
+                        return self._handle_source_update(source_id)
+                    except ApiError as exc:
+                        tokens_mod.write_audit(
+                            ctx["audit_path"], "source.display_name.update",
+                            {"source": source_id, "error": exc.code,
+                             "message": exc.message}, ok=False)
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        tokens_mod.write_audit(
+                            ctx["audit_path"], "source.display_name.update",
+                            {"source": source_id, "error": "INTERNAL",
+                             "message": str(exc)[:200]}, ok=False)
+                        raise
+                raise ApiError(405, "METHOD_NOT_ALLOWED",
+                               "PATCH 仅用于令牌修改（label/scope）与信息源显示名称")
             except ApiError as exc:
                 self._error(exc.status, exc.code, exc.message)
             except Exception as exc:  # noqa: BLE001
@@ -262,6 +332,7 @@ def make_admin_handler(ctx):
                 counts = store.source_counts(sid, now=now)
                 row = {
                     "id": sid,
+                    "display_name": s.get("display_name") or sid,
                     "kind": s["kind"],
                     "kind_display": kind_names.get(s["kind"], s["kind"]),
                     "connector": s.get("connector"),
@@ -287,6 +358,8 @@ def make_admin_handler(ctx):
                     message = fr.get("last_error") or fr.get("health_note") or message
                     problems.append({
                         "scope": "source:%s" % sid,
+                        "source": sid,
+                        "display_name": s.get("display_name") or sid,
                         "state": fr["state"],
                         "message": str(message)[:200],
                     })
@@ -365,9 +438,15 @@ def make_admin_handler(ctx):
             kind_counts = store.kind_counts(now=now)
             kind_names = {kid: (k.get("display_name") or kid)
                           for kid, k in cfg["kinds"].items()}
+            source_names = source_display_names(cfg)
+            items = []
+            for row in rows:
+                item = dict(row)
+                item["source_display"] = source_names.get(item.get("source"), item.get("source"))
+                items.append(item)
             return {
                 "ok": True, "server_time": now,
-                "items": rows, "total": total,
+                "items": items, "total": total,
                 "limit": limit, "offset": offset,
                 "kind_counts": [
                     {"kind": r["kind"], "display_name": kind_names.get(r["kind"], r["kind"]),
@@ -385,6 +464,10 @@ def make_admin_handler(ctx):
             out = {"ok": True, "limit": limit, "offset": offset, "channel": channel}
             if channel in ("all", "in"):
                 rows, total = store.events_recent(limit=limit, offset=offset)
+                source_names = source_display_names(cfg)
+                for row in rows:
+                    row["source_display"] = source_names.get(row.get("source"),
+                                                             row.get("source"))
                 out["in"] = {"rows": rows, "total": total}
             if channel in ("all", "out"):
                 audit_path = (ctx["delivery"] or {}).get("audit_log")
@@ -410,10 +493,20 @@ def make_admin_handler(ctx):
 
         def _consumers(self):
             issued = {}
+            source_tokens = []
+            source_names = source_display_names(cfg)
             if ctx["tokens"]:
                 for row in ctx["tokens"].list():
                     if row["subject_type"] == "consumer":
                         issued.setdefault(row["subject_id"], []).append(row)
+                    elif row["subject_type"] == "source":
+                        item = {k: row[k] for k in ("id", "label", "scope", "token_prefix",
+                                                    "created_at", "revoked_at",
+                                                    "last_used_at", "subject_id")}
+                        item["subject_type"] = "source"
+                        item["subject_display"] = source_names.get(
+                            row["subject_id"], row["subject_id"])
+                        source_tokens.append(item)
             out = []
             for row in cfg["consumers"]:
                 tokens_here = issued.get(row["name"], [])
@@ -436,7 +529,7 @@ def make_admin_handler(ctx):
                         for t in tokens_here
                     ],
                 })
-            return {"ok": True, "consumers": out}
+            return {"ok": True, "consumers": out, "source_tokens": source_tokens}
 
         def _deliveries(self, params):
             limit = self._int_param(params, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)
@@ -572,6 +665,72 @@ def make_admin_handler(ctx):
                                        "revoked_at", "last_used_at")},
                 "changes": changes,
                 "note": "已保存；scope 变更即时生效" if changes else "无变化",
+            })
+
+        def _handle_source_update(self, source_id):
+            """改信息源显示名称/别名（2026-12-21）：写入配置文件并立即在内存生效。
+
+            - 只认 display_name；空串 = 清空别名（引用处回退内部 ID）。
+            - 先写原配置文件（原子替换，保留权限），配置白名单校验通过后才替换并改内存；
+              写入失败不改内存，避免「页面显示已改、重启后消失」。
+            - 审计记录 from/to；失败也记（do_PATCH 兜底）。"""
+            if source_id not in cfg["sources"]:
+                raise ApiError(404, "NOT_FOUND", "未知信息源: %s" % source_id)
+            body = self._read_body()
+            unknown = set(body.keys()) - {"display_name"}
+            if unknown:
+                raise ApiError(400, "BAD_REQUEST", "信息源只允许改 display_name")
+            if "display_name" not in body:
+                raise ApiError(400, "BAD_REQUEST", "display_name 必填（空串=清空别名）")
+            raw_name = body.get("display_name")
+            if not isinstance(raw_name, str):
+                raise ApiError(400, "BAD_REQUEST", "display_name 必须是字符串")
+            new_name = raw_name.strip()
+            if (len(new_name) > MAX_SOURCE_DISPLAY_NAME_LEN
+                    or any(ord(ch) < 32 for ch in new_name)):
+                raise ApiError(400, "BAD_REQUEST",
+                               "display_name 必须是 0..%d 字符的单行文本"
+                               % MAX_SOURCE_DISPLAY_NAME_LEN)
+            old_display = source_display_name(cfg, source_id)
+            with ctx["config_lock"]:
+                path = ctx.get("config_path")
+                if not path:
+                    raise ApiError(503, "CONFIG_PATH_UNKNOWN",
+                                   "未记录配置文件路径，无法保存显示名称")
+                try:
+                    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    raise ApiError(500, "CONFIG_READ_FAILED", "读取配置文件失败: %s" % exc)
+                raw_src = (raw.get("sources") or {}).get(source_id) if isinstance(raw, dict) else None
+                if not isinstance(raw_src, dict):
+                    raise ApiError(404, "NOT_FOUND", "配置文件里找不到信息源: %s" % source_id)
+                if new_name:
+                    raw_src["display_name"] = new_name
+                else:
+                    raw_src.pop("display_name", None)
+                try:
+                    validate_config(raw, str(Path(path).parent))
+                except ConfigError as exc:
+                    raise ApiError(400, "BAD_CONFIG", "保存后配置校验失败: %s" % exc)
+                _atomic_write_json(path, raw)
+                src = cfg["sources"][source_id]
+                if new_name:
+                    src["display_name"] = new_name
+                else:
+                    src.pop("display_name", None)
+                new_display = source_display_name(cfg, source_id)
+            changes = {}
+            if new_display != old_display:
+                changes["display_name"] = {"from": old_display, "to": new_display}
+            tokens_mod.write_audit(
+                ctx["audit_path"], "source.display_name.update",
+                {"source": source_id, "changes": changes}, ok=True)
+            return self._send(200, {
+                "ok": True,
+                "source": {"id": source_id, "display_name": new_display,
+                           "custom": bool(cfg["sources"][source_id].get("display_name"))},
+                "changes": changes,
+                "note": "已保存并立即生效" if changes else "无变化",
             })
 
     return AdminHandler
