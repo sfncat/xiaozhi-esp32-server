@@ -3,9 +3,44 @@
 > 收件方：HomeBrief owner（`workspace/HomeBrief`，panel 侧**已按本契约实现**）
 > 提出：HomeInfoServer　日期：2026-12-20　优先级：**P1**
 > 编号：15（接 14 号单；先 grep 过 `docs/design/需求单/`，无重号）
-> 性质：本单给**接口契约 + HIS 侧实现 + 部署前置**。HIS 写回服务代码已落地并通过离线单测（**60 passed**），
-> 但**未部署、未换发生产令牌、未登记端口**——这些是用户介入项，见 §五。
+> 性质：本单给**接口契约 + HIS 侧实现 + 部署前置**。当前契约见 §〇之二（v3：写回内化到 IH 写闸门，
+> 10101 已下线）；v1/v2 正文保留作历史与透传形态参考。IH 侧实现已落地并通过离线单测（IH 全套
+> **189 passed** / bridge **60 passed**）。
 > **本服务由 HomeBrief panel 消费**；panel 侧的「已办」按钮与代理调用已按本契约实现，本单不再要求 HB 改代码。
+
+---
+
+## 〇之二、修订 v3（2026-12-21）：写回内化到 IH 写闸门，10101 下线（用户拍板「HB 就是客户端，通知 IH 即可，不该自己起服务写」）
+
+v2 把写控制收进 IH 是对的，但**仍留了一个独立执行器服务（10101 `write_server.py`）**，IH 只做
+HTTP 透传——这是设计错误：HB 对 HIS 就是个客户端，鉴权（scope=write 令牌 ∧ 消费方 allow_write）、
+路由白名单、审计**本就全在 IH 写闸门里**，写 DS 没有理由再绕一个独立端口 + unit + HA 登记。
+v3 把写 DS 核心内化进 IH 进程，**10101 下线、无新端口**，链路收敛为：
+
+```
+kiosk → HB panel:10060  POST /panel/todo/done
+      → IH:10098         POST /api/write/todo/done（闸门鉴权 + 内化执行器写 DS）
+      → DailyStack:10052 /api/db/updateRecord
+```
+
+**对 HB 零改动**：HB 仍只调 10098 的 `/api/write/todo/done`（v2 已就位），body/响应/鉴权全部不变。
+本节与 v1/v2 冲突处以本节为准（v1/v2 正文保留作历史与透传形态参考）：
+
+1. **IH 进程内直接写 DS**：新 `info-hub/todo_write.py`（从 10101 的 WriteService 搬来、逻辑不变：
+   pull 拿当前 rev → 幂等 → 带 baseRev 写 → 409 交人工 → 写 B6 控制文件触发订阅器 pull）。
+   `write.routes.todo/done` 改内化形态：`executor=todo_done` + `ds_base_url` + `ds_token_env` +
+   `control_file` + `database_id` + `device_id`。无 `executor` 则仍走旧 HTTP 透传（兼容其它路由）。
+2. **DS 写令牌换位置**：`HIS_DAILYSTACK_WRITE_TOKEN` 从 `/etc/his-todo-write.env` 移到
+   `/etc/his-info-hub.env`（IH 进程 env）；每次请求现读 env，换发即时生效。
+3. **`HIS_TODO_WRITE_TOKEN` 作废**：它是 v1/v2 里 IH→10101 的内部令牌，内化后无透传对象，
+   IH env 与 HB env 均可删（HB 侧本来就没配这个，只配了 IH 签发的 `iht_…` 写令牌）。
+4. **10101 全部下线**：两机 `systemctl stop/disable his-todo-write.service`、删 unit、
+   registry 删 `10101|tcp|his-todo-write|...` 行（v2 §五.3 的登记**作废**）。
+5. **审计合一**：只剩 IH `run/write-audit.log`（actor/route/status/outcome）。执行器那份
+   `instances/his-dailystack/run/write-audit.log` 随 10101 停用不再写。
+6. **测试**：`info-hub/tests/test_todo_write.py` 11 例（内化执行器：fail-closed/幂等/404/409/
+   baseRev/pull 触发）+ `test_write_gate.py` 扩到含内化配置校验；IH 全套 189 passed、bridge 60 passed。
+   IH 版本 `HUB_VERSION=1.6.0`。
 
 ---
 

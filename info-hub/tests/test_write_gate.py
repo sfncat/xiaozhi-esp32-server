@@ -100,8 +100,12 @@ class _Harness(unittest.TestCase):
         self.addCleanup(self.backend_httpd.shutdown)
         self.addCleanup(self.backend_httpd.server_close)
         cfg = copy.deepcopy(cfg)
-        cfg["write"]["routes"]["todo/done"]["backend_url"] = (
-            "http://127.0.0.1:%d/api/todo/done" % self.backend_port)
+        # 闸门鉴权/审计/透传测试走旧形态：去掉 executor，指向假 HTTP 后端。
+        # 内化执行器（executor=todo_done）的行为由 test_todo_write.py 单独覆盖。
+        route = cfg["write"]["routes"]["todo/done"]
+        route.pop("executor", None)
+        route["backend_url"] = "http://127.0.0.1:%d/api/todo/done" % self.backend_port
+        route["backend_token_env"] = "HIS_TODO_WRITE_TOKEN"
         self.cfg = cfg
         self.admin_ctx = admin_mod.build_admin_ctx(
             cfg, self.store, {"enabled": False}, {"enabled": False}, self.token_store)
@@ -406,9 +410,46 @@ class ConfigValidationTests(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         self.addCleanup(_rmd, tmp)
         raw = self._base(tmp)
-        del raw["write"]["routes"]["todo/done"]["backend_token_env"]
+        # 切回旧透传形态（example 现为内化形态，无 backend_token_env 字段）
+        raw["write"]["routes"]["todo/done"] = {
+            "description": "旧透传缺令牌",
+            "backend_url": "http://127.0.0.1:10101/api/todo/done",
+            "max_body_bytes": 4096,
+        }
         with self.assertRaises(info_hub.ConfigError):
             info_hub.validate_config(raw, tmp)
+
+    def test_internal_executor_missing_ds_token_env_rejected(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(_rmd, tmp)
+        raw = self._base(tmp)
+        del raw["write"]["routes"]["todo/done"]["ds_token_env"]
+        with self.assertRaises(info_hub.ConfigError):
+            info_hub.validate_config(raw, tmp)
+
+    def test_internal_executor_missing_control_file_rejected(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(_rmd, tmp)
+        raw = self._base(tmp)
+        del raw["write"]["routes"]["todo/done"]["control_file"]
+        with self.assertRaises(info_hub.ConfigError):
+            info_hub.validate_config(raw, tmp)
+
+    def test_unknown_executor_rejected(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(_rmd, tmp)
+        raw = self._base(tmp)
+        raw["write"]["routes"]["todo/done"]["executor"] = "http"
+        with self.assertRaises(info_hub.ConfigError):
+            info_hub.validate_config(raw, tmp)
+
+    def test_example_config_internal_executor_fields(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(_rmd, tmp)
+        cfg = make_cfg(tmp)
+        route = cfg["write"]["routes"]["todo/done"]
+        self.assertEqual(route["executor"], "todo_done")
+        self.assertEqual(route["ds_token_env"], "HIS_DAILYSTACK_WRITE_TOKEN")
 
 
 if __name__ == "__main__":

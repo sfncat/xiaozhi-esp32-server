@@ -24,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+import todo_write
+
 from info_hub import (
     ApiError,
     DEFAULT_EVENTS_RETENTION_DAYS,
@@ -91,12 +93,47 @@ DEFAULT_WRITE_BODY_BYTES = 4096
 
 
 def build_write_ctx(cfg):
-    """从配置取受控写闸门 ctx；无 write 块 = 整闸门关闭（不放行）。"""
+    """从配置取受控写闸门 ctx；无 write 块 = 整闸门关闭（不放行）。
+
+    executor="todo_done" 的路由在 IH 进程内装配写 DS 执行器（2026-12-21，10101 下线）：
+    令牌 getter 每次现读 env，control_file 相对路径以 config 目录（_base_dir）为基准。
+    """
     raw = cfg.get("write") or {}
+    base_dir = cfg.get("_base_dir") or ""
+
+    def _control_writer(path):
+        if not path:
+            return None
+
+        def write():
+            folder = os.path.dirname(path)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                           "nonce": os.urandom(8).hex()}, fh, ensure_ascii=False)
+                fh.write("\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        return write
+
+    executors = {}
+    routes = dict(raw.get("routes") or {})
+    for name, route in routes.items():
+        if isinstance(route, dict) and route.get("executor") == "todo_done":
+            cf = str(route.get("control_file") or "")
+            if cf and not os.path.isabs(cf):
+                cf = os.path.normpath(os.path.join(base_dir, cf))
+            executors[name] = todo_write.build_executor(
+                route, control_file=_control_writer(cf))
+
     return {
         "enabled": bool(raw.get("enabled", False)),
-        "routes": dict(raw.get("routes") or {}),
+        "routes": routes,
         "audit_log": raw.get("audit_log") or "",
+        "executors": executors,
     }
 
 
@@ -608,14 +645,29 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None)
                 raise ApiError(400, "BAD_REQUEST", "请求体为空或过大")
             raw = self.rfile.read(length)
 
-            backend_token = os.environ.get(route_cfg.get("backend_token_env") or "", "")
-            if not backend_token:
-                # fail-closed：执行器令牌缺失宁可 503 拒写，不静默降级
-                raise ApiError(503, "WRITE_BACKEND_UNCONFIGURED", "后端执行器令牌未配置")
-            status, body, ctype = self._proxy_write(
-                route_cfg["backend_url"], backend_token, raw, route,
-                timeout_s=float(route_cfg.get("timeout_s") or WRITE_BACKEND_TIMEOUT_S))
-            self._audit_write(hit["subject_id"], route, status, 200 <= status < 300)
+            executor = write_ctx["executors"].get(route)
+            if executor is not None:
+                # 内化执行器（2026-12-21，10101 下线）：IH 进程内直接写 DS。
+                # 鉴权/白名单/审计都在本闸门；执行器只做 id 校验 + 安全写回。
+                try:
+                    payload = json.loads(raw.decode("utf-8")) if raw else {}
+                except (ValueError, UnicodeDecodeError):
+                    payload = {}
+                rid = payload.get("id") if isinstance(payload, dict) else None
+                status, obj = executor.execute(rid, self.address_string())
+                body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                ctype = "application/json; charset=utf-8"
+            else:
+                # 旧形态：HTTP 透传后端执行器（保留兼容其它路由；待办写回已切内化）
+                backend_token = os.environ.get(route_cfg.get("backend_token_env") or "", "")
+                if not backend_token:
+                    # fail-closed：执行器令牌缺失宁可 503 拒写，不静默降级
+                    raise ApiError(503, "WRITE_BACKEND_UNCONFIGURED", "后端执行器令牌未配置")
+                status, body, ctype = self._proxy_write(
+                    route_cfg["backend_url"], backend_token, raw, route,
+                    timeout_s=float(route_cfg.get("timeout_s") or WRITE_BACKEND_TIMEOUT_S))
+            self._audit_write(hit["subject_id"], route, status, 200 <= status < 300,
+                              outcome=(obj.get("outcome") if executor is not None else None))
             self._send(status, body, ctype or "application/json; charset=utf-8")
 
         def _proxy_write(self, backend_url, backend_token, raw, route, timeout_s):
@@ -633,13 +685,16 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None)
                 sys.stderr.write("[info-hub] write backend error (%s): %s\n" % (route, exc))
                 raise ApiError(502, "WRITE_BACKEND_UNREACHABLE", "后端执行器不可达")
 
-        def _audit_write(self, consumer, route, backend_status, ok):
-            """写闸门审计（时间 + 消费方 + 路由 + 后端状态码 + 结果；不记 body/令牌）。"""
+        def _audit_write(self, consumer, route, backend_status, ok, outcome=None):
+            """写闸门审计（时间 + 消费方 + 路由 + 状态码 + 结果 + outcome；不记 body/令牌）。"""
+            detail = {"backend_status": backend_status}
+            if outcome is not None:
+                detail["outcome"] = outcome
             rec = {
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "actor": consumer,
                 "action": "write." + route,
-                "detail": {"backend_status": backend_status},
+                "detail": detail,
                 "result": "ok" if ok else "fail",
             }
             line = json.dumps(rec, ensure_ascii=False) + "\n"

@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-HUB_VERSION = "1.5.1"   # 1.5.1：令牌修改（PATCH label/scope，明文不变、scope 即时生效）
+HUB_VERSION = "1.6.0"   # 1.6.0：待办写回内化到写闸门（todo_done 执行器，10101 下线）；1.5.1：令牌修改（PATCH label/scope）
                         # 1.5.0：受控写闸门（写令牌 scope=write + 消费方 allow_write + 透传执行器，需求单 15 修订 v2）
                         # 1.4.0：管理接口（127.0.0.1 独立监听 + 只读端点）+ 页面签发令牌（重构阶段 1）
 # 门铃事件默认保留 30 天：events 表只服务续传（没有别的读者），空气 15s 一变时约 17 万行/月
@@ -77,11 +77,17 @@ ALLOWED_FACT_SOURCE_KEYS = {"token_env", "types", "href_prefixes", "description"
 ALLOWED_ADMIN_SYNC_KEYS = {
     "enabled", "token_env", "allowed_sources", "audit_log", "description",
 }
-# 受控写闸门（2026-12-20 写控制收进 IH，需求单 15 修订）：IH 只做门
-# （库签发写令牌 + 消费方 allow_write 双重授权 + 审计），body 原样透传后端执行器；
-# DS 等上游凭据留在执行器侧，不进 IH。路由名 = URL 里的动作名，段内小写字母数字下划线。
+# 受控写闸门（2026-12-20 写控制收进 IH，需求单 15 修订）：IH 验令牌 + 消费方 allow_write
+# 双重授权 + 审计，放行后交执行器。两种执行器：
+#   - 内化（executor="todo_done"）：IH 进程内直接写 DS（2026-12-21 起，10101 已下线）——
+#     DS 写令牌走 IH 进程受管 env（ds_token_env），control_file 触发订阅器 pull；
+#   - HTTP 透传（无 executor 字段，旧形态）：body 原样转 backend_url，后端令牌走
+#     backend_token_env。保留兼容其它潜在路由，待办写回已切内化。
+# 路由名 = URL 里的动作名，段内小写字母数字下划线。
 ALLOWED_WRITE_KEYS = {"enabled", "routes", "audit_log", "description"}
 ALLOWED_WRITE_ROUTE_KEYS = {
+    "executor", "ds_base_url", "ds_token_env", "control_file",
+    "database_id", "device_id", "max_pull_pages",
     "backend_url", "backend_token_env", "max_body_bytes", "timeout_s", "description",
 }
 WRITE_ROUTE_ID_RE = re.compile(r"^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)?$")
@@ -531,11 +537,25 @@ def validate_config(raw, base_dir):
                     if not isinstance(r, dict) or not _check_keys(
                             r, ALLOWED_WRITE_ROUTE_KEYS, rwhere, errors):
                         continue
-                    url = r.get("backend_url")
-                    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-                        errors.append("%s.backend_url 必须是 http(s) 地址" % rwhere)
-                    if not isinstance(r.get("backend_token_env"), str) or not r["backend_token_env"]:
-                        errors.append("%s 必须配置 backend_token_env（只写环境变量名）" % rwhere)
+                    executor = r.get("executor")
+                    if executor is not None and executor != "todo_done":
+                        errors.append("%s.executor 只支持 todo_done（或省略=HTTP 透传旧形态）" % rwhere)
+                    if executor == "todo_done":
+                        # 内化执行器（2026-12-21）：IH 进程内直接写 DS。
+                        ds_url = r.get("ds_base_url")
+                        if not isinstance(ds_url, str) or not ds_url.startswith(("http://", "https://")):
+                            errors.append("%s.ds_base_url 必须是 http(s) 地址" % rwhere)
+                        if not isinstance(r.get("ds_token_env"), str) or not r["ds_token_env"]:
+                            errors.append("%s 必须配置 ds_token_env（只写环境变量名）" % rwhere)
+                        if not isinstance(r.get("control_file"), str) or not r["control_file"]:
+                            errors.append("%s 必须配置 control_file（订阅器 pull 控制文件）" % rwhere)
+                    else:
+                        # 旧形态：HTTP 透传后端执行器（保留兼容，10101 已下线不再使用）
+                        url = r.get("backend_url")
+                        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                            errors.append("%s.backend_url 必须是 http(s) 地址" % rwhere)
+                        if not isinstance(r.get("backend_token_env"), str) or not r["backend_token_env"]:
+                            errors.append("%s 必须配置 backend_token_env（只写环境变量名）" % rwhere)
                     mb = r.get("max_body_bytes", 4096)
                     if not isinstance(mb, int) or isinstance(mb, bool) or not (1 <= mb <= 65536):
                         errors.append("%s.max_body_bytes 必须在 1..65536" % rwhere)
