@@ -353,3 +353,25 @@ ssh linux230 'cp /home/kali/runspace/haServer/etc/ha-ports.registry.bak-20261217
 **回滚**：停 unit → 删 registry 10101 行（保留备份）→ HB 关「已办」→ **IH 侧直接吊销 hb 写令牌
 （管理接口 DELETE，立刻 401）**，必要时 `/api/auth/devices/revoke` 吊销 DS 设备令牌（不影响订阅器）；
 已写入的 `已完成` 不自动回退，DS 网页端手动改回。
+
+**执行记录（2026-12-21 10:48–11:03，230 + 212；需求单 15 修订 v2 落地）**：
+备份两机 `his-todowrite-backup-20261221-pre.tgz` + `/etc/his-info-hub.env` / `/etc/ha-ports.registry`
+各 `.bak-20261221-preTodoWrite`；两机代码发布 `04092139`+`d120f475`（IH `1.5.0` 受控写闸门 +
+HISC 取用页可写路由列）；IH 生产 config 追加 `write` 节（route `todo/done` → `127.0.0.1:10101`，
+backend_token_env `HIS_TODO_WRITE_TOKEN`，审计 `run/write-audit.log`）+ `hb.allow_write:["todo/done"]`
+（`--check-config` 过）；`/etc/his-info-hub.env` 追加内部令牌 `HIS_TODO_WRITE_TOKEN`（双机同值，哈希
+比对一致）+ 新建 `/etc/his-todo-write.env`（600 root；**DS 写令牌 = 现役订阅令牌同值**——用户
+2026-12-20 给现役 HIS 设备令牌（deviceId 736b78c7）加 write scope（含 DB_PLAN，kindLimits 限
+todo），**未换独立令牌**，deviceId=HIS 可单独吊销）；两机 unit + drop-in
+（`subscriber.service.d/40-wants-todo-write.conf`：console→subscriber→todo-write 启动链，stop/restart
+经 PartOf 反传）+ `daemon-reload`，**双机 is-enabled=disabled**；ports registry 两机登记
+`10101|tcp|his-todo-write|127.0.0.1|home-a`（备份）；230 `start his-todo-write`（127.0.0.1:10101
+监听确认）+ `restart his-info-hub` → health `1.5.0`，212 不启动。冒烟（自造测试待办，完事即删）：
+无令牌 401 / env 读令牌 401（写路径不认 env 身份）/ 非法 id 400（执行器透传）/ 正式写 200
+`written`（rev 1→2，device `his-todo-writeback`）/ 幂等 200 `already_done` / 事件流
+seq 227→228→229 / `pending_schedule` 读链 200；两份审计齐（IH 闸门侧 + 执行器 id 级）；首冒烟发现
+`write.audit_log` 落进程 CWD（WorkingDirectory），`d120f475` 修复后迁回
+`instances/info-hub/run/write-audit.log` 并复验落位。**hb 写令牌已签发**（库内 token_id=1，
+`subject_id=hb, scope=write`，明文已线下交付）。**待办**：HB panel 切 IH（`HB_HIS_TODO_DONE_URL` 指
+IH、`HB_HIS_TODO_WRITE_TOKEN` 用写令牌、panel 路径一行 `/api/todo/done`→`/api/write/todo/done`）；
+HA 漂移演练（含 10101 随链拉起）留待用户确认后做。
