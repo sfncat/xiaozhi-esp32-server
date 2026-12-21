@@ -597,6 +597,45 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             _send_json(self, 500, {"error": adapters.redact(exc, cfg)})
 
+    def do_PATCH(self):
+        """目前仅承接令牌修改转调（/api/ih/tokens/<id>，label/scope，2026-12-21）。"""
+        if self._maybe_redirect_https():
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path
+        cfg = self.server.cfg
+        if not self._require_auth():
+            return
+        try:
+            if path.startswith("/api/ih/tokens/"):
+                # 修改转调：审计记 changes（from/to，提权可视）；无明文概念（明文不回显）
+                if not self._audit_writable():
+                    _send_json(self, 503, {"error": "审计不可写，已拒绝修改"})
+                    return
+                raw_id = path[len("/api/ih/tokens/"):].strip("/")
+                body = self._read_json()
+                status, resp_body, ctype = ih.proxy_token_update(
+                    cfg.get("console") or {}, raw_id, body)
+                detail = {"id": raw_id}
+                try:
+                    parsed_body = json.loads(resp_body.decode("utf-8"))
+                    detail["changes"] = (parsed_body or {}).get("changes") or {}
+                except (ValueError, UnicodeDecodeError):
+                    pass
+                self._audit("ih.token.update", detail,
+                            "ok" if status == 200 else "failed", ok=(status == 200))
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(resp_body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(resp_body)
+                return
+            _send_json(self, 405, {"error": "不支持的 PATCH 路径"})
+        except Exception as exc:  # noqa: BLE001
+            _send_json(self, 500, {"error": adapters.redact(exc, cfg)})
+
 
 class ConsoleServer(ThreadingHTTPServer):
     daemon_threads = True

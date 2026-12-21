@@ -144,6 +144,67 @@ class TokenStore:
         finally:
             conn.close()
 
+    def get(self, token_id):
+        """单枚令牌（不含哈希）；未找到返回 None。"""
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT id, label, subject_type, subject_id, scope, token_prefix, "
+                "created_at, revoked_at, last_used_at FROM api_tokens WHERE id=?",
+                (int(token_id),)).fetchone()
+            return dict(row) if row else None
+        except (TypeError, ValueError):
+            return None
+        finally:
+            conn.close()
+
+    def update(self, token_id, label=None, scope=None):
+        """改备注 / 改 scope（2026-12-21 界面修改需求：改权限不必吊销重发明文）。
+
+        - 只改传入的字段；scope 变更即时生效（lookup 每次现读库）。
+        - source 令牌不允许改成 write（与 issue 同一口径，抛 TokenError）。
+        - 已吊销令牌是终态，不接受修改（WHERE revoked_at IS NULL）。
+        - 返回 (更新后的完整行, changes)；未找到/已吊销/参数非整数返回 (None, {})。
+          changes 形如 {"scope": {"from": "read", "to": "write"}}，供审计记录。
+        """
+        try:
+            token_id_int = int(token_id)
+        except (TypeError, ValueError):
+            return None, {}
+        changes = {}
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT id, label, scope, subject_type FROM api_tokens "
+                "WHERE id=? AND revoked_at IS NULL", (token_id_int,)).fetchone()
+            if row is None:
+                return None, {}
+            sets, args = [], []
+            if label is not None:
+                if not isinstance(label, str) or len(label) > 100:
+                    raise TokenError("label 必须是字符串且不超过 100 字符")
+                if label != row["label"]:
+                    changes["label"] = {"from": row["label"], "to": label}
+                    sets.append("label=?")
+                    args.append(label)
+            if scope is not None:
+                if scope not in SCOPES:
+                    raise TokenError("scope 只允许 %s" % "/".join(SCOPES))
+                if row["subject_type"] == "source" and scope != "read":
+                    raise TokenError("source 令牌不支持 write scope")
+                if scope != (row["scope"] or "read"):
+                    changes["scope"] = {"from": row["scope"] or "read", "to": scope}
+                    sets.append("scope=?")
+                    args.append(scope)
+            if not sets:
+                return self.get(token_id_int), {}
+            with conn:
+                conn.execute("UPDATE api_tokens SET %s WHERE id=?" % ",".join(sets),
+                             args + [token_id_int])
+            return self.get(token_id_int), changes
+        finally:
+            conn.close()
+
     # --------------------------------------------------------------- 校验
     def lookup(self, plaintext, now=None):
         """明文 → {token_id, subject_type, subject_id}；未命中 / 已吊销 → None。

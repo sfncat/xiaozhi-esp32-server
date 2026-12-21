@@ -106,6 +106,14 @@ class _AdminHarness(unittest.TestCase):
             req.add_header("Authorization", "Bearer " + token)
         return _open(req)
 
+    def admin_patch(self, path, body, token=ADMIN_TOKEN):
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d%s" % (self.admin_port, path),
+            data=json.dumps(body).encode("utf-8"), method="PATCH")
+        if token:
+            req.add_header("Authorization", "Bearer " + token)
+        return _open(req)
+
     def main_get(self, path, token):
         req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.main_port, path))
         if token:
@@ -481,6 +489,85 @@ class TokenIssueTests(_AdminHarness):
         self.assertEqual(hb["token_source"], "both")
         self.assertEqual(len(hb["issued_tokens"]), 1)
         self.assertIn("token_prefix", hb["issued_tokens"][0])
+
+
+class TokenUpdateTests(_AdminHarness):
+    """令牌修改（PATCH label/scope，2026-12-21）：明文不变、scope 即时生效、审计记 from/to。"""
+
+    def setUp(self):
+        self.tmp_root = tempfile.mkdtemp()
+        self.addCleanup(_rmd, self.tmp_root)
+        self.cfg = make_cfg(self.tmp_root)
+        self.audit = Path(self.tmp_root) / "admin-audit.log"
+        self.cfg["server"]["admin_audit_log"] = str(self.audit)
+        self.start(self.cfg)
+        self.admin_ctx["audit_path"] = str(self.audit)
+        _seed_items(self.store, self.cfg)
+        _, body = self.admin_post("/api/admin/tokens", {
+            "subject_type": "consumer", "subject_id": "hb", "label": "hb 读"})
+        self.plaintext = body["token"]["token"]
+        self.token_id = body["token"]["id"]
+
+    def test_update_label_only(self):
+        st, body = self.admin_patch("/api/admin/tokens/%d" % self.token_id,
+                                    {"label": "hb 主令牌"})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["token"]["label"], "hb 主令牌")
+        self.assertEqual(body["changes"], {"label": {"from": "hb 读", "to": "hb 主令牌"}})
+        # 明文不变：旧令牌照常可用
+        st2, _ = self.main_get("/api/info/kinds", self.plaintext)
+        self.assertEqual(st2, 200)
+
+    def test_update_scope_then_write_gate_follows(self):
+        # read → write：改完立刻能过写闸门（还有消费方 allow_write 兜底，见 test_write_gate）
+        st, body = self.admin_patch("/api/admin/tokens/%d" % self.token_id,
+                                    {"scope": "write"})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["changes"]["scope"], {"from": "read", "to": "write"})
+        self.assertEqual(body["token"]["scope"], "write")
+        hit = self.token_store.lookup(self.plaintext)
+        self.assertEqual(hit["scope"], "write")
+        # write → read 收回
+        st2, body2 = self.admin_patch("/api/admin/tokens/%d" % self.token_id,
+                                      {"scope": "read"})
+        self.assertEqual(st2, 200)
+        self.assertEqual(body2["changes"]["scope"], {"from": "write", "to": "read"})
+        self.assertEqual(self.token_store.lookup(self.plaintext)["scope"], "read")
+
+    def test_update_no_change_returns_empty_changes(self):
+        st, body = self.admin_patch("/api/admin/tokens/%d" % self.token_id,
+                                    {"label": "hb 读", "scope": "read"})
+        self.assertEqual(st, 200)
+        self.assertEqual(body["changes"], {})
+
+    def test_update_unknown_keys_400(self):
+        st, body = self.admin_patch("/api/admin/tokens/%d" % self.token_id,
+                                    {"subject_id": "voice"})
+        self.assertEqual(st, 400)
+        self.assertIn("吊销后重签", body["error"]["message"])
+
+    def test_update_bad_scope_400(self):
+        st, _ = self.admin_patch("/api/admin/tokens/%d" % self.token_id, {"scope": "root"})
+        self.assertEqual(st, 400)
+
+    def test_update_source_token_to_write_400(self):
+        _, body = self.admin_post("/api/admin/tokens", {
+            "subject_type": "source", "subject_id": "expo_sample"})
+        st, body2 = self.admin_patch("/api/admin/tokens/%d" % body["token"]["id"],
+                                     {"scope": "write"})
+        self.assertEqual(st, 400)
+
+    def test_update_revoked_404(self):
+        self.admin_delete("/api/admin/tokens/%d" % self.token_id)
+        st, _ = self.admin_patch("/api/admin/tokens/%d" % self.token_id, {"label": "x"})
+        self.assertEqual(st, 404)
+
+    def test_update_audit_records_changes_without_plaintext(self):
+        self.admin_patch("/api/admin/tokens/%d" % self.token_id, {"scope": "write"})
+        text = self.audit.read_text(encoding="utf-8")
+        self.assertIn("token.update", text)
+        self.assertIn('"to": "write"', text)
+        self.assertNotIn(self.plaintext, text)
 
 
 class TokenConfigTests(unittest.TestCase):

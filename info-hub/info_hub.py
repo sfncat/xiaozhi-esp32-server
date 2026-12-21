@@ -29,7 +29,8 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-HUB_VERSION = "1.5.0"   # 1.5.0：受控写闸门（写令牌 scope=write + 消费方 allow_write + 透传执行器，需求单 15 修订 v2）
+HUB_VERSION = "1.5.1"   # 1.5.1：令牌修改（PATCH label/scope，明文不变、scope 即时生效）
+                        # 1.5.0：受控写闸门（写令牌 scope=write + 消费方 allow_write + 透传执行器，需求单 15 修订 v2）
                         # 1.4.0：管理接口（127.0.0.1 独立监听 + 只读端点）+ 页面签发令牌（重构阶段 1）
 # 门铃事件默认保留 30 天：events 表只服务续传（没有别的读者），空气 15s 一变时约 17 万行/月
 DEFAULT_EVENTS_RETENTION_DAYS = 30

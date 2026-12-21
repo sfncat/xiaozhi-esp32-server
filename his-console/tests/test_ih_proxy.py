@@ -307,6 +307,30 @@ class _TokenStubIH(BaseHTTPRequestHandler):
                                     "note": "该令牌已是吊销状态"})
         self._send(200, {"ok": True, "revoked": True, "note": None})
 
+    def do_PATCH(self):
+        if self.headers.get("Authorization", "") != "Bearer " + ADMIN_TOKEN:
+            return self._send(401, {"ok": False, "error": {"code": "UNAUTHORIZED",
+                                                           "message": "bad token"}})
+        token_id = self.path.rsplit("/", 1)[1]
+        if token_id == "99":
+            return self._send(404, {"ok": False, "error": {"code": "NOT_FOUND",
+                                                           "message": "令牌不存在或已吊销: 99"}})
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        scope = payload.get("scope") or "read"
+        label = payload.get("label") or ""
+        changes = {}
+        if scope != "read":
+            changes["scope"] = {"from": "read", "to": scope}
+        if label != "旧备注":
+            changes["label"] = {"from": "旧备注", "to": label}
+        self._send(200, {"ok": True, "changes": changes,
+                         "token": {"id": int(token_id), "label": label, "scope": scope,
+                                   "subject_type": "consumer", "subject_id": "hb",
+                                   "token_prefix": ISSUED_PLAINTEXT[:10],
+                                   "created_at": "now", "revoked_at": None,
+                                   "last_used_at": None}})
+
 
 def _start_token_stub():
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), _TokenStubIH)
@@ -347,6 +371,25 @@ class TokenProxyUnitTests(unittest.TestCase):
             self.assertEqual(ih.proxy_token_revoke(self.DEAD, "abc")[0], 400)
             self.assertEqual(ih.proxy_token_revoke(self.DEAD, "0")[0], 400)
             self.assertEqual(ih.proxy_token_revoke(self.DEAD, "-1")[0], 400)
+
+    def test_update_rejects_subject_rebind_without_network(self):
+        with mock.patch.dict(os.environ, {ih.IH_TOKEN_ENV: "tk"}):
+            st, body, _ = ih.proxy_token_update(self.DEAD, "42", {"subject_id": "voice"})
+        self.assertEqual(st, 400)
+        self.assertIn("吊销后重签", body.decode("utf-8"))
+
+    def test_update_requires_label_or_scope(self):
+        with mock.patch.dict(os.environ, {ih.IH_TOKEN_ENV: "tk"}):
+            self.assertEqual(ih.proxy_token_update(self.DEAD, "42", {})[0], 400)
+            self.assertEqual(ih.proxy_token_update(self.DEAD, "42", None)[0], 400)
+
+    def test_update_bad_scope_or_label_400(self):
+        with mock.patch.dict(os.environ, {ih.IH_TOKEN_ENV: "tk"}):
+            self.assertEqual(ih.proxy_token_update(
+                self.DEAD, "42", {"scope": "root"})[0], 400)
+            self.assertEqual(ih.proxy_token_update(
+                self.DEAD, "42", {"label": "x" * 101})[0], 400)
+            self.assertEqual(ih.proxy_token_update(self.DEAD, "abc", {"scope": "read"})[0], 400)
 
 
 class TokenProxyEndpointTests(unittest.TestCase):
@@ -453,6 +496,27 @@ class TokenProxyEndpointTests(unittest.TestCase):
             audit_text = audit_file.read_text(encoding="utf-8")
             self.assertIn("ih.token.revoke", audit_text)
             self.assertIn('"already": true', audit_text)
+
+            # 修改（PATCH）：label + scope；响应带 changes；审计记 changes 不记明文（无明文）
+            status, _, _ = self._http(port, "PATCH", "/api/ih/tokens/42",
+                                      {"scope": "root"}, cookie=cookie)
+            self.assertEqual(status, 400)
+            status, body, _ = self._http(port, "PATCH", "/api/ih/tokens/42",
+                                         {"scope": "write", "label": "hb 待办写回"},
+                                         cookie=cookie)
+            self.assertEqual(status, 200, body)
+            self.assertIn('"scope"', body)
+            audit_text = audit_file.read_text(encoding="utf-8")
+            self.assertIn("ih.token.update", audit_text)
+            self.assertNotIn(ADMIN_TOKEN, audit_text)
+            self.assertNotIn(ISSUED_PLAINTEXT, audit_text)
+            # IH 404 透传
+            status, body, _ = self._http(port, "PATCH", "/api/ih/tokens/99",
+                                         {"label": "x"}, cookie=cookie)
+            self.assertEqual(status, 404)
+            # 未登录 PATCH → 401
+            self.assertEqual(self._http(port, "PATCH", "/api/ih/tokens/42",
+                                        {"label": "x"})[0], 401)
 
 
 if __name__ == "__main__":

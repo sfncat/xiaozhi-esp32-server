@@ -127,3 +127,38 @@ def proxy_token_revoke(console_cfg, token_id):
     if token_id_int <= 0:
         return _json_bytes(400, {"error": "令牌 id 必须是正整数"})
     return _proxy_request(console_cfg, "DELETE", "/api/admin/tokens/%d" % token_id_int)
+
+
+def proxy_token_update(console_cfg, token_id, payload):
+    """修改令牌转调（label / scope，2026-12-21）：本层校验后 PATCH 给 IH。
+
+    - 只允许 label / scope；带 subject 等其他键直接 400（换绑语义 = 吊销重签）。
+    - scope 由 read 提到 write 属提权，二次确认由页面负责；审计记 from/to。"""
+    try:
+        token_id_int = int(token_id)
+    except (TypeError, ValueError):
+        return _json_bytes(400, {"error": "令牌 id 必须是整数"})
+    if token_id_int <= 0:
+        return _json_bytes(400, {"error": "令牌 id 必须是正整数"})
+    if not isinstance(payload, dict):
+        return _json_bytes(400, {"error": "请求体必须是 JSON 对象"})
+    unknown = set(payload.keys()) - {"label", "scope"}
+    if unknown:
+        return _json_bytes(400, {
+            "error": "令牌只允许改 label/scope；%s 不可改（换绑请吊销后重签）"
+                     % "/".join(sorted(unknown))})
+    label = payload.get("label")
+    scope = payload.get("scope")
+    if label is None and scope is None:
+        return _json_bytes(400, {"error": "label 与 scope 至少提供一个"})
+    if label is not None and (not isinstance(label, str) or len(label) > 100):
+        return _json_bytes(400, {"error": "label 必须是字符串且不超过 100 字符"})
+    if scope is not None and scope not in ALLOWED_SCOPES:
+        return _json_bytes(400, {"error": "scope 只允许 read/write"})
+    clean = {}
+    if label is not None:
+        clean["label"] = label
+    if scope is not None:
+        clean["scope"] = scope
+    return _proxy_request(console_cfg, "PATCH", "/api/admin/tokens/%d" % token_id_int,
+                          payload=clean)

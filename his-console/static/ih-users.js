@@ -1,5 +1,5 @@
-/* 取用页（R1.4；R2.4 签发/吊销提前落地 2026-12-21）：消费方表——权限、可看类型/来源、
-   可写路由、令牌来源、最近使用；签发表单（明文只显示一次）+ 逐枚吊销。
+/* 取用页（R1.4；R2.4 提前落地 2026-12-21）：消费方表——权限、可看类型/来源、可写路由、
+   令牌来源、最近使用；签发（明文只显示一次）+ 编辑（label/scope，提权二次确认）+ 吊销。
    写控制已收进 IH：写调用需 write scope 令牌 + 「可写路由」双重授权。 */
 "use strict";
 
@@ -49,7 +49,8 @@ CPAGES.users = {
       </table></div>
       <p class="tiny">
         写控制已收进 InfoHub（2026-12-20）：写调用需 write scope 令牌 + 本页「可写路由」双重授权；
-        吊销立即生效（消费方下一次调用即 401）；
+        编辑可改备注与读写权限（明文不变、保存即生效；提到「写」属提权会再确认一次）；
+        吊销立即生效（消费方下一次调用即 401）。换绑主体不支持——吊销后重签；
         已登记消费方（HomeBrief）的收窄保存会被接口拒绝。
       </p>`;
 
@@ -65,10 +66,15 @@ CPAGES.users = {
     fillSubjects();
     root.querySelector("#tk-type").addEventListener("change", fillSubjects);
 
-    root.querySelector("#tk-issue").addEventListener("click", async () => {
+    function setMsg(text) {
       const msg = root.querySelector("#tk-msg");
-      const box = root.querySelector("#tk-plaintext");
-      msg.hidden = true; box.hidden = true;
+      msg.textContent = text || "";
+      msg.hidden = !text;
+    }
+
+    root.querySelector("#tk-issue").addEventListener("click", async () => {
+      root.querySelector("#tk-plaintext").hidden = true;
+      setMsg("");
       try {
         const res = await api("/api/ih/tokens", {
           method: "POST",
@@ -78,20 +84,17 @@ CPAGES.users = {
             scope: root.querySelector("#tk-scope").value,
             label: root.querySelector("#tk-label").value.trim(),
           }),
-          headers: { "Content-Type": "application/json" },
         });
         const tok = (res || {}).token || {};
         if (!tok.token) {
-          msg.textContent = "签发失败：" + ((res || {}).error || JSON.stringify(res));
-          msg.hidden = false;
+          setMsg("签发失败：" + ((res || {}).error || JSON.stringify(res)));
           return;
         }
         root.querySelector("#tk-plaintext-value").textContent = tok.token;
-        box.hidden = false;
+        root.querySelector("#tk-plaintext").hidden = false;
         await rerenderTable();
       } catch (e) {
-        msg.textContent = "签发失败：" + (e.message || e);
-        msg.hidden = false;
+        setMsg("签发失败：" + (e.message || e));
       }
     });
 
@@ -103,6 +106,42 @@ CPAGES.users = {
       } catch (e) {
         window.alert("吊销失败：" + (e.message || e));
       }
+    }
+
+    /* 编辑（label/scope）：把该行 <li> 换成内联表单；保存走 PATCH，明文不变。 */
+    function startEdit(li, t) {
+      li.innerHTML = `#${t.id} <code>${esc(t.token_prefix)}…</code>
+        <input data-edit-label maxlength="100" value="${esc(t.label || "")}"
+               placeholder="备注（可清空）" style="width:14em">
+        <select data-edit-scope>
+          <option value="read">读（read）</option>
+          <option value="write">写（write）</option>
+        </select>
+        <button class="btn btn--sm btn--primary" data-edit-save>保存</button>
+        <button class="btn btn--sm" data-edit-cancel>取消</button>`;
+      li.querySelector("[data-edit-scope]").value = t.scope || "read";
+      li.querySelector("[data-edit-cancel]").addEventListener("click", () => rerenderTable());
+      li.querySelector("[data-edit-save]").addEventListener("click", async () => {
+        const label = li.querySelector("[data-edit-label]").value.trim();
+        const scope = li.querySelector("[data-edit-scope]").value;
+        if (scope !== (t.scope || "read")
+            && (t.scope || "read") === "read"
+            && !window.confirm(`确认把令牌 #${t.id} 从「读」提到「写」？保存即生效。`)) return;
+        try {
+          const res = await api("/api/ih/tokens/" + encodeURIComponent(t.id), {
+            method: "PATCH",
+            body: JSON.stringify({ label, scope }),
+          });
+          const changes = (res || {}).changes || {};
+          setMsg(Object.keys(changes).length
+            ? `已保存 #${t.id}：` + Object.entries(changes)
+                .map(([k, v]) => `${k} ${v.from || "（空）"}→${v.to}`).join("，")
+            : "");
+          await rerenderTable();
+        } catch (e) {
+          window.alert("保存失败：" + (e.message || e));
+        }
+      });
     }
 
     async function rerenderTable() {
@@ -120,11 +159,12 @@ CPAGES.users = {
               : "（未配置令牌）";
         const issuedList = issued.length ? `
           <details class="more"><summary class="tiny">签发记录 ${issued.length} 条</summary>
-            <ul class="tiny">${issued.map((t) => `<li>#${t.id} <code>${esc(t.token_prefix)}…</code>
+            <ul class="tiny">${issued.map((t) => `<li data-token-li="${t.id}">#${t.id} <code>${esc(t.token_prefix)}…</code>
               ${t.scope === "write" ? "（写）" : ""}
               ${t.revoked_at ? `已吊销（${esc(fmtTime(t.revoked_at))}）` : "有效"}
               ${t.last_used_at ? ` · 最近使用 ${esc(fmtTime(t.last_used_at))}` : ""}
-              ${!t.revoked_at ? ` <button class="btn btn--sm" data-revoke="${t.id}">吊销</button>` : ""}</li>`).join("")}</ul>
+              ${!t.revoked_at ? ` <button class="btn btn--sm" data-edit="${t.id}">编辑</button>
+              <button class="btn btn--sm" data-revoke="${t.id}">吊销</button>` : ""}</li>`).join("")}</ul>
           </details>` : "";
         const writeRoutes = (c.allow_write || []).length
           ? c.allow_write.map(esc).join("、")
@@ -140,6 +180,17 @@ CPAGES.users = {
       }).join("");
       const tbody = root.querySelector("#tk-rows");
       tbody.innerHTML = rows || `<tr><td colspan="6" class="tiny">（无消费方）</td></tr>`;
+      const issuedTokens = {};
+      for (const c of (data.consumers || [])) {
+        for (const t of (c.issued_tokens || [])) issuedTokens[t.id] = t;
+      }
+      tbody.querySelectorAll("[data-edit]").forEach((btn) => {
+        const li = btn.closest("[data-token-li]");
+        btn.addEventListener("click", () => {
+          const t = issuedTokens[btn.dataset.edit];
+          if (t) startEdit(li, t);
+        });
+      });
       tbody.querySelectorAll("[data-revoke]").forEach((btn) => {
         btn.addEventListener("click", () => revoke(btn.dataset.revoke));
       });

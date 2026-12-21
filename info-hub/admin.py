@@ -209,7 +209,22 @@ def make_admin_handler(ctx):
                 if path.startswith("/api/admin/tokens/"):
                     token_id = unquote(path[len("/api/admin/tokens/"):]).strip("/")
                     return self._handle_token_revoke(token_id)
-                raise ApiError(405, "METHOD_NOT_ALLOWED", "管理接口阶段 1 仅只读 + 令牌吊销")
+                raise ApiError(405, "METHOD_NOT_ALLOWED", "管理接口仅只读 + 令牌签发/吊销")
+            except ApiError as exc:
+                self._error(exc.status, exc.code, exc.message)
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write("[info-hub-admin] internal error: %s\n" % exc)
+                self._error(500, "INTERNAL", "内部错误")
+
+        def do_PATCH(self):
+            try:
+                if not self._authorized():
+                    return
+                path, _ = self._params()
+                if path.startswith("/api/admin/tokens/"):
+                    token_id = unquote(path[len("/api/admin/tokens/"):]).strip("/")
+                    return self._handle_token_update(token_id)
+                raise ApiError(405, "METHOD_NOT_ALLOWED", "PATCH 仅用于令牌修改（label/scope）")
             except ApiError as exc:
                 self._error(exc.status, exc.code, exc.message)
             except Exception as exc:  # noqa: BLE001
@@ -516,6 +531,48 @@ def make_admin_handler(ctx):
                 ok=True)
             return self._send(200, {"ok": True, "revoked": bool(revoked) or None,
                                     "note": None if revoked else "该令牌已是吊销状态"})
+
+        def _handle_token_update(self, token_id):
+            """改令牌（label / scope，2026-12-21 界面修改需求）：明文不变，scope 即时生效。
+
+            - body 只认 label / scope；带其他键（如 subject_id）直接 400——换绑语义上
+              等于把令牌交给另一个主体，必须吊销重签，不支持原地改。
+            - 审计记录 changes 的 from/to（提权可视）；不含任何明文（本来就没有）。"""
+            if ctx["tokens"] is None:
+                raise ApiError(503, "TOKENS_UNAVAILABLE", "令牌库未启用")
+            try:
+                token_id_int = int(token_id)
+            except (TypeError, ValueError):
+                raise ApiError(400, "BAD_REQUEST", "令牌 id 必须是整数")
+            body = self._read_body()
+            unknown = set(body.keys()) - {"label", "scope"}
+            if unknown:
+                raise ApiError(400, "BAD_REQUEST",
+                               "令牌只允许改 label/scope；%s 不可改（换绑请吊销后重签）"
+                               % "/".join(sorted(unknown)))
+            label = body.get("label")
+            scope = body.get("scope")
+            if label is None and scope is None:
+                raise ApiError(400, "BAD_REQUEST", "label 与 scope 至少提供一个")
+            try:
+                row, changes = ctx["tokens"].update(token_id_int, label=label, scope=scope)
+            except tokens_mod.TokenError as exc:
+                raise ApiError(400, "BAD_REQUEST", str(exc))
+            if row is None:
+                raise ApiError(404, "NOT_FOUND", "令牌不存在或已吊销: %s" % token_id_int)
+            tokens_mod.write_audit(
+                ctx["audit_path"], "token.update",
+                {"id": token_id_int, "subject_type": row["subject_type"],
+                 "subject_id": row["subject_id"], "changes": changes},
+                ok=True)
+            return self._send(200, {
+                "ok": True, "token": {k: row[k] for k in
+                                      ("id", "label", "subject_type", "subject_id",
+                                       "scope", "token_prefix", "created_at",
+                                       "revoked_at", "last_used_at")},
+                "changes": changes,
+                "note": "已保存；scope 变更即时生效" if changes else "无变化",
+            })
 
     return AdminHandler
 
