@@ -202,13 +202,20 @@ DB_PLAN 里「待办 / 记录」两类语义不同，DS 1.9.6 起可分开订阅
 其余为 `todo` 且 `done=(状态=="已完成")`；待买 `是否已买=="已买"` → `bought=true`。
 删除事件 `deleted=true` 且无 `payload`，消费方按 `record_id`  tombstone 处理。
 
-## 4. 待办写回服务（`write_server.py`）
+## 4. 待办写回服务（`write_server.py`）—— 已下线，代码保留作回退参考
+
+> **⚠️ 2026-12-21 起本服务已下线**：写回已内化到 IH 10098 写闸门（`info-hub/todo_write.py`
+> 直接写 DS），10101 独立服务停机、unit/registry 删除。代码与测试保留仅作回退参考，**不再部署**。
+> 当前链路：HB kiosk「已办」→ HB panel:10060 → IH:10098（鉴权 + 审计 + 内化写 DS）→ DailyStack，
+> 无新端口。写 DS 核心逻辑已从本文件搬到 `info-hub/todo_write.py`（行为一致：pull 拿 rev →
+> 幂等 → baseRev 写 → 409 交人工 → 写 B6 控制文件触发订阅器 pull）。
+> 当前契约见 `docs/design/需求单/15-homebrief-待办写回闭环.md` §〇之二（v3）。
+>
+> 以下为 v2 历史描述（本服务作为 IH 后端执行器时的形态），保留作回退参考：
 
 > 跨项目闭环：HB kiosk「已办」→ **IH 写闸门**（`POST /api/write/todo/done`，双重授权 + 审计）
 > → 本服务 → DailyStack。
 > **不塞进 schedule-view**（只读、不持 DS 凭据）；写回只走持有 DS 令牌的 bridge 侧。
-> 契约与部署前置见 `docs/design/需求单/15-homebrief-待办写回闭环.md`（§〇 修订 v2 为当前契约：
-> 2026-12-20 写控制收进 IH，本服务改为 **IH 后端执行器**，不再对消费方暴露）。
 
 - **端点**：`POST /api/todo/done`，Bearer `HIS_TODO_WRITE_TOKEN`，body `{"id": "<DS recordId>"}`
   → `200 {ok,id,rev,seq,outcome}`；`401` 令牌错 / `503` 令牌未配置（fail-closed）/ `400` id 非法 /

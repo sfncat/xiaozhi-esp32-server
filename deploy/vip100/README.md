@@ -12,17 +12,18 @@
 | 10091 | 日程/待买只读视图（HB 消费） | `his-schedule-view.service` | `0.0.0.0` |
 | 10092 | AirMonitor 只读视图（HB 消费） | `his-airmonitor-view.service` | `0.0.0.0` |
 | 10093 | 飞书网关 / HIS 通知出口 | `his-feishu-gateway.service` | `127.0.0.1` |
-| 10098 | HIS 信息中心（HB/语音本机代理） | `his-info-hub.service` | `127.0.0.1` |
+| 10098 | HIS 信息中心（HB/语音本机代理 + 待办写回内化执行器） | `his-info-hub.service` | `127.0.0.1` |
 | — | DailyStack 订阅器（无端口） | `his-dailystack-subscriber.service` | — |
-| **10101** | **待办写回服务（HB「已办」→ DS）** | **`his-todo-write.service`** | **`127.0.0.1`** |
 
 全部 `User=kali`。**2026-12-15 起整链 + 小智语音纳管 mode=ha 双机（§10）：unit 双机 disabled，
 启停由 ha-promote/ha-demote 按 registry 调度，不再 enabled**；端口台账 `/etc/ha-ports.registry` 两机已登记。
 四个推送 timer 与 DailyStack 订阅器的启停挂靠见 §10。
 
-> **10101 是待登记端口（本次未部署）**：10090–10098 已占用，10099 曾被 HB 本地测试用过，
-> 故选 10101。部署前须两机 registry 同构追加 `10101|tcp|his-todo-write|127.0.0.1|home-a`
-> （备份 `.bak-20261220-preTodoWrite`），unit 双机 disabled、随 VIP 启停；详见 §12 与需求单 15。
+> **10101 已下线（2026-12-21，需求单 15 v3）**：待办写回最初做成独立服务（10101
+> `his-todo-write.service`），但 HB 对 HIS 就是客户端、写 DS 没有理由绕一个独立端口+unit+HA 登记。
+> 写回已内化到 10098 写闸门（`executor=todo_done` → IH 进程内 `todo_write.py` 直接写 DS）。
+> 两机已停 unit、删 registry 10101 行、移走 unit 文件（备份 `.bak-20261221-preTodoInternalize`）；
+> 原 v2 的 10101 登记作废。详见 §12 与需求单 15 §〇之二。
 
 > **为什么不是 10080**：10080 在 Chrome / Firefox 的禁用端口表里（实测 `ERR_UNSAFE_PORT`），
 > 浏览器打不开；最初按 10080 上过一版，确认被拦后整块改到 10090-10093。
@@ -327,12 +328,26 @@ ssh linux230 'cp /home/kali/runspace/haServer/etc/ha-ports.registry.bak-20261217
 
 ---
 
-## 12. 待办写回服务（10101，需求单 15 修订 v2；IH 闸门已入库，全链待部署）
+## 12. 待办写回（v3 现状：内化到 IH 10098；v2 的 10101 独立服务已下线）
+
+> **当前链路（2026-12-21 下午，需求单 15 v3）**：HB kiosk「已办」→ HB panel:10060
+> `POST /panel/todo/done` → **IH:10098 `POST /api/write/todo/done`（双重授权 + 审计 + 内化执行器
+> `todo_write.py` 直接写 DS）** → DailyStack `updateRecord`。**无 10101、无新端口、无独立 service**。
+> 写回**不进 schedule-view**（只读、不持 DS 凭据）。现网两机已切 v3：IH `1.6.0`、
+> `write.routes.todo/done = {executor:"todo_done", ds_base_url, ds_token_env:"HIS_DAILYSTACK_WRITE_TOKEN",
+> control_file, database_id, device_id}`；DS 写令牌在 `/etc/his-info-hub.env`（600 root，两机同值）；
+> `HIS_TODO_WRITE_TOKEN` 作废并从两机 env 删除；10101 unit 停+删、registry 行删（备份
+> `.bak-20261221-preTodoInternalize`）。验证：停 10101 后打假记录仍 `404 not_found`（链路不依赖 10101），
+> 审计带 `outcome`，HB panel `20261221-cb0ab33` 链路完好。回滚 = 恢复备份的 config/env/unit/registry
+> 并重启 IH（详见需求单 15 §〇之二）。
+>
+> 以下 v2 执行记录（10101 独立服务）保留作历史，当前态以上段为准。
+
+### 12a. 历史：v2 独立服务方案（已下线，保留作回退参考）
 
 > HB kiosk「已办」→ **IH 写闸门 `POST /api/write/todo/done`（双重授权 + 审计）** →
 > `his-todo-write.service` → DailyStack `updateRecord`。
-> 写回**不进 schedule-view**（只读、不持 DS 凭据）；只走持有 DS 令牌的 bridge 侧。
-> 完整契约/部署/回滚见 `docs/design/需求单/15-homebrief-待办写回闭环.md`（§〇 修订 v2 为当前契约）。
+> 完整契约/回滚见 `docs/design/需求单/15-homebrief-待办写回闭环.md`（§〇 修订 v2 为历史）。
 
 | 项 | 值（部署后） |
 |---|---|
