@@ -311,6 +311,16 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
   `info-hub.source-display-name-deploy`。
 - **回退**：还原备份的 `info-hub/`、`his-console/` 与 `instances/info-hub/config.json` → 重启两服务；
   已改的 display_name 只是展示元数据，回退后回退到内部 ID，不影响数据/令牌/消费方。
+- **执行记录（2026-12-21 14:2x，230 + 212）**：提交 `e37df04c`（IH `1.6.1`）；备份两机
+  `ih-hisc-backup-20261221-preSourceAlias.tgz` + `instances/info-hub/config.json.bak-20261221-preSourceAlias`；
+  两机发布 `info-hub/` + `his-console/` 并 `py_compile`；用 `ih-migrate-config-1.6.1.py` 迁移两机配置
+  （七源补默认中文名，`--check-config` 过）；230 重启 `his-info-hub` + `his-console`（均 active，
+  `his-dailystack-subscriber` 级联自愈 active），health `1.6.1`。**验证**：管理 summary 七源均带
+  display_name（飞书展览/飞书活动/摩天轮演出/飞书游戏/空气监测/天气预报/日程待办）；管理接口
+  `PATCH /api/admin/sources/expo_feishu` 改名→summary/config 即时变化→改回（落盘、审计
+  `source.display_name.update` from/to 四条齐全）；HISC 侧经 `PATCH /api/ih/sources/expo_feishu`
+  同链路成功（审计 `ih.source.rename`，HISC 静态页已含「改名称」与 `source_tokens`）；212 代码与
+  配置同构（unit disabled 未启动）；`ih-verify.py` **ALL PASS**。回滚见上。
 
 
 
