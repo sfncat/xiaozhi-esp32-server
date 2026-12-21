@@ -489,6 +489,9 @@ class TokenIssueTests(_AdminHarness):
         self.assertEqual(hb["token_source"], "both")
         self.assertEqual(len(hb["issued_tokens"]), 1)
         self.assertIn("token_prefix", hb["issued_tokens"][0])
+        self.assertEqual(hb["issued_tokens"][0]["subject_type"], "consumer")
+        self.assertEqual(hb["issued_tokens"][0]["subject_id"], "hb")
+        self.assertEqual(hb["issued_tokens"][0]["subject_display"], "hb")
 
 
 class TokenUpdateTests(_AdminHarness):

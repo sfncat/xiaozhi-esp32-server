@@ -524,8 +524,11 @@ def make_admin_handler(ctx):
                     "token_env": row.get("token_env"),
                     "token_source": source,
                     "issued_tokens": [
-                        {k: t[k] for k in ("id", "label", "scope", "token_prefix",
-                                           "created_at", "revoked_at", "last_used_at")}
+                        dict({k: t[k] for k in ("id", "label", "scope", "token_prefix",
+                                                "created_at", "revoked_at",
+                                                "last_used_at")},
+                             subject_type="consumer", subject_id=row["name"],
+                             subject_display=row["name"])
                         for t in tokens_here
                     ],
                 })
