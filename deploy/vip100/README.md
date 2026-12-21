@@ -324,6 +324,21 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 
 
 
+### 11.9 HISC 取用页令牌管理界面重做（2026-12-21）
+
+- **变更**：`his-console/static/ih-users.js` 重写 + `style.css` 新增 `.tk-*` 样式；对齐 DailyStack
+  令牌管理页：已签发令牌（消费方/信息源统一扁平列表、筛选、行内展开编辑、吊销）+ 生成新令牌
+  （用途/备注、令牌给谁、主体、权限，明文一次 + 复制）+ 消费方与权限卡片总览。IH `admin.py`
+  `/api/admin/consumers` 给消费方令牌补 `subject_type/subject_id/subject_display`（信息源令牌原有），
+  前端统一按显示名称展示。
+- **验证**：HISC 143 passed（不变）；headless Chrome 实测生产页：3 枚令牌列表/筛选、行内编辑保存
+  无变化提示、信息源主体下拉七源中文名且权限锁只读、生成结果框默认隐藏、复制按钮在位；无新端口/
+  无配置/无凭据变更。
+- **执行记录（2026-12-21 15:4x，230 + 212）**：提交 `a179fdfb`；两机备份
+  `ih-hisc-backup-20261221-preTokenUI.tgz`；两机发布 `info-hub/` + `his-console/`；230 重启
+  `his-info-hub`（health `1.6.1`，`his-console` 静态页按请求读取未重启）；`/api/ih/consumers` 实测
+  带 `subject_display` 与 `source_tokens`。回退：还原备份 tgz 对应文件 → 重启 `his-info-hub`。
+
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
 ```bash
