@@ -115,6 +115,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 | `/api/admin/facts?source=&level=&since=&limit=` | GET | fact 历史只读（同 `/api/info/facts` 口径；未启用时回 `enabled:false`） |
 | `/api/admin/tokens` | POST | **签发令牌**（`{subject_type: consumer/source, subject_id, label, scope?}`，scope 缺省 read）；明文只在响应出现一次 |
 | `/api/admin/tokens/{id}` | DELETE | **吊销令牌**（立刻生效；幂等） |
+| `/api/admin/tokens/{id}` | PATCH | **修改令牌**（2026-12-21：`{label?, scope?}`，明文不变、scope 即时生效；审计记 changes from/to；带 subject 等其他键 400——换绑请吊销重签；已吊销为终态不可改） |
 
 **页面签发令牌**（`tokens.py`，R1.5）：库表 `api_tokens` 只存哈希（pbkdf2_sha256），明文只在签发
 响应出现一次；签发/吊销全量审计且不含明文（`server.admin_audit_log`，缺省只进 stderr）。令牌与主体
