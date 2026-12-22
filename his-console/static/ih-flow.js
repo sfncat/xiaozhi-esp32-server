@@ -57,11 +57,12 @@ CPAGES.flow = {
     }
 
     function renderOut(rows) {
+      const typeLabel = (r) => r.notice_type || "通知";
       return groupRows(
         rows,
-        (r) => `${r.result}|${r.status || ""}`,
-        (r, n) => `发给 HomeBrief 共 ${n} 张：${r.result === "ok" ? (r.status === "sent" ? "成功" : "已去重") : "失败"}${r.reason ? `（${esc(r.reason)}）` : ""}`,
-        (r) => `${fmtTime(r.ts)} ${r.notice_id} → HB · ${r.result === "ok" ? "成功" : "失败"}${r.status ? `（${r.status}${r.channel ? "/" + r.channel : ""}）` : ""}`,
+        (r) => `${typeLabel(r)}|${r.result}|${r.status || ""}`,
+        (r, n) => `发给 HomeBrief · ${esc(typeLabel(r))} 共 ${n} 张：${r.result === "ok" ? (r.status === "sent" ? "成功" : "已去重") : "失败"}${r.reason ? `（${esc(r.reason)}）` : ""}`,
+        (r) => `${fmtTime(r.ts)} ${esc(typeLabel(r))} ${r.notice_id} → HB · ${r.result === "ok" ? "成功" : "失败"}${r.status ? `（${r.status}${r.channel ? "/" + r.channel : ""}）` : ""}`,
       ) || '<p class="tiny">（没有发出流水）</p>';
     }
 

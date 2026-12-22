@@ -96,6 +96,27 @@ def source_display_names(cfg):
             for sid, s in (cfg.get("sources") or {}).items()}
 
 
+# 投递审计只记 notice id，不记类别；按 id 前缀还原成人能看懂的类别（与 HISC stream_log 同口径）。
+_NOTICE_TYPES = (
+    ("expo", "展览"),
+    ("culture", "活动速报"),
+    ("motianlun", "摩天轮"),
+    ("games", "游戏"),
+    ("game", "游戏"),
+    ("air", "空气"),
+    ("schedule", "日程"),
+)
+
+
+def notice_type_label(notice_id):
+    """从通知 id 前缀推断业务类别；认不出时回退「通知」。"""
+    low = str(notice_id or "").lower()
+    for prefix, label in _NOTICE_TYPES:
+        if low.startswith(prefix):
+            return label
+    return "通知"
+
+
 def _atomic_write_json(path, obj):
     """原子写配置文件（保留原权限；写临时文件 → fsync → replace）。"""
     p = Path(path)
@@ -480,6 +501,7 @@ def make_admin_handler(ctx):
                         rows.append({
                             "ts": rec.get("ts"),
                             "notice_id": detail.get("id"),
+                            "notice_type": notice_type_label(detail.get("id")),
                             "status": detail.get("status"),
                             "channel": detail.get("channel"),
                             "result": rec.get("result"),

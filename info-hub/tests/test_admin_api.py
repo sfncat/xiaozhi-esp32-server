@@ -283,6 +283,14 @@ class AdminTimelineTests(_AdminHarness):
         self.assertNotIn("other.action", [r.get("notice_id") for r in body["out"]["rows"]])
         sent = [r for r in body["out"]["rows"] if r["notice_id"] == "expo-1"][0]
         self.assertEqual(sent["result"], "ok")
+        self.assertEqual(sent["notice_type"], "展览")
+
+    def test_notice_type_label(self):
+        self.assertEqual(admin_mod.notice_type_label("expo-1"), "展览")
+        self.assertEqual(admin_mod.notice_type_label("culture-1"), "活动速报")
+        self.assertEqual(admin_mod.notice_type_label("motianlun:digest"), "摩天轮")
+        self.assertEqual(admin_mod.notice_type_label("games-update"), "游戏")
+        self.assertEqual(admin_mod.notice_type_label("unknown-id"), "通知")
 
     def test_timeline_summary_counts_today_only(self):
         st, body = self.admin_get("/api/admin/summary")

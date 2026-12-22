@@ -2,7 +2,7 @@
 
 > **定位：正式生产（2026-12-18 转正）。** 统一查询 + 受控投递闸门；四路通知推送（展览/速报/游戏/摩天轮）已全量接管、走唯一出口 `notifier.publish()`；服务 `mode=ha`，随 VIP 在 230/212 双机启停。
 > 七路真实源在线（飞书展览/活动/游戏 + AirMonitor 空气 + schedule-view + 天气预报 + 摩天轮折扣演出；样例源已下线）。查询侧是只读列表契约（无游标分页/`delta`）+ **变更门铃** `GET /api/info/events`（SSE，帧只当闹钟、内容回拉快照）；**通知投递闸门已全量接管四路推送**（独立令牌 `POST /api/info/deliver`，内容指纹去重 + 唯一出口 `notifier.publish()`）；**fact 事件接入已上线真发**（`POST /api/info/fact`，2026-12-18 签认契约，首批 route50 netwatch）。
-> **`1.6.1`（2026-12-21）**：信息源显示名称/别名可编辑（`source.display_name`，HISC 接入页「改名称」）；令牌签发主体、消费方可看来源、源令牌列表、条目/流水/问题列表都优先显示编辑后的名称，内部 ID 仍做键。**`1.2.0`（2026-12-19 22:04 已上线生产，提交 `aa6077f9`）**：变更门铃 + 上游变更订阅（`source.wake`，待办秒级跟进）+ 新增两路真实源——`weather_view`（天气预报，读空气视图 `/api/weather`）与 `shows_motianlun`（摩天轮折扣演出，读 `motianlun/notifier.py` 落的快照）——共七路；空气条目 `attributes.linkage` 原样透传（开窗高亮 / reasons / 室外天气角标）。**首个终端消费方 HomeBrief 于 2026-12-20 接入**（`/dashboard` 数据 + 变更门铃）；预设名与消费方白名单从此是对外契约——已登记消费方、稳定性承诺与确认记录见对接指南 §11，纪律见 §5 第 9 条。
+> **`1.6.2`（2026-12-22）**：流水「发出」行与管理接口 `GET /api/admin/timeline?channel=out` 补 `notice_type`（按通知 id 前缀推断类别：展览 / 活动速报 / 摩天轮 / 游戏 / 空气 / 日程；认不出回退「通知」）；HISC 流水页发出栏按类别分组并显示。**`1.6.1`（2026-12-21）**：信息源显示名称/别名可编辑（`source.display_name`，HISC 接入页「改名称」）；令牌签发主体、消费方可看来源、源令牌列表、条目/流水/问题列表都优先显示编辑后的名称，内部 ID 仍做键。**`1.2.0`（2026-12-19 22:04 已上线生产，提交 `aa6077f9`）**：变更门铃 + 上游变更订阅（`source.wake`，待办秒级跟进）+ 新增两路真实源——`weather_view`（天气预报，读空气视图 `/api/weather`）与 `shows_motianlun`（摩天轮折扣演出，读 `motianlun/notifier.py` 落的快照）——共七路；空气条目 `attributes.linkage` 原样透传（开窗高亮 / reasons / 室外天气角标）。**首个终端消费方 HomeBrief 于 2026-12-20 接入**（`/dashboard` 数据 + 变更门铃）；预设名与消费方白名单从此是对外契约——已登记消费方、稳定性承诺与确认记录见对接指南 §11，纪律见 §5 第 9 条。
 > SQLite 是局部物化/查询索引 + 投递账本 + 源水位，**恢复点由 HA datasync 管理**（不 rsync 活库/WAL）；长期汇总层落点仍是首期边界外的待拍板项。
 > 纯 Python 标准库（无第三方依赖、无 Node/前端构建）。入 HA 的运维步骤见 `docs/design/InfoHub入HA纳管交接单-2026-12-18.md`。
 
@@ -80,7 +80,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 | 路径 | 鉴权 | 用途 |
 |---|---|---|
-| `GET /health` | 公开 | 存活、`version=1.6.1`、`mode=production` |
+| `GET /health` | 公开 | 存活、`version=1.6.2`、`mode=production` |
 | `GET /` | 公开（页面壳） | 通用只读页（数据接口仍需令牌） |
 | `GET /api/info/query?kind=&source=&q=&window=&status=&sort=&order=&limit=` | 消费方令牌 | 统一有上限只读列表 + freshness + truncated |
 | `GET /api/info/preset/{name}` | 消费方令牌 | 配置化预设（`upcoming_exhibitions` / `recent_articles` / `recent_collected`） |
@@ -109,7 +109,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 | `/api/admin/summary` | GET | 总览：类型/来源/状态条数、消费方数、今日发送成败、问题列表 |
 | `/api/admin/config` | GET | 当前配置（`_tz` 等运行时键剔除，密钥形键值脱敏） |
 | `/api/admin/items?kind=&source=&status=&q=&limit=&offset=` | GET | 条目列表（管理口径全字段）+ `kind_counts`，翻页/筛选 |
-| `/api/admin/timeline?channel=in/out/all&limit=&offset=` | GET | 流水：进入=events、发出=投递审计 |
+| `/api/admin/timeline?channel=in/out/all&limit=&offset=` | GET | 流水：进入=events、发出=投递审计（每行带 `notice_type` 类别） |
 | `/api/admin/consumers` | GET | 消费方表：权限/白名单/令牌来源（env 名与库内签发令牌元数据，无任何令牌值；消费方令牌带 `subject_type/subject_id/subject_display`，另有顶层 `source_tokens`） |
 | `/api/admin/deliveries?limit=&status=` | GET | 发送账本（`kind='delivery'` 真实发送） |
 | `/api/admin/facts?source=&level=&since=&limit=` | GET | fact 历史只读（同 `/api/info/facts` 口径；未启用时回 `enabled:false`） |

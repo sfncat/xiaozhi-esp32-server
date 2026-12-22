@@ -339,6 +339,12 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
   `his-info-hub`（health `1.6.1`，`his-console` 静态页按请求读取未重启）；`/api/ih/consumers` 实测
   带 `subject_display` 与 `source_tokens`。回退：还原备份 tgz 对应文件 → 重启 `his-info-hub`。
 
+### 11.10 流水「发出」补类别（IH `1.6.1→1.6.2`，2026-12-22）
+
+- **变更**：`info-hub/admin.py` 流水 `channel=out` 行补 `notice_type`（按 id 前缀推断类别）；`info_hub.py` 版本 `1.6.2`；`his-console/static/ih-flow.js` 发出栏按类别分组并显示「发给 HomeBrief · 类别 共 N 张」、明细带类别。无配置 / 凭据 / 端口变更。
+- **步骤**：两机备份 `info-hub/`、`his-console/` → 发布两机代码 → 230 重启 `his-info-hub`（`his-console` 静态页按请求读取不重启）→ 验证 `/health` `1.6.2`、管理 timeline 带 `notice_type`、HISC `/api/ih/timeline?channel=out` 带类别 → 审计。
+- **回退**：还原备份的两机 `admin.py` / `info_hub.py` / `ih-flow.js` → 重启 `his-info-hub`。
+
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
 ```bash
