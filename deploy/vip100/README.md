@@ -346,6 +346,14 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **回退**：还原备份的两机 `admin.py` / `info_hub.py` / `ih-flow.js` → 重启 `his-info-hub`。
 - **执行记录（2026-12-22 12:55，230 + 212）**：提交 `c77631d8`（IH `1.6.2`）；两机备份 `ih-hisc-backup-20261222-125510-preFlowType.tgz`（212 为 `-125518-`）；两机发布 `info-hub/` + `his-console/` 并 `py_compile`；230 重启 `his-info-hub`（active，health `1.6.2`）；实测管理 timeline `channel=out` 首行 `expo-… → notice_type=展览`、HISC 静态页 `/static/ih-flow.js` 含类别逻辑；212 代码同构（unit disabled 未启动）；两机 VERSION `c77631d8`；审计 `info-hub.flow-notice-type-deploy`。
 
+### 11.11 投递去重指纹带投递日（IH `1.6.2→1.6.3`，2026-12-23）
+
+- **起因**：HISC 流水显示 08:00 活动速报 5 张「已去重（already_sent）」，但 HB 一张活动都没有。查生产账本：这 5 张内容指纹在 **12-18 08:36** 已 `sent`（channel=http），之后每天同内容同指纹永久命中账本跳过；HB 卡按 `ttl_s`（预售 1 天 / 两周内 3 天）到期消失，于是 12-23 屏端一张不剩。根因是相对 TTL 卡的指纹跨天不变、账本又没有投递日维度。
+- **变更**：`info-hub/delivery.py` `compute_fingerprint(notice, day=None)` 末尾追加投递日；`publish_once` 取 `now_iso[:10]`（服务器 CST 日期）。同一内容**同一天内重跑仍去重**，**跨天允许重发续期**（HB 同 id 覆盖，不重复占卡位）。`info_hub.py` 版本 `1.6.3`；用例 `test_delivery_day_participates` + `test_publish_once_same_content_next_day_sends_again`。无配置 / 凭据 / 端口变更。
+- **步骤**：两机备份 `info-hub/` → 发布两机 `info-hub/` → `py_compile` → 230 重启 `his-info-hub` → 验证 `/health` `1.6.3` → 手动触发 `his-culture-push.service` 观察 5 张 sent/http、HB `notices.json` 出现 5 张活动卡 → 再触发一次确认同日仍 `already_sent`。
+- **回退**：还原两机备份包 `info-hub/` → 重启 `his-info-hub`（旧账本行保留，不影响回退后在旧指纹下的去重）。
+- **执行记录（2026-12-23 14:0x，230 + 212）**：提交 `9cc23363`（IH `1.6.3`）；备份 `ih-backup-20261223-preDedupDay.tgz`（两机）；发布 `info-hub/` + `py_compile`；230 重启后 health `1.6.3`；手动触发活动速报 5 张全部 `sent / channel=http`，HB `notices.json` 即时出现 `culture-*` 5 张且存活；同日再触发 5 张 `already_sent`（幂等保留）；212 代码同构（unit disabled 未启动）；审计 `info-hub.delivery-day-dedup-deploy`。
+
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
 ```bash
