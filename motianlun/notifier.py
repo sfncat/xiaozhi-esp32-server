@@ -156,6 +156,109 @@ def build_notice(shows, limit=6, source="摩天轮折扣"):
     }
 
 
+# ── 折扣加大（今日高优先级单场卡）─────────────────────────────────
+#
+# 对比上一份只读快照里的同场折扣/最低价：折扣数字变小（3.0折 → 2.0折）或最低价
+# 变低 → 说明「同一个活动今天折扣又大了」，单独推一张 red 卡（聚合卡保持 yellow）。
+# 只比上一份里已有的场次（新出现的不算「又大了」）。
+
+_DISC_RE = re.compile(r"(\d+(?:\.\d+)?)\s*折")
+
+
+def _discount_value(text):
+    """'3.0折起' → 3.0（数字越小折扣越大）；解析不到 → None。"""
+    m = _DISC_RE.search(str(text or ""))
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
+
+
+def _show_discount_text(show):
+    di = show.get("discountInfo") or {}
+    return (str(di.get("num", "") or "") + str(di.get("suffix", "") or "")).strip()
+
+
+def detect_discount_drops(shows, previous):
+    """找出较上一份快照折扣变大 / 最低价变低的场次（按折扣力度排序）。"""
+    prev = {}
+    for old in (previous or {}).get("items") or []:
+        if isinstance(old, dict) and old.get("id"):
+            prev[str(old["id"])] = old
+    drops = []
+    for s in shows:
+        sid = str(s.get("showId") or "")
+        old = prev.get(sid)
+        if not old:
+            continue
+        old_disc = _discount_value(old.get("discount"))
+        new_disc = _discount_value(_show_discount_text(s))
+        old_price = old.get("min_price")
+        new_price = motianlun_price(s)
+        disc_dropped = (old_disc is not None and new_disc is not None
+                        and new_disc < old_disc - 1e-9)
+        price_dropped = (old_price is not None and new_price is not None
+                         and new_price < old_price)
+        if disc_dropped or price_dropped:
+            drops.append({
+                "show": s,
+                "old_discount": str(old.get("discount") or ""),
+                "new_discount": _show_discount_text(s),
+                "old_price": old_price,
+                "new_price": new_price,
+                "discount_dropped": disc_dropped,
+                "price_dropped": price_dropped,
+            })
+    drops.sort(key=lambda d: sort_key(d["show"]))
+    return drops
+
+
+def build_drop_notices(drops, limit=3, source="摩天轮折扣"):
+    """折扣加大 → 每场一张 red 卡（最多 limit 张，防刷屏）。"""
+    out = []
+    for d in drops:
+        if len(out) >= limit:
+            break
+        s = d["show"]
+        name = str(s.get("showName") or "").strip()
+        sid = str(s.get("showId") or "")
+        if not name or not sid:
+            continue
+        date = s.get("showDate") or ""
+        venue = str(s.get("venueName") or "").strip()
+        items, bits = [], []
+        if d["discount_dropped"] and d["old_discount"] and d["new_discount"] \
+                and d["old_discount"] != d["new_discount"]:
+            items.append({"primary": "🔥 折扣",
+                          "meta": "%s → %s" % (d["old_discount"], d["new_discount"])})
+            bits.append("折扣 %s → %s" % (d["old_discount"], d["new_discount"]))
+        if d["price_dropped"]:
+            items.append({"primary": "🎫 票价",
+                          "meta": "¥%d → ¥%d" % (d["old_price"], d["new_price"])})
+            bits.append("票价 ¥%d → ¥%d" % (d["old_price"], d["new_price"]))
+        if date:
+            items.append({"primary": "🕒 时间", "meta": rss.format_date_cn(date)[:60]})
+        if venue:
+            items.append({"primary": "📍 地点", "meta": venue[:60]})
+        headline = "🔥 折扣加大 · " if d["discount_dropped"] else "🔥 降价了 · "
+        out.append({
+            "id": "motianlun:drop:" + sid,
+            "title": (headline + name)[:64],
+            "source": source,
+            "subtitle": "；".join(bits)[:40],
+            "layout": "list",
+            "accent": "teal",
+            "level": "red",
+            "ttl_s": 86400,
+            "items": items,
+            "body": ("%s｜%s" % (name, "｜".join(bits)))[:280],
+            "url": rss.show_url(sid, name),
+        })
+    return out
+
+
 # ── InfoHub 只读投影快照 ───────────────────────────────────────────
 #
 # 给 InfoHub 的 `http_json` connector 按路径读（声明式 mapping 只会「按路径取字段」，
@@ -384,6 +487,9 @@ def main(argv=None):
                       SOURCE_MOTIANLUN, s.get("showId"))
         table.save()
 
+    # 上一份快照要在写新快照前读：既用于沿用 updated_at，也用于检测「今天折扣变大」。
+    previous = load_previous_snapshot(snapshot_path)
+
     # IH 只读快照：真跑 / --snapshot-only 才落盘；抓取不完整不落——半截列表到了 IH 那边
     # 会被当成「其余都下架了」（IH 只认完整快照）。dry-run 一律不写（同价目表的 P0-3 口径）。
     snapshot_info = None
@@ -391,7 +497,7 @@ def main(argv=None):
         if report.get("complete", True):
             snap = build_snapshot(kept, skipped, city=args.city, city_name=args.city_name,
                                   weeks=args.weeks, low_price=args.low_price, price_table=table,
-                                  previous=load_previous_snapshot(snapshot_path))
+                                  previous=previous)
             write_snapshot(snapshot_path, snap)
             snapshot_info = {"path": snapshot_path, "items": len(snap["items"]),
                              "changed": snap["changed"]}
@@ -402,11 +508,13 @@ def main(argv=None):
                 snapshot_info, ensure_ascii=False), file=sys.stderr)
 
     notice = build_notice(kept, limit=args.limit)
+    drop_notices = build_drop_notices(detect_discount_drops(kept, previous))
     out = {
         "kept": len(kept),
         "skipped_dedup": len(skipped),
         "dedup_names": [s.get("showName", "") for s in skipped][:10],
         "notice": notice,
+        "drop_notices": drop_notices,
     }
     if snapshot_info:
         out["snapshot"] = snapshot_info
@@ -414,21 +522,31 @@ def main(argv=None):
         out["dry"] = True
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
-    if not args.push or notice is None:
+    if not args.push or (notice is None and not drop_notices):
         out["dry"] = True
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
 
     from feishu_gateway import notifier as outlet
-    r = outlet.deliver_or_publish(notice, notice_cfg, gate_cfg)
-    out["push"] = {k: r.get(k) for k in ("ok", "channel", "via", "error", "http_error")}
+    to_send = ([notice] if notice else []) + drop_notices
     audit_path = notice_cfg.get("audit_log")
-    if audit_path:
-        audit(audit_path, "摩天轮折扣", "notice.publish",
-              {"id": notice["id"], "kept": len(kept), "skipped_dedup": len(skipped)},
-              ok=bool(r.get("ok")), reason=r.get("error"))
+    pushes = []
+    all_ok = True
+    for n in to_send:
+        r = outlet.deliver_or_publish(n, notice_cfg, gate_cfg)
+        pushes.append({"id": n["id"],
+                       **{k: r.get(k) for k in ("ok", "channel", "via", "error", "http_error")}})
+        if audit_path:
+            audit(audit_path, "摩天轮折扣", "notice.publish",
+                  {"id": n["id"], "kept": len(kept), "skipped_dedup": len(skipped)},
+                  ok=bool(r.get("ok")), reason=r.get("error"))
+        if not r.get("ok"):
+            all_ok = False
+    out["pushes"] = pushes
+    if pushes:
+        out["push"] = {k: pushes[0].get(k) for k in ("ok", "channel", "via", "error", "http_error")}
     print(json.dumps(out, ensure_ascii=False, indent=1))
-    return 0 if r.get("ok") else 1
+    return 0 if all_ok else 1
 
 
 if __name__ == "__main__":

@@ -179,14 +179,26 @@ def _event_id(name):
     return "culture-" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
 
 
+_OPEN_TODAY_RE = re.compile(r"(今天|今日|今晚|今早|当日)")
+
+
+def opens_today(fields):
+    """开票状态字段写明「今天开票」（如「今天 10:00 开票」「今日开票」）→ True。"""
+    status = str((fields or {}).get("开票状态") or "")
+    return "开票" in status and bool(_OPEN_TODAY_RE.search(status))
+
+
 def build_event_notices(secs, cap_other=0, caps=None):
     """每场活动单独一张卡（端侧可逐卡划掉）；id 按活动名哈希，跨板块稳定不重复。
 
     cap_other: 除「今天/周末」外每个板块最多推几张（0=不限）。
+    优先级：今天/周末板块 red；开票状态写明「今天开票」的卡也升 red 并排在同板块最前
+    （避免被板块上限截掉）；预售 yellow；两周内 info。
     """
     notices, seen = [], set()
     for tag, (badge, accent, level, ttl) in SEC_META.items():
         rows = secs.get(tag, [])
+        rows = sorted(rows, key=lambda e: 0 if opens_today(e.get("fields")) else 1)
         lim = (caps or {}).get(tag, cap_other)
         if lim is not None:
             rows = rows[:lim]
@@ -195,6 +207,7 @@ def build_event_notices(secs, cap_other=0, caps=None):
             if not name or name in seen:
                 continue
             seen.add(name)
+            opened_today = opens_today(e.get("fields"))
             items, parts = [], [name]
             for k, v in (e.get("fields") or {}).items():
                 label = FIELD_LABEL.get(k, "· " + k)
@@ -204,13 +217,14 @@ def build_event_notices(secs, cap_other=0, caps=None):
                 parts.append(v)
             notice = {
                 "id": _event_id(name),
-                "title": (badge + name)[:64],
+                "title": (("🎟 今日开票 · " + name) if opened_today
+                          else (badge + name))[:64],
                 "source": "活动速报",
                 "subtitle": (e.get("fields", {}).get("时间")
                              or e.get("fields", {}).get("演出时间")
                              or e.get("fields", {}).get("展期") or "")[:40],
                 "layout": "list", "accent": accent,
-                "level": level,            # 接收端按 level 过滤（HomeBrief 待支持）
+                "level": "red" if opened_today else level,
                 "items": items,
                 "body": "｜".join(parts)[:280],
                 "url": "",

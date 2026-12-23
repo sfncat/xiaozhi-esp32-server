@@ -162,7 +162,7 @@
     "enabled": false,
     "token_env": "HIS_INFO_DELIVERY_TOKEN",
     "notice_config": "instances/feishu-gateway/config.json",
-    "allowed_notice_ids": ["games-update", "expo-*", "culture-*", "motianlun:digest"],
+    "allowed_notice_ids": ["games-update", "expo-*", "culture-*", "motianlun:digest", "motianlun:drop:*"],
     "audit_log": "run/delivery-audit.log",
     "source": "infohub"
   },

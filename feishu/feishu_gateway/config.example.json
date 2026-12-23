@@ -22,7 +22,7 @@
     "url": "http://127.0.0.1:10098/api/info/deliver",
     "token_env": "HIS_INFO_DELIVERY_TOKEN",
     "token_file": "secrets/feishu.env",
-    "notice_ids": ["games-update", "expo-*", "culture-*", "motianlun:digest"],
+    "notice_ids": ["games-update", "expo-*", "culture-*", "motianlun:digest", "motianlun:drop:*"],
     "timeout_s": 15
   }
 }

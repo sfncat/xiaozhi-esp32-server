@@ -42,6 +42,9 @@ HTTP POST /panel/notice  →  失败重试 1 次  →  同 id 全量 MQTT 兜底
 - `expo_notify.py` 的 `notice.mode`：`aggregate`（2 张卡）或 `per_exhibition`——聚合脚本已退出定时，仅供手动对照
 - **HTTP 主路用相对 `ttl_s`**（HB 服务端换算成绝对 `expires_at`）；**MQTT 兜底用绝对 `expires_at`**（MQTT 通道只认绝对时刻，不认 `ttl_s`）
 - `id` 幂等：重跑只更新卡片，不重复占位
+- **活动速报优先级（`level`，2026-12-23）**：「今天/周末」板块 `red`；`开票状态` 写明今天开票
+  （今天/今日/今晚 + 开票）的预售/两周内卡也升 `red`，标题前缀 `🎟 今日开票 · `，并在板块截断前排最前；
+  其余预售 `yellow`、两周内 `info`。`level` 交给 HB 排序与配额（red 排最前）。
 - 令牌：只从环境变量 `HB_NOTICE_TOKEN` 或 `notice.http.token_file` 指向的 **600 受管文件**取，**绝不写进 config.json**
 
 ### 出口凭据
