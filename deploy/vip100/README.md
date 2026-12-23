@@ -354,6 +354,13 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 - **回退**：还原两机备份包 `info-hub/` → 重启 `his-info-hub`（旧账本行保留，不影响回退后在旧指纹下的去重）。
 - **执行记录（2026-12-23 14:0x，230 + 212）**：提交 `9cc23363`（IH `1.6.3`）；备份 `ih-backup-20261223-preDedupDay.tgz`（两机）；发布 `info-hub/` + `py_compile`；230 重启后 health `1.6.3`；手动触发活动速报 5 张全部 `sent / channel=http`，HB `notices.json` 即时出现 `culture-*` 5 张且存活；同日再触发 5 张 `already_sent`（幂等保留）；212 代码同构（unit disabled 未启动）；审计 `info-hub.delivery-day-dedup-deploy`。
 
+### 11.12 推送优先级：今天开票 / 今天活动 / 今日折扣加大（2026-12-23）
+
+- **变更**：`feishu/culture_push.py` 新增 `opens_today()`——`开票状态` 含「今天/今日/今晚/今早/当日 + 开票」的活动卡升 `level=red`、标题前缀 `🎟 今日开票 · `，并在板块上限截断前排到最前（`today/周末` 板块仍为 red；其余预售 yellow、两周内 info）。`motianlun/notifier.py` 新增 `detect_discount_drops()` / `build_drop_notices()`：对比上一份快照，同场折扣数字变小或最低价变低 → 额外推 red 单场卡 `motianlun:drop:<showId>`（最多 3 张，标题 `🔥 折扣加大 / 降价了 · <活动名>`，聚合卡仍 yellow）。两处白名单放行 `motianlun:drop:*`（网关 `delivery_gate.notice_ids` + IH `delivery.allowed_notice_ids`，两机实例配置 + 示例配置）。用例：`feishu/tests/test_culture_priority.py`、`motianlun/tests/test_discount_drops.py`。
+- **步骤**：两机备份 `feishu/`、`motianlun/`、两份配置（`.bak-20261223-preDropPriority`）→ 先更新两机白名单（`--check-config` 过）→ 发布两机 `feishu/` + `motianlun/` → `py_compile` → 230 重启 `his-info-hub` + `his-feishu-gateway` → 干跑核对 level → 触发 `his-motianlun-notify.service` 验证真实投递。
+- **回退**：还原备份包 `feishu-motianlun-backup-20261223-prePriority.tgz` 与两份 `.bak-20261223-preDropPriority` → 重启 `his-info-hub`、`his-feishu-gateway`。
+- **执行记录（2026-12-23 14:1x，230 + 212）**：提交 `9a92f83e`；两机备份 `feishu-motianlun-backup-20261223-prePriority.tgz`；两机白名单已含 `motianlun:drop:*`、`--check-config` 通过；两机发布并 `py_compile`；230 重启 `his-info-hub`（health `1.6.3`）+ `his-feishu-gateway`；活动速报干跑 5 张（预售 yellow ×3 / 两周内 info ×2，当日无今天开票卡）；摩天轮干跑检出 3 场当日折扣/降价（WTCC26 网球超级杯 3.3→2.9 折、WTCC-PX 网球嘉年华 ¥120→¥119、舞蹈剧场《十面埋伏》5.0→4.2 折），触发 `his-motianlun-notify.service` 实推 digest + 3 张 red 卡全部 `sent / channel=http`，HB `notices.json` 出现 3 张 red 卡；同日重跑不会重复报（快照已更新为当前折扣）；212 代码同构（unit disabled 未启动）；审计 `notif.priority-deploy`。
+
 ### 回退步骤（任一层独立可回退；先停依赖再回退）
 
 ```bash
