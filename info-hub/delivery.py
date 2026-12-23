@@ -5,9 +5,10 @@
 边界（严格对齐 `docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md` §3.4）：
 - **不自带 HTTP/MQTT 实现**：真正的发送仍调用 HIS 唯一出口 `notifier.publish()`；
   本模块只做「该不该发 + 去重账本 + 审计」，不复制 outbox/重试逻辑。
-- **幂等键是内容指纹，不是 notice.id**：游戏卡 id 恒为 `games-update`，
-  用 id 做键会导致第二天同 id 被误判为重复；用 (id, title, body, expires_at) 的
-  稳定 hash 作为去重键。`ttl_s` 由出口按当前时刻换算，不进指纹。
+- **幂等键是内容指纹 + 投递日，不是 notice.id**：游戏卡 id 恒为 `games-update`，
+  用 id 做键会导致第二天同 id 被误判为重复；用 (id, title, body, subtitle,
+  expires_at[, 投递日]) 的稳定 hash 作为去重键。`ttl_s` 由出口按当前时刻换算，
+  不进指纹，所以相对 TTL 卡靠「投递日」区分同一天重跑（去重）与跨天重推（续期）。
 - **去重账本落 delivery_intents 表**（扩展状态 pending/sent/unknown），与影子意图共用一表；
   `notice_id` 唯一键保证同一指纹只发一次。
 - **不宣称 exactly-once**：DB 提交与发送之间断电可能留下 pending；
@@ -36,8 +37,16 @@ if str(_FEISHU_DIR) not in sys.path:
 VALID_STATUS = ("pending", "sent", "unknown", "failed")
 
 
-def compute_fingerprint(notice):
-    """稳定去重键：id + 内容。顺序固定，避免 dict 插入顺序影响。"""
+def compute_fingerprint(notice, day=None):
+    """稳定去重键：id + 内容 + 投递日。顺序固定，避免 dict 插入顺序影响。
+
+    **为什么带 `day`（2026-12-23 修）**：`ttl_s` 是相对寿命，由出口按发送时刻换算
+    expires_at、不进指纹；但「持续演出」这类卡的正文跨天不变。若指纹永久不变，
+    首日之后每天都会命中已发账本（already_sent）不再投递，HB 上的卡按 TTL 到期
+    消失后就再也不回来（实测：活动速报 5 张卡 12-18 发过，之后每天跳过，12-23
+    HB 一张活动都没有）。带投递日后：同一内容同一天内重跑仍去重，跨天允许重发
+    续期（HB 同 id 覆盖，不重复占卡位）。
+    """
     parts = [
         str(notice.get("id") or ""),
         str(notice.get("title") or ""),
@@ -45,6 +54,8 @@ def compute_fingerprint(notice):
         str(notice.get("subtitle") or ""),
         str(notice.get("expires_at") or ""),
     ]
+    if day:
+        parts.append(str(day))
     payload = "\x1f".join(parts)
     return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -185,7 +196,8 @@ def publish_once(notice, notice_cfg, ledger, source, now_iso, publish_fn=None):
     - status=already_sent / pending_frozen：命中账本，未发送（不算失败）；
     - status=failed：本次发送失败，账本保留 pending。
     """
-    fp = compute_fingerprint(notice)
+    # 投递日取服务器本地 ISO 日期（前端/服务器均 CST，now_iso() 为 +08:00）。
+    fp = compute_fingerprint(notice, day=str(now_iso or "")[:10])
     if not ledger.reserve(fp, notice, source, now_iso):
         prior = ledger.status_of(fp)
         return {

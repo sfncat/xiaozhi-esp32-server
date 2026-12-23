@@ -48,6 +48,14 @@ class FingerprintTests(unittest.TestCase):
         b = dlv.compute_fingerprint(sample_notice(title="B"))
         self.assertNotEqual(a, b)
 
+    def test_delivery_day_participates(self):
+        # 相对 TTL 卡内容跨天不变，靠投递日区分：同日同指纹、跨日不同指纹。
+        a = dlv.compute_fingerprint(sample_notice(), day="2026-12-18")
+        b = dlv.compute_fingerprint(sample_notice(), day="2026-12-18")
+        c = dlv.compute_fingerprint(sample_notice(), day="2026-12-19")
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, c)
+
 
 class LedgerTests(unittest.TestCase):
     def setUp(self):
@@ -93,10 +101,30 @@ class LedgerTests(unittest.TestCase):
             return {"ok": False, "error": "http down"} if len(attempts) == 1 else {"ok": True, "channel": "http"}
         r1 = dlv.publish_once(sample_notice(), {}, self.ledger, "games", NOW, publish_fn=flaky)
         self.assertEqual(r1["status"], "failed")
-        self.assertEqual(self.ledger.status_of(dlv.compute_fingerprint(sample_notice())), "failed")
+        self.assertEqual(
+            self.ledger.status_of(dlv.compute_fingerprint(sample_notice(), day=NOW[:10])),
+            "failed")
         r2 = dlv.publish_once(sample_notice(), {}, self.ledger, "games", NOW, publish_fn=flaky)
         # 失败后账本为 failed，再次 reserve 仍命中占位 → 不自动重放（fail-closed）
         self.assertTrue(r2["skipped"])
+
+    def test_publish_once_same_content_next_day_sends_again(self):
+        # 相对 TTL 卡跨天重推续期：同内容同 id 第二天应再发一次（HB 同 id 覆盖）。
+        calls = []
+        def fake_publish(notice, cfg):
+            calls.append(notice["title"])
+            return {"ok": True, "channel": "http"}
+        n = sample_notice()
+        r1 = dlv.publish_once(n, {}, self.ledger, "culture", NOW, publish_fn=fake_publish)
+        next_day = "2026-12-19T08:00:00+08:00"
+        r2 = dlv.publish_once(n, {}, self.ledger, "culture", next_day, publish_fn=fake_publish)
+        self.assertEqual(r1["status"], "sent")
+        self.assertEqual(r2["status"], "sent")
+        self.assertEqual(len(calls), 2)
+        # 次日同日重跑仍去重
+        r3 = dlv.publish_once(n, {}, self.ledger, "culture", next_day, publish_fn=fake_publish)
+        self.assertEqual(r3["status"], "already_sent")
+        self.assertEqual(len(calls), 2)
 
 
 class DeliveryContextTests(unittest.TestCase):

@@ -29,7 +29,8 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-HUB_VERSION = "1.6.2"   # 1.6.2：流水「发出」带通知类别（notice_type，按 id 前缀推断）
+HUB_VERSION = "1.6.3"   # 1.6.3：投递去重指纹带投递日（相对 TTL 卡跨天可重推续期）
+                        # 1.6.2：流水「发出」带通知类别（notice_type，按 id 前缀推断）
                         # 1.6.0：待办写回内化到写闸门（todo_done 执行器，10101 下线）；1.5.1：令牌修改（PATCH label/scope）
                         # 1.5.0：受控写闸门（写令牌 scope=write + 消费方 allow_write + 透传执行器，需求单 15 修订 v2）
                         # 1.4.0：管理接口（127.0.0.1 独立监听 + 只读端点）+ 页面签发令牌（重构阶段 1）

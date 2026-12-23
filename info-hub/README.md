@@ -2,7 +2,7 @@
 
 > **定位：正式生产（2026-12-18 转正）。** 统一查询 + 受控投递闸门；四路通知推送（展览/速报/游戏/摩天轮）已全量接管、走唯一出口 `notifier.publish()`；服务 `mode=ha`，随 VIP 在 230/212 双机启停。
 > 七路真实源在线（飞书展览/活动/游戏 + AirMonitor 空气 + schedule-view + 天气预报 + 摩天轮折扣演出；样例源已下线）。查询侧是只读列表契约（无游标分页/`delta`）+ **变更门铃** `GET /api/info/events`（SSE，帧只当闹钟、内容回拉快照）；**通知投递闸门已全量接管四路推送**（独立令牌 `POST /api/info/deliver`，内容指纹去重 + 唯一出口 `notifier.publish()`）；**fact 事件接入已上线真发**（`POST /api/info/fact`，2026-12-18 签认契约，首批 route50 netwatch）。
-> **`1.6.2`（2026-12-22）**：流水「发出」行与管理接口 `GET /api/admin/timeline?channel=out` 补 `notice_type`（按通知 id 前缀推断类别：展览 / 活动速报 / 摩天轮 / 游戏 / 空气 / 日程；认不出回退「通知」）；HISC 流水页发出栏按类别分组并显示。**`1.6.1`（2026-12-21）**：信息源显示名称/别名可编辑（`source.display_name`，HISC 接入页「改名称」）；令牌签发主体、消费方可看来源、源令牌列表、条目/流水/问题列表都优先显示编辑后的名称，内部 ID 仍做键。**`1.2.0`（2026-12-19 22:04 已上线生产，提交 `aa6077f9`）**：变更门铃 + 上游变更订阅（`source.wake`，待办秒级跟进）+ 新增两路真实源——`weather_view`（天气预报，读空气视图 `/api/weather`）与 `shows_motianlun`（摩天轮折扣演出，读 `motianlun/notifier.py` 落的快照）——共七路；空气条目 `attributes.linkage` 原样透传（开窗高亮 / reasons / 室外天气角标）。**首个终端消费方 HomeBrief 于 2026-12-20 接入**（`/dashboard` 数据 + 变更门铃）；预设名与消费方白名单从此是对外契约——已登记消费方、稳定性承诺与确认记录见对接指南 §11，纪律见 §5 第 9 条。
+> **`1.6.3`（2026-12-23）**：投递去重指纹加入**投递日**——相对 TTL 卡（活动速报/摩天轮等正文跨天不变的卡）同一天内重跑仍去重，跨天允许重发续期（HB 同 id 覆盖）；修复「首日发过一次后每天 already_sent、HB 卡到期后一张不剩」。**`1.6.2`（2026-12-22）**：流水「发出」行与管理接口 `GET /api/admin/timeline?channel=out` 补 `notice_type`（按通知 id 前缀推断类别：展览 / 活动速报 / 摩天轮 / 游戏 / 空气 / 日程；认不出回退「通知」）；HISC 流水页发出栏按类别分组并显示。**`1.6.1`（2026-12-21）**：信息源显示名称/别名可编辑（`source.display_name`，HISC 接入页「改名称」）；令牌签发主体、消费方可看来源、源令牌列表、条目/流水/问题列表都优先显示编辑后的名称，内部 ID 仍做键。**`1.2.0`（2026-12-19 22:04 已上线生产，提交 `aa6077f9`）**：变更门铃 + 上游变更订阅（`source.wake`，待办秒级跟进）+ 新增两路真实源——`weather_view`（天气预报，读空气视图 `/api/weather`）与 `shows_motianlun`（摩天轮折扣演出，读 `motianlun/notifier.py` 落的快照）——共七路；空气条目 `attributes.linkage` 原样透传（开窗高亮 / reasons / 室外天气角标）。**首个终端消费方 HomeBrief 于 2026-12-20 接入**（`/dashboard` 数据 + 变更门铃）；预设名与消费方白名单从此是对外契约——已登记消费方、稳定性承诺与确认记录见对接指南 §11，纪律见 §5 第 9 条。
 > SQLite 是局部物化/查询索引 + 投递账本 + 源水位，**恢复点由 HA datasync 管理**（不 rsync 活库/WAL）；长期汇总层落点仍是首期边界外的待拍板项。
 > 纯 Python 标准库（无第三方依赖、无 Node/前端构建）。入 HA 的运维步骤见 `docs/design/InfoHub入HA纳管交接单-2026-12-18.md`。
 
@@ -20,7 +20,7 @@
 - **只读查询契约**：有上限列表（1..50）+ `truncated` 标记；时间窗口口径明确（`overlap` 与 `point`，家用时区 +08:00）；排序带 `source/kind/id` 次级键；多源返回各自 freshness（`ok`/`stale`/`never_synced`/`error`，`rolling_window` 带已采集范围提示）；**无模式 C / 无写入接口**。
 - **变更门铃 `GET /api/info/events`（2026-12-19，`1.2.0`）**：SSE 长连接，形态/语义对齐 schedule-view `/api/schedule/events`。先 replay `seq > since` 再 tail；`event: change` 的 `id` 是 `events.seq`，`data` 只有 `seq/source/kind/op/observed_at`（**不带 item_id / 标题**，内容一律回拉 `/api/info/query`）；`ready` 帧的 `cursor` 是本连接已送到的最大 seq，断线拿它续传；单批超过 256 条发 `gap` 并断开，游标领先本机水位（HA 漂到库更小的那台）也发 `gap`；30s `: ping` 保活、10 分钟 `bye` 轮换；并发长连接上限 32（超出 503 `TOO_MANY_STREAMS`）。`/api/info/query` 的返回带全局水位 `latest_seq`：**先取快照、再用它的 `latest_seq` 开订阅**（IH 先读水位再读条目，至多多拉一次、不会漏）。非管理消费方只收到自己 source/kind 白名单内的事件；连接可用 `?source=a,b&kind=x,y` 在白名单内再收窄（空气源 15s 一变，只关心待办的连接不必被它吵）。`events` 表只服务续传、没有别的读者，按 `server.events_retention_days`（默认 30 天，0 = 不清理）每日清一次；`since` 之后那段已被清掉时发 `gap(replay_expired)` 而不是假装追平。**门铃只做唤醒，不是可重放事件流**。
 - **天气 + 摩天轮只读投影（2026-12-19，`1.2.0`）**：`his_weather_view` connector 读 airmonitor-view `/api/weather`，`today` / `tomorrow` 原样透传（视图降级时带 `stale: true`），**单独成源**——天气挂了只标它 stale，房间读数照常；摩天轮走现成的 `http_json` connector 读 `motianlun/notifier.py` 真跑时落的 `run/shows-snapshot.json`（不另写抓取代码），kind 复用 `show`、source 为 `shows_motianlun`，**两源各留各的事实**：让位给飞书速报的场次也进，只带 `attributes.yield_to_feishu=true` + `feishu_price`，裁决规则仍只在适配器一份；适配器抓取不完整就不落快照（IH 只认完整快照，半截列表会被当成「其余都下架了」）。
-- **通知投递闸门（已全量接管）**：四路推送经独立令牌 `POST /api/info/deliver` 收口，内容指纹去重账本落 `delivery_intents`，走唯一出口 `notifier.publish()`；`status='shadow'` 意图仅保留为无副作用的兼容只读入口。
+- **通知投递闸门（已全量接管）**：四路推送经独立令牌 `POST /api/info/deliver` 收口，内容指纹 + 投递日去重账本落 `delivery_intents`（同一内容同一天内重跑去重；相对 TTL 卡跨天重推续期，HB 同 id 覆盖），走唯一出口 `notifier.publish()`；`status='shadow'` 意图仅保留为无副作用的兼容只读入口。
 - **固定语音只读入口**：`/api/info/voice/answer` 按 kind 的受限口语模板拼 ≤500 字回答，缺字段兜底；不动态把所有 kind 塞进提示词。
 
 ## 2. 首个可见效果
@@ -80,7 +80,7 @@ main/xiaozhi-server/.venv/bin/python -m pytest info-hub/tests -q
 
 | 路径 | 鉴权 | 用途 |
 |---|---|---|
-| `GET /health` | 公开 | 存活、`version=1.6.2`、`mode=production` |
+| `GET /health` | 公开 | 存活、`version=1.6.3`、`mode=production` |
 | `GET /` | 公开（页面壳） | 通用只读页（数据接口仍需令牌） |
 | `GET /api/info/query?kind=&source=&q=&window=&status=&sort=&order=&limit=` | 消费方令牌 | 统一有上限只读列表 + freshness + truncated |
 | `GET /api/info/preset/{name}` | 消费方令牌 | 配置化预设（`upcoming_exhibitions` / `recent_articles` / `recent_collected`） |
