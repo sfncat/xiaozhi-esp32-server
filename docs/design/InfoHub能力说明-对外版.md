@@ -59,11 +59,11 @@ InfoHub 只有两个受控写路径，**凭据、账本、限流、审计完全�
 **解决什么**：原出口无成功去重账本，重复调用会重发。InfoHub 作为**唯一发送者**收口。
 
 - 端点：`POST /api/info/deliver`，默认关闭，开启后只接受**独立投递令牌**（不复用 HB / console / 语音令牌）。
-- 幂等键是**内容指纹**（`id+title+body+subtitle+expires_at` 的稳定 hash），不是 `notice.id`——避免同 id 隔天内容变化被误判重复。
+- 幂等键是**内容指纹 + 投递日**（`id+title+body+subtitle+expires_at` 再加服务器本地日期 的稳定 hash），不是 `notice.id`——避免同 id 隔天内容变化被误判重复；相对 TTL 卡同一天内重跑仍去重，跨天允许重发续期（HB 同 id 覆盖）。
 - 账本落 InfoHub 自己的 **`delivery_intents` 表**（去重与投递意图归 InfoHub 所有；网关侧 outbox/审计是另一份，两者不是同一账本）；`notice.id` 支持精确或 `前缀*` 白名单（如 `expo-*`），字段按 HB NoticeRequest 白名单透传。
 - 真正发送仍调用 HIS 唯一出口 `notifier.publish()`（HB HTTP 主路 → 重试 → MQTT 兜底 → 失败 outbox），闸门只做「该不该发 + 去重 + 审计」，不自带 HTTP / MQTT。
 - **语义口径（不承诺恰好一次）**：按已持久化账本抑制同指纹的重复**尝试**。返回态：`sent`＝本次新发且发送出口报告成功（**不等于用户端已显示**）；`already_sent`＝命中账本且曾 sent，本次未外发；`pending_frozen`＝命中账本但此前未确认成功，**本次未外发也不算已送达**（需告警 + 人工处置，不静默丢弃）；`failed`＝本次发送失败；中断恢复产生的待决记录由运维显式重放，不自动补发；闸门 fail-closed。
-- 当前接管四路：`expo-*`（展览）、`culture-*`（速报）、`games-update`（游戏）、`motianlun:digest`（摩天轮）。12-18 全量重推 28 条，零双发。
+- 当前接管四路：`expo-*`（展览）、`culture-*`（速报）、`games-update`（游戏）、`motianlun:digest`（摩天轮聚合）与 `motianlun:drop:*`（今日折扣加大单场红卡）。12-18 全量重推 28 条，零双发。推送等级走 HB 的 `level`（`red > yellow > info`）：今日活动、今天开票、今日折扣加大为 `red`。
 
 ### 4.2 fact 事件接入（2026-12-18 契约签认并上线）
 
