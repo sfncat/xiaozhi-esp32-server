@@ -1,5 +1,7 @@
 # DailyStack scope 令牌 + SSE 订阅对接需求单（D-4 ~ D-10）
 
+> ⚠️ **历史参考（已归档）**：D-4~D-14 已全部收口、订阅器已上线；现行契约与实况见 [`../dailystack-日程待办接入.md`](../dailystack-日程待办接入.md) §8/§9 与 [`../../dailystack-bridge/README.md`](../../../dailystack-bridge/README.md)，**不再作为现状依据**。
+>
 > 提出方：HomeInfoServer（`workspace/homeinfoserver`，分支 `my_version`）
 > 对接方：DailyStack（`server/server.py` 1.9，已在 VIP `192.168.5.100:10052` 部署）
 > 日期：2026-12-14　状态：**DS 1.9.2 已交付 D-4~D-14；17:42 三次复核完毕，全部收口，HIS 待接入**　优先级：D-4 / D-5 / D-6 = P0，其余 P1 / P2

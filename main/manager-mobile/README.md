@@ -81,11 +81,11 @@ VITE_LOGIN_URL=/pages/login/index
 ### 详细操作指南
 
 #### 1. 获取 uni-app AppID
-![生成AppID](../../docs/images/manager-mobile/生成appid.png)
+![生成AppID](../../docs/history/upstream/images/manager-mobile/生成appid.png)
 - 复制生成的 AppID 到环境变量 `VITE_UNI_APPID` 中
 
 #### 2. 本地运行步骤
-![本地运行](../../docs/images/manager-mobile/本地运行.png)
+![本地运行](../../docs/history/upstream/images/manager-mobile/本地运行.png)
 
 **App 本地调试：**
 1. 用 HBuilderX 导入 `manager-mobile` 目录
@@ -93,7 +93,7 @@ VITE_LOGIN_URL=/pages/login/index
 3. 连接手机或使用模拟器进行真机调试
 
 **项目识别问题解决：**
-![重新识别项目](../../docs/images/manager-mobile/重新识别项目.png)
+![重新识别项目](../../docs/history/upstream/images/manager-mobile/重新识别项目.png)
 
 如果 HBuilderX 无法正确识别项目类型：
 - 在项目根目录右键选择"重新识别项目类型"
@@ -123,7 +123,7 @@ VITE_LOGIN_URL=/pages/login/index
 #### 3. App 打包发行步骤
 
 **步骤一：准备打包**
-![打包发行步骤1](../../docs/images/manager-mobile/打包发行步骤1.png)
+![打包发行步骤1](../../docs/history/upstream/images/manager-mobile/打包发行步骤1.png)
 
 1. 确保已配置正确的 `VITE_UNI_APPID`
 2. 运行 `pnpm build:app`，产物在 `dist/build/app`
@@ -131,7 +131,7 @@ VITE_LOGIN_URL=/pages/login/index
 4. 在 HBuilderX 中点击"发行" → "原生App-云打包"
 
 **步骤二：配置打包参数**
-![打包发行步骤2](../../docs/images/manager-mobile/打包发行步骤2.png)
+![打包发行步骤2](../../docs/history/upstream/images/manager-mobile/打包发行步骤2.png)
 
 1. **应用图标和启动图**：上传应用图标和启动页面图片
 2. **应用版本号**：设置版本号和版本名称

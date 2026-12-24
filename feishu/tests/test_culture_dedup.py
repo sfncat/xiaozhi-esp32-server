@@ -154,6 +154,14 @@ def test_is_expired_invalid_month_day_is_false():
     assert cp.is_expired({"展期": "12/12-2027/05/05"}, _d(2026, 12, 14)) is False
 
 
+def test_is_expired_cross_year():
+    """跨年：12 月里的 1 月场次算明年，不被误判过期（对齐 IH 跨年推断）。"""
+    assert cp.is_expired({"时间": "1/1 19:30"}, _d(2026, 12, 24)) is False
+    assert cp.is_expired({"时间": "1/8 20:00"}, _d(2026, 12, 24)) is False
+    assert cp.is_expired({"展期": "12/30-1/3"}, _d(2026, 12, 24)) is False
+    assert cp.is_expired({"时间": "1/15 20:00"}, _d(2026, 12, 24)) is False
+
+
 def test_filter_expired_drops_only_expired_rows():
     secs = {
         "today": [

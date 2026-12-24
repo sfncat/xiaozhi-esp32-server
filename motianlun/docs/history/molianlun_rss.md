@@ -1,5 +1,7 @@
 # 摩天轮（motianlun.cn）深圳演出折扣 RSS 爬虫 —— 部署与对接文档
 
+> ⚠️ **历史参考（已归档）**：旧独立 RSS 推送路径，已声明不部署；摩天轮现行推送口径与 HIS 适配真值见 [`../../README.md`](../../README.md)。
+>
 > **2026-12-14 更新**：本文件描述的 **RSS 对外订阅路径已保留但不部署**（无 `/var/www/rss`、无 nginx location、无订阅者）。
 > **墙屏推送走另一条路**：`motianlun/notifier.py`（HIS 侧适配器）→ HIS 统一出口 → HomeBrief。
 > 推送相关的口径、部署、纪律见 **`motianlun/README.md`**；本文只讲 RSS 抓取与部署。

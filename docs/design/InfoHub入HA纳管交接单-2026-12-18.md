@@ -177,5 +177,5 @@ ssh linux212 'sudo systemctl stop his-info-hub.service 2>/dev/null || true'
 
 - 双机体系规范：`network_tools_for_home/skill/ha-business-onboarding/SKILL.md`（registry 保存链、registry 字段格式、mode=ha 纪律）；`docs/ha-sync-spec.md` §4.3 同步门禁、§6 A–F 验收。
 - 同步脚本真值：`ha-filesync.sh` 头部注释（只同步 `SYNC_SRC` 子树、code/config/state，DB 归 `ha-datasync.sh`）；`ha-promote.sh`（遍历 registry `mode=ha` 行 `systemctl start <svc>`、STRICT 门禁）。
-- HIS 侧真值：`deploy/vip100/README.md` §10（双机纳管）与 §11（InfoHub 试点）；`docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md` §3.6（SQLite 恢复边界）；`PROJECT_STATUS.md`「已定边界」（四路推送全量接管、single/未纳管现状）。
+- HIS 侧真值：`deploy/vip100/README.md` §10（双机纳管）与 §11（InfoHub 试点）；`docs/design/history/HIS信息中心统一接入与多消费方案-2026-12-17.md` §3.6（SQLite 恢复边界）；`PROJECT_STATUS.md`「已定边界」（四路推送全量接管、single/未纳管现状）。
 - 本单所有「现状」字段均由 230/212 只读命令实测，执行前请按 §1 复核命令再确认一次。

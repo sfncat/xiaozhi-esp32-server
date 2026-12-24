@@ -1,5 +1,5 @@
 # 部署架构图
-![请参考-全模块安装架构图](../docs/images/deploy2.png)
+![请参考-全模块安装架构图](images/deploy2.png)
 # 方式一：Docker运行全模块
 `0.8.2`版本开始，本项目发行的docker镜像只支持`x86架构`，如果需要在`arm64架构`的CPU上部署，可按照[这个教程](docker-build.md)在本机编译`arm64的镜像`。
 
@@ -66,7 +66,7 @@ xiaozhi-server
 
 ##### 1.2.3.1 下载 docker-compose_all.yaml
 
-用浏览器打开[这个链接](../main/xiaozhi-server/docker-compose_all.yml)。
+用浏览器打开[这个链接](../../../main/xiaozhi-server/docker-compose_all.yml)。
 
 在页面的右侧找到名称为`RAW`按钮，在`RAW`按钮的旁边，找到下载的图标，点击下载按钮，下载`docker-compose_all.yml`文件。 把文件下载到你的
 `xiaozhi-server`中。
@@ -77,7 +77,7 @@ xiaozhi-server
 
 ##### 1.2.3.2 下载 config_from_api.yaml
 
-用浏览器打开[这个链接](../main/xiaozhi-server/config_from_api.yaml)。
+用浏览器打开[这个链接](../../../main/xiaozhi-server/config_from_api.yaml)。
 
 在页面的右侧找到名称为`RAW`按钮，在`RAW`按钮的旁边，找到下载的图标，点击下载按钮，下载`config_from_api.yaml`文件。 把文件下载到你的
 `xiaozhi-server`下面的`data`文件夹中，然后把`config_from_api.yaml`文件重命名为`.config.yaml`。

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """HIS 信息中心（InfoHub）——零依赖标准库实现（正式生产，HA 纳管）。
 
-范围（严格按 `docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md` 评审修订版 v2）：
+范围（严格按 `docs/design/history/HIS信息中心统一接入与多消费方案-2026-12-17.md` 评审修订版 v2）：
 - **正式生产**：统一查询 + 受控投递；SQLite 是局部物化/查询索引（恢复点由 HA datasync 管理）；
 - 只读列表契约，有上限 + `truncated` 标记，不做游标分页/模式 C；变更门铃走
   `GET /api/info/events`（SSE，帧只当闹钟，内容一律回拉快照；2026-12-19 新增）；
@@ -1972,7 +1972,7 @@ def sync_his_weather_view(store, cfg, source_id, now=None, payload=None):
 
 FEISHU_DEFAULT_API_BASE = "https://open.feishu.cn"
 CULTURE_SECTIONS = (
-    ("今天/周末速览", "today"), ("未来两周演出", "twoweeks"),
+    ("今天/本周速览", "today"), ("未来两周演出", "twoweeks"),
     ("中高票价", "mid"), ("预售", "presale"), ("免费展览", "free"),
 )
 CULTURE_HEADERS = {"#", "活动名称", "时间", "演出时间", "展期", "地点", "票价", "备注",

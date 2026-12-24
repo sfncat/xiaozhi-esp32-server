@@ -38,7 +38,7 @@
 |---|---|
 | `molianlun_rss.py` | API 客户端 + 分页 + 过滤（`should_include`）+ RSS 生成 + 日期工具 |
 | `notifier.py` | HIS 侧适配器：抓取 → 过滤 → 跨源比价 → 定级 → 载荷 → 交 HIS 出口 |
-| `molianlun_rss.md` | 原始 RSS 用法与接口笔记（旧的独立推送路径，**保留不部署**） |
+| `docs/history/molianlun_rss.md` | 原始 RSS 用法与接口笔记（旧的独立推送路径，**保留不部署**） |
 | `molianlun_rss_cron.sh` | 旧 RSS 的 cron 脚本（同上，**保留不部署**） |
 | `tests/` | 离线用例（不联网、不推卡） |
 

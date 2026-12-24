@@ -110,7 +110,7 @@ MQTT broker 全局一套：`192.168.5.100:10066`（VIP，随 fencing 漂移）�
 证据：
 - `mcp_endpoint_handler.py:21` `websocket = await websockets.connect(mcp_endpoint_url)` —— 主动连出
 - `server_mcp/mcp_client.py:190-251` —— 按 `command`（stdio）或 `url` + `transport`（sse / streamable-http）分支
-- `docs/mcp-endpoint-enable.md` 第一步就是"下载 mcp接入点项目源码 `xinnan-tech/mcp-endpoint-server`"
+- `docs/history/upstream/mcp-endpoint-enable.md` 第一步就是"下载 mcp接入点项目源码 `xinnan-tech/mcp-endpoint-server`"
 
 **结论**：`mcp_endpoint` 是给"把小智的工具暴露给第三方 MCP 生态"用的桥，**不是接内部服务的路径**。接内部 HTTP/MQTT 服务应该走 **`server_mcp` + `.mcp_server_settings.json`**，零额外部署。上一轮把 P0 定为"打开 MCP 接入点"是走偏了，**P0 应改为配置 `server_mcp`**。
 

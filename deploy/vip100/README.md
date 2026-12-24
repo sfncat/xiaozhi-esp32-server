@@ -195,11 +195,11 @@ HIS 全链（10090-10093）+ 小智语音（10095-10097）+ DailyStack 订阅器
 
 ## 11. InfoHub（正式生产，HA 纳管；2026-12-18 转正）
 
-> **正式生产**：只用真实只读源（飞书展览/活动速报/游戏全表 + `air_pilot` 10092 + `schedule_pilot` 10091），样例源已下线（旧 DB 备份保留）；**四路通知推送已全量接管**（受控闸门 + 唯一出口）；`mode=ha` 双机随 VIP 启停（230/212）。展示类消费方（HB）是否接入由其 owner 按 `docs/design/IH对接指南-消费方-只读查询-2026-12-19.md` 决定——HB 未接是其自身排期，不是 IH 未上线。
+> **正式生产**：只用真实只读源（样例源已下线，旧 DB 备份保留），**四路通知推送已全量接管**（受控闸门 + 唯一出口），`mode=ha` 双机随 VIP 启停（230/212）；HB 自 2026-12-20 起已正式消费 IH。**现行生产状态（源数 / 资源数 / 消费方 / 版本）以 `info-hub/README.md`、`his-console/README.md` 与根目录 `PROJECT_STATUS.md` 为准**；本节只记各次部署与回退现场。
 >
 > **源 id 改名（2026-12-19）**：`air_pilot` → `air_view`、`schedule_pilot` → `schedule_view`（去掉 pilot 字样）。本文以下历史小节（11.1/11.2）仍保留改名前的旧 id 作为当时记录；生产配置与 DB 已迁移到新 id。
 > 来源修订：`homeinfoserver` 提交 `6e8141ed`、`3b8305c9`、`14e54b85`、`d94ec804`、`672a0ceb`、`64974c85`、`f970f901`；`HomeBrief` 提交 `580917d`。
-> **当前生产状态**：InfoHub 5 源全 ok（`expo_feishu` 158 条、`culture_feishu` 21 条/15 未过期、`games_feishu` 173 条、`air_pilot` 1 条真实读数、`schedule_pilot` 0 条）；his-console 15 资源 / 0 问题；HB 未接 IH（接入由其 owner 决定，见对接指南）；语音生产 WS「查一下卧室空气」返回真实读数、固定 REST 入口展览/活动/游戏/空气均真实；1.7B 省略式问句/负样本误触发限制未解决（见 `info-hub/EVAL-voice-1.7b-2026-12-17.md`，未重新做完整 WS 评测）。
+> **当时的生产状态快照（2026-12-17 切真实源时）**：5 源全 ok（`expo_feishu` 158 条、`culture_feishu` 21 条/15 未过期、`games_feishu` 173 条、`air_view` 1 条真实读数、`schedule_view` 0 条）；1.7B 省略式问句/负样本误触发限制未解决（见 `info-hub/docs/history/EVAL-voice-1.7b-2026-12-17.md`）。**当前态见 `PROJECT_STATUS.md`「当前进展」**，不再在此逐次更新。
 
 | 项 | 值 |
 |---|---|

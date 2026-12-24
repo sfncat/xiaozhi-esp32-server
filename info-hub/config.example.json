@@ -184,6 +184,25 @@
           "ddns_check_fail", "ddns_check_fail_recovered"
         ],
         "href_prefixes": ["/#tab-netmon"]
+      },
+      "devmon": {
+        "token_env": "HIS_INFO_FACT_DEVMON",
+        "types": [
+          "core_offline", "core_offline_recovered",
+          "server_offline", "server_offline_recovered",
+          "terminal_offline", "terminal_offline_recovered",
+          "collect_stale", "collect_stale_recovered",
+          "cpu_high", "cpu_high_recovered",
+          "mem_high", "mem_high_recovered",
+          "disk_high", "disk_high_recovered",
+          "inode_high", "inode_high_recovered",
+          "temp_high", "temp_high_recovered",
+          "link_degraded", "link_degraded_recovered",
+          "device_reboot", "device_reboot_recovered",
+          "failed_units", "failed_units_recovered",
+          "device_recovered", "device_recovered_recovered"
+        ],
+        "href_prefixes": ["/#tab-devmon"]
       }
     },
     "rate_limit_per_min": 60,

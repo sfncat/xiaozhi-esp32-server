@@ -1,5 +1,5 @@
 # 部署架构图
-![请参考-最简化架构图](../docs/images/deploy1.png)
+![请参考-最简化架构图](images/deploy1.png)
 # 方式一：Docker只运行Server
 
 本项目发行的docker镜像同时提供`amd64`和`arm64`两种架构，可以直接拉取使用；如需自定义镜像，可按照[这个教程](docker-build.md)在本机编译。
@@ -40,7 +40,7 @@ xiaozhi-server
 
 ##### 1.1.3.1 下载 docker-compose.yml
 
-用浏览器打开[这个链接](../main/xiaozhi-server/docker-compose.yml)。
+用浏览器打开[这个链接](../../../main/xiaozhi-server/docker-compose.yml)。
 
 在页面的右侧找到名称为`RAW`按钮，在`RAW`按钮的旁边，找到下载的图标，点击下载按钮，下载`docker-compose.yml`文件。 把文件下载到你的
 `xiaozhi-server`中。
@@ -49,7 +49,7 @@ xiaozhi-server
 
 ##### 1.1.3.2 创建 config.yaml
 
-用浏览器打开[这个链接](../main/xiaozhi-server/config.yaml)。
+用浏览器打开[这个链接](../../../main/xiaozhi-server/config.yaml)。
 
 在页面的右侧找到名称为`RAW`按钮，在`RAW`按钮的旁边，找到下载的图标，点击下载按钮，下载`config.yaml`文件。 把文件下载到你的
 `xiaozhi-server`下面的`data`文件夹中，然后把`config.yaml`文件重命名为`.config.yaml`。
@@ -217,7 +217,7 @@ LLM:
     api_key: xxxxxxxxxxxxxxx.xxxxxx
 ```
 
-建议先将最简单的配置运行起来，然后再去[`../main/xiaozhi-server/config.yaml`](../main/xiaozhi-server/config.yaml)阅读配置的使用说明。
+建议先将最简单的配置运行起来，然后再去[`../main/xiaozhi-server/config.yaml`](../../../main/xiaozhi-server/config.yaml)阅读配置的使用说明。
 比如你要换更换模型，修改`selected_module`下的配置就行。
 
 ## 模型文件

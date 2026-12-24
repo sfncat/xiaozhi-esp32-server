@@ -1735,7 +1735,7 @@ class FeishuConnectorTests(unittest.TestCase):
 搜索范围：坂田街道
 时间窗口：2026-12-15 ~ 2027-01-12
 
-今天/周末速览（12/16）— 还能冲！
+今天/本周速览（12/16）— 还能冲！
 
 #
 
@@ -1826,7 +1826,7 @@ class FeishuConnectorTests(unittest.TestCase):
         self.assertEqual(res2["events"], 0)
         # 格式坏掉/无条目：拒收保旧并标 stale
         for bad_content, code in (("完全不是活动文档", "PARSE_ERROR"),
-                                  ("今天/周末速览\n#\n活动名称\n", "NO_DATA")):
+                                  ("今天/本周速览\n#\n活动名称\n", "NO_DATA")):
             bad = info_hub.sync_feishu_docx_culture(
                 self.store, self.cfg, "culture_feishu",
                 now="2026-12-17T09:20:00+08:00", content=bad_content)

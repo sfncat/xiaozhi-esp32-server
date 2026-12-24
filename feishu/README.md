@@ -157,7 +157,7 @@ sudo journalctl -u his-feishu-gateway -f          # 看日志
 - **样例配置不得含真实资源 ID**：`app_token` / `table_id` / 群 ID 一律用占位符（一次真实 ID 曾进过仓库，`5362a849` 已清）。
 - **幂等**：卡片 `id` 固定，重跑只更新不重复占位。改推送逻辑必须保住这条，否则每跑一次就多一张卡。
 - **先试算再推**：任何改动先 `--dry-run` 看筛出的条目与载荷，再真实推送；`--dry-run` 不得有任何网络写操作。
-- **契约在别处**：载荷字段以 HomeBrief NOTICE-API 为准，富列表方案见 `docs/HOMEBRIEF-notice-render-proposal.md`；要先改载荷，先改那份文档，再改代码。
+- **契约在别处**：载荷字段以 HomeBrief NOTICE-API 为准，现行优先级 / 配额 / 去重口径见 [`../docs/design/需求单/08-homebrief-notice-level与优先级淘汰.md`](../docs/design/需求单/08-homebrief-notice-level与优先级淘汰.md) 与 [`10-homebrief-通知配额与档位分配.md`](../docs/design/需求单/10-homebrief-通知配额与档位分配.md)；2026-12-12 富列表渲染提案已归档 [`docs/history/HOMEBRIEF-notice-render-proposal.md`](docs/history/HOMEBRIEF-notice-render-proposal.md)，仅作历史参考。
 - **出口只有一个**：所有通知都走 `feishu_gateway.notifier.publish()`，**不许自己发 HTTP 或 MQTT**。改了推送逻辑就在那里改，别在调用方各写一套。
 - **`accent` 必须是 HB 色板名**（`blue` / `purple` / `green` / `teal`）：传 `#RRGGBB` 会被 HB 静默丢弃、回落主题色（2026-12-14 修正）。
 - **过期活动要在推送侧剔掉**：HB 的活动过期兜底是**整条通知**粒度 —— 一条明细的日期过期，整张卡就不下发，而推送方拿到的是 `ok: true`（静默失配）。2026-12-14 生产实测：6 张「今天/周末」卡因 meta 里写着 12/12、12/13 被静默剔除。`culture_push.filter_expired()` 按**最晚**活动日期过滤（口径与 HB 一致）。

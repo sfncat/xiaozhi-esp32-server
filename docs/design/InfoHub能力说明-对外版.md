@@ -2,7 +2,7 @@
 
 > 用途：给 HIS 体系内其它组件 / 消费方快速了解 InfoHub **能提供什么、怎么接、边界在哪**，可整份转发。
 > 更新日期：2026-12-20（HomeBrief 接入 + 稳定性承诺）｜ 维护方：HIS 业务侧 ｜ 对接指南：`IH对接指南-消费方-只读查询-2026-12-19.md`（读）、`IH对接指南-生产者-推fact事件-2026-12-18.md`（写）
-> 实现真值：`info-hub/README.md`、`docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md`、`docs/design/InfoHub-fact接入-HIS签认单-2026-12-18.md`
+> 实现真值：`info-hub/README.md`、`docs/design/HIS信息中心重构方案-2026-12-20.md`、`docs/design/InfoHub-fact接入-HIS签认单-2026-12-18.md`
 
 ## 0. 一句话结论
 

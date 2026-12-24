@@ -70,9 +70,9 @@ HTTP POST /panel/notice  →  失败重试 1 次  →  同 id 全量 MQTT 兜底
 
 示例：
 ```bash
-curl 'http://127.0.0.1:8787/read?url=https://xxx.feishu.cn/base/YOUR_BASE_APP_TOKEN'
-curl 'http://127.0.0.1:8787/bitable/records?url=...base/YOUR_BASE_APP_TOKEN&table_id=tblXXXXXXXXXXXXXX&page_size=3'
-curl 'http://127.0.0.1:8787/expo/notify?url=...base/YOUR_BASE_APP_TOKEN&open_days=7&max=5'   # 只看不推
+curl 'http://127.0.0.1:10093/read?url=https://xxx.feishu.cn/base/YOUR_BASE_APP_TOKEN'
+curl 'http://127.0.0.1:10093/bitable/records?url=...base/YOUR_BASE_APP_TOKEN&table_id=tblXXXXXXXXXXXXXX&page_size=3'
+curl 'http://127.0.0.1:10093/expo/notify?url=...base/YOUR_BASE_APP_TOKEN&open_days=7&max=5'   # 只看不推
 ```
 
 ## 权限

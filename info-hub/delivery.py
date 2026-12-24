@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """InfoHub 受控投递闸门（单发送者切流的账本 + 发送决策层）。
 
-边界（严格对齐 `docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md` §3.4）：
+边界（严格对齐 `docs/design/history/HIS信息中心统一接入与多消费方案-2026-12-17.md` §3.4）：
 - **不自带 HTTP/MQTT 实现**：真正的发送仍调用 HIS 唯一出口 `notifier.publish()`；
   本模块只做「该不该发 + 去重账本 + 审计」，不复制 outbox/重试逻辑。
 - **幂等键是内容指纹 + 投递日，不是 notice.id**：游戏卡 id 恒为 `games-update`，

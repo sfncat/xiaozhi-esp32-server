@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 
 BASE = "https://open.feishu.cn"
 HEADERS = {"#", "活动名称", "时间", "演出时间", "展期", "地点", "票价", "备注", "亮点", "开票状态"}
-SECTIONS = [("今天/周末速览", "today"), ("未来两周演出", "twoweeks"),
+SECTIONS = [("今天/本周速览", "today"), ("未来两周演出", "twoweeks"),
             ("中高票价", "mid"), ("预售", "presale"), ("免费展览", "free")]
 STOPS = ("场馆位置参考", "购票渠道", "更新记录")
 
@@ -109,6 +109,34 @@ def _event_dates(fields):
     return ds
 
 
+def _event_dates_resolved(fields, today=None):
+    """把 `_event_dates` 的 (月, 日) 按跨年推断解析成 date 列表；非法月日返回 None。
+
+    月日无年份时：若按今年构造的日期早于 `today - 60 天`，视为下一年
+    （对齐 IH 侧 `_parse_culture_dates` 的跨年口径，避免 1 月场次在 12 月被误判过期）。
+    """
+    today = today or date.today()
+    out = []
+    for m, d in _event_dates(fields):
+        try:
+            dt = date(today.year, m, d)
+            if dt < today - timedelta(days=60):
+                dt = date(today.year + 1, m, d)
+        except ValueError:
+            return None
+        out.append(dt)
+    return out
+
+
+def is_today_event(fields, today=None):
+    """活动日期区间是否覆盖今天（今天要举行的场）。无日期/非法 → False。"""
+    today = today or date.today()
+    ds = _event_dates_resolved(fields, today)
+    if not ds:
+        return False
+    return min(ds) <= today <= max(ds)
+
+
 def is_expired(fields, today=None):
     """这场活动是否已经结束（口径与 HomeBrief 的活动过期兜底一致）。
 
@@ -119,17 +147,13 @@ def is_expired(fields, today=None):
     因 meta 里写着 12/12、12/13 被静默剔除）。
 
     口径对齐：取字段里**最晚**的日期，`< 今天` 才算结束；月日非法 → 不算结束
-    （与 HB 的 `except ValueError: return False` 一致）。
+    （与 HB 的 `except ValueError: return False` 一致）；日期做跨年推断。
     """
-    ds = _event_dates(fields)
+    today = today or date.today()
+    ds = _event_dates_resolved(fields, today)
     if not ds:
         return False
-    today = today or date.today()
-    best = max(ds)
-    try:
-        return date(today.year, best[0], best[1]) < today
-    except ValueError:
-        return False
+    return max(ds) < today
 
 
 def filter_expired(secs, today=None):
@@ -188,17 +212,21 @@ def opens_today(fields):
     return "开票" in status and bool(_OPEN_TODAY_RE.search(status))
 
 
-def build_event_notices(secs, cap_other=0, caps=None):
+def build_event_notices(secs, cap_other=0, caps=None, today=None):
     """每场活动单独一张卡（端侧可逐卡划掉）；id 按活动名哈希，跨板块稳定不重复。
 
-    cap_other: 除「今天/周末」外每个板块最多推几张（0=不限）。
-    优先级：今天/周末板块 red；开票状态写明「今天开票」的卡也升 red 并排在同板块最前
-    （避免被板块上限截掉）；预售 yellow；两周内 info。
+    cap_other: 除「今天/本周速览」外每个板块最多推几张（0=不限）。
+    优先级：「今天/本周速览」板块中**今天举行**的场 red（当日 23:59:59 到期），
+    本周其余场降 yellow（避免 9 张同到期 red 把今天场从 red 配额(6)里挤掉）；
+    开票状态写明「今天开票」的卡也升 red 并排在同板块最前；预售 yellow；两周内 info。
     """
+    today = today or date.today()
     notices, seen = [], set()
     for tag, (badge, accent, level, ttl) in SEC_META.items():
         rows = secs.get(tag, [])
-        rows = sorted(rows, key=lambda e: 0 if opens_today(e.get("fields")) else 1)
+        rows = sorted(rows, key=lambda e: (
+            0 if opens_today(e.get("fields")) else
+            (1 if (tag == "today" and is_today_event(e.get("fields"), today)) else 2)))
         lim = (caps or {}).get(tag, cap_other)
         if lim is not None:
             rows = rows[:lim]
@@ -208,6 +236,13 @@ def build_event_notices(secs, cap_other=0, caps=None):
                 continue
             seen.add(name)
             opened_today = opens_today(e.get("fields"))
+            # 今天/本周速览板块分档：今天场 red，本周其余降 yellow
+            row_badge, row_level, row_ttl = badge, level, ttl
+            if tag == "today":
+                if is_today_event(e.get("fields"), today):
+                    row_badge, row_level, row_ttl = "🎭 今天 · ", "red", None
+                else:
+                    row_badge, row_level, row_ttl = "🎭 本周 · ", "yellow", 86400
             items, parts = [], [name]
             for k, v in (e.get("fields") or {}).items():
                 label = FIELD_LABEL.get(k, "· " + k)
@@ -218,21 +253,21 @@ def build_event_notices(secs, cap_other=0, caps=None):
             notice = {
                 "id": _event_id(name),
                 "title": (("🎟 今日开票 · " + name) if opened_today
-                          else (badge + name))[:64],
+                          else (row_badge + name))[:64],
                 "source": "活动速报",
                 "subtitle": (e.get("fields", {}).get("时间")
                              or e.get("fields", {}).get("演出时间")
                              or e.get("fields", {}).get("展期") or "")[:40],
                 "layout": "list", "accent": accent,
-                "level": "red" if opened_today else level,
+                "level": "red" if opened_today else row_level,
                 "items": items,
                 "body": "｜".join(parts)[:280],
                 "url": "",
             }
-            if ttl is None:               # 今天/周末：当日 23:59:59 作废
+            if row_ttl is None:           # 今天场：当日 23:59:59 作废
                 notice["expires_at"] = _end_of_today()
             else:
-                notice["ttl_s"] = ttl
+                notice["ttl_s"] = row_ttl
             notices.append(notice)
     return notices
 

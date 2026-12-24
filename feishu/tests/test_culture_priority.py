@@ -46,7 +46,27 @@ def test_today_opening_survives_section_cap():
 
 
 def test_today_section_stays_red():
+    from datetime import date
     secs = {"today": [_ev("今天的活动", "", "12/23 20:00")]}
-    notices = cp.build_event_notices(secs, caps={"today": None})
+    notices = cp.build_event_notices(secs, caps={"today": None}, today=date(2026, 12, 23))
     assert notices[0]["level"] == "red"
-    assert notices[0]["title"].startswith("🎭 今天/周末 · ")
+    assert notices[0]["title"].startswith("🎭 今天 · ")
+
+
+def test_today_section_week_rest_is_yellow():
+    """「今天/本周速览」板块：今天场 red、本周其余降 yellow，避免 9 张同到期 red 互挤。"""
+    from datetime import date
+    secs = {"today": [
+        _ev("今晚的场", "", "12/24 19:30"),
+        _ev("跨天含今天", "", "12/24–12/27 19:30"),
+        _ev("明天的场", "", "12/25 20:00"),
+        _ev("后天的场", "", "12/26 19:30"),
+    ]}
+    notices = cp.build_event_notices(secs, caps={"today": None}, today=date(2026, 12, 24))
+    by_name = {n["title"]: n for n in notices}
+    assert by_name["🎭 今天 · 今晚的场"]["level"] == "red"
+    assert by_name["🎭 今天 · 跨天含今天"]["level"] == "red"
+    assert by_name["🎭 本周 · 明天的场"]["level"] == "yellow"
+    assert by_name["🎭 本周 · 后天的场"]["level"] == "yellow"
+    assert "expires_at" in by_name["🎭 今天 · 今晚的场"]
+    assert "ttl_s" in by_name["🎭 本周 · 明天的场"]

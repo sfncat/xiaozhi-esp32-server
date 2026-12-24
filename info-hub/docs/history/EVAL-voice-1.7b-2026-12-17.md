@@ -1,5 +1,7 @@
 # `query_info` 1.7B 语音工具选择评测（2026-12-17，旁路试点）
 
+> ⚠️ **历史参考（已归档）**：2026-12-17 的阶段性评测报告（结论 78.6% 未达 85% 准入门槛，生产使用显式「查一下…」）；只作评测证据留档，现状见 [`../../README.md`](../../README.md) 与 [`../../../PROJECT_STATUS.md`](../../../PROJECT_STATUS.md)「等你决策」。
+>
 > 目的：在把 `query_info` 用于现网语音之前，先验证 1.7B（Qwen3-1.7B，`222:20001`）能否在
 > `get_weather` / `query_info` / `handle_exit_intent` 三工具下正确路由；同时评估是否需要在
 > `airmonitor-base-prompt.txt` 增加 `query_info` 引导规则。

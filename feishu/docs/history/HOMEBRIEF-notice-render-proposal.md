@@ -1,5 +1,7 @@
 # HomeBrief 通知卡片渲染改进建议（F17 公告推送）
 
+> ⚠️ **历史参考（已归档）**：2026-12-12 的富列表渲染提案。`layout=list`/`items` 契约仍在用，但 `accent` 色值、优先级 `level`、过期过滤与统一出口口径已变；现行真值见 [`../../README.md`](../../README.md) 与 [`../../../docs/design/需求单/08-homebrief-notice-level与优先级淘汰.md`](../../../docs/design/需求单/08-homebrief-notice-level与优先级淘汰.md)、[`10-homebrief-通知配额与档位分配.md`](../../../docs/design/需求单/10-homebrief-通知配额与档位分配.md)，**不再作为现行契约依据**。
+>
 > 面向：HomeBrief 屏端（`https://hb.669915.xyz` panel / kiosk）维护方
 > 提出方：展览雷达 / 游戏雷达（外部推送方，gateway）
 > 目的：让「一条公告里含多条明细」（如 4 个新展览、2 个工具发布）能**好看、能看全**，而不是被塞成一段纯文本再按 2 行截断。

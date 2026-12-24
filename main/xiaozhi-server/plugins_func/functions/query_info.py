@@ -1,6 +1,6 @@
 """固定语音只读入口：通过 HIS InfoHub 的只读模板问答接口查已收录信息。
 
-定位（docs/design/HIS信息中心统一接入与多消费方案-2026-12-17.md 评审修订版 v2 §5）：
+定位（docs/design/history/HIS信息中心统一接入与多消费方案-2026-12-17.md 评审修订版 v2 §5）：
 - 只读、无副作用；不直连业务源（DS/AM/飞书/摩天轮等），只调 HIS InfoHub 的
   `/api/info/voice/answer` 固定模板入口，输出 ≤500 字口语；
 - 不在插件里硬编码业务字段/kind 逻辑：kind 别名、字段模板与数据权限全在 HIS
