@@ -138,7 +138,8 @@ class Handler(BaseHTTPRequestHandler):
                         out["push"] = notifier.deliver_or_publish(
                             notice, self.notice_cfg, self.delivery_gate)
                     else:
-                        out["push"] = {"skipped": "本次无新增且无工具发布"}
+                        out["push"] = {"skipped": "旧批次已推，本次无新增且无工具发布"
+                                       if parsed.get("already_pushed") else "本次无新增且无工具发布"}
                 return self._send(200, out)
 
             if path == "/expo/notify":

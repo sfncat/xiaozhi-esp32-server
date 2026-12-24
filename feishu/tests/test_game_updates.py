@@ -5,7 +5,8 @@
 1. parse_game_updates 按 TitleID 快照 diff 出新增游戏中文名；
 2. 首次无快照只建基线、不误报全量新增；
 3. build_games_notice 逐款列名、items 不超 HB 上限 8；
-4. 无 added_games 时回退到平台统计（兼容旧调用）。
+4. 无 added_games 时回退到平台统计（兼容旧调用）；
+5. 已有快照且全表追平时，旧批次跨天重跑判为 already_pushed，不再推无名单统计版。
 
 跑法：cd feishu && ../main/xiaozhi-server/.venv/bin/python -m pytest tests -q
 """
@@ -131,3 +132,54 @@ def test_notice_falls_back_to_platform_stats_without_names():
     n = notifier.build_games_notice(parsed)
     assert n["items"][0]["primary"] == "NS · 共 172 款"
     assert "新游戏 · 6 款" in n["title"]
+
+
+def test_repeat_push_of_same_batch_is_skipped(tmp_path):
+    """快照已含全部游戏（昨天推过），文档「每日更新记录」仍留着旧的新增个数：
+    今天重跑不得回退成无名单的平台统计文案。"""
+    snap = str(tmp_path / "games-catalog.json")
+    old = {"updated_at": "2026-12-15", "games": [
+        {"cn": "游戏甲", "en": "Alpha", "date": "2026-12-01", "tid": TID_A},
+        {"cn": "游戏乙", "en": "Beta", "date": "2026-12-02", "tid": TID_B},
+        {"cn": "终极自定义夜", "en": "Ultimate Custom Night", "date": "2026-12-14",
+         "type": "恐怖冒险", "status": "可玩", "tid": TID_NEW},
+    ]}
+    with open(snap, "w", encoding="utf-8") as f:
+        json.dump(old, f)
+
+    # 文档未更新，但「每日更新记录」还写着 NS +1 共 3 个
+    content = _doc([
+        _row("游戏甲", "Alpha", "2026-12-01", tid=TID_A),
+        _row("游戏乙", "Beta", "2026-12-02", tid=TID_B),
+        _row("终极自定义夜", "Ultimate Custom Night", "2026-12-14",
+             typ="恐怖冒险", tid=TID_NEW),
+    ], new_count=1)
+    parsed = parsers.parse_game_updates(FakeClient(content), "doc", snapshot_path=snap)
+    assert parsed["already_pushed"] is True
+    assert parsed["added_games"] == []
+    assert parsed["new_total"] == 0
+    assert parsed["new"] == []
+    assert parsed["this_update"] == "2026-12-15"
+    assert notifier.build_games_notice(parsed) is None
+
+
+def test_new_batch_still_lists_names(tmp_path):
+    """有真正的 TitleID 增量时，仍逐款列名，不误判为已推。"""
+    snap = str(tmp_path / "games-catalog.json")
+    old = {"updated_at": "2026-12-13", "games": [
+        {"cn": "游戏甲", "en": "Alpha", "date": "2026-12-01", "tid": TID_A},
+        {"cn": "游戏乙", "en": "Beta", "date": "2026-12-02", "tid": TID_B},
+    ]}
+    with open(snap, "w", encoding="utf-8") as f:
+        json.dump(old, f)
+    content = _doc([
+        _row("游戏甲", "Alpha", "2026-12-01", tid=TID_A),
+        _row("游戏乙", "Beta", "2026-12-02", tid=TID_B),
+        _row("终极自定义夜", "Ultimate Custom Night", "2026-12-14",
+             typ="恐怖冒险", tid=TID_NEW),
+    ], new_count=1)
+    parsed = parsers.parse_game_updates(FakeClient(content), "doc", snapshot_path=snap)
+    assert parsed["already_pushed"] is False
+    assert len(parsed["added_games"]) == 1
+    n = notifier.build_games_notice(parsed)
+    assert "终极自定义夜" in n["body"]

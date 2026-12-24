@@ -135,6 +135,10 @@ def parse_game_updates(client, doc_token, snapshot_path=None, save_snapshot=True
 
     snapshot_path=None 时不做 diff（兼容旧调用）；首次无快照时把当前全表
     当基线写回，added_games 留空，避免首次误报全量新增。
+
+    有快照且全表已追平（added_games 为空）时，置 already_pushed=True 并清零
+    new/new_total：「每日更新记录」里的个数只是上次批次残留，不该再回退成
+    无名单的平台统计文案重复推送。
     """
     r = client.get("/open-apis/docx/v1/documents/%s/raw_content" % doc_token)
     content = (r.get("data") or {}).get("content", "")
@@ -167,6 +171,7 @@ def parse_game_updates(client, doc_token, snapshot_path=None, save_snapshot=True
 
     # 具体新增游戏：全表按 TitleID 与快照 diff（「每日更新记录」段只给个数）
     added = []
+    already_pushed = False
     catalog = _read_game_snapshot(snapshot_path) if snapshot_path else None
     if snapshot_path:
         catalog_now = _parse_game_catalog(content)
@@ -178,12 +183,19 @@ def parse_game_updates(client, doc_token, snapshot_path=None, save_snapshot=True
             old_keys = set(_game_key(g) for g in (catalog.get("games") or []))
             added = [g for g in catalog_now if _game_key(g) not in old_keys]
             added.sort(key=lambda g: (g["date"], g["cn"]))
+            if not added:
+                # 全表已与快照追平：「每日更新记录」里的新增个数是上次批次的历史残留
+                # （定时推送每天照跑，文档没更新时就会跨天重推同一批）。清零统计，
+                # 避免 build_games_notice 回退成「NS · 共 N 款」的无名单旧闻。
+                already_pushed = True
+                new_total = 0
+                new = []
             if save_snapshot:
                 _write_game_snapshot(snapshot_path, catalog_now, this or rec_date or "")
 
     return {"record_date": rec_date, "last_update": last, "this_update": this,
             "new": new, "new_total": new_total, "tools": tools,
-            "added_games": added}
+            "added_games": added, "already_pushed": already_pushed}
 
 
 # ---------- 展览活动表：逐展览「新收录/新开幕」 ----------
