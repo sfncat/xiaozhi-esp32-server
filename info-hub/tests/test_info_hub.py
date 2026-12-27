@@ -692,6 +692,12 @@ class ServerTests(_ServerBase):
         self.assertEqual(st, 400)
         self.assertIn("BAD_KIND", body)
 
+    def test_favicon_svg(self):
+        st, body = self._get("/favicon.svg")
+        self.assertEqual(st, 200)
+        self.assertIn("<svg", body)
+        self.assertIn("信", body)
+
 
 class PresetsEnumerationTests(_ServerBase):
     """预设枚举 `GET /api/info/presets`（1.3.0）：免手填预设名的自描述口。

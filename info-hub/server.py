@@ -311,6 +311,8 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None)
                     })
                 if path == "/":
                     return self._page()
+                if path == "/favicon.svg":
+                    return self._favicon()
                 if path.startswith("/api/info/"):
                     consumer = self._consumer()
                     if path == "/api/info/query":
@@ -861,6 +863,14 @@ def make_handler(cfg, store, delivery_ctx=None, fact_ctx=None, token_store=None)
             except OSError:
                 raise ApiError(500, "INTERNAL", "index.html 不存在")
             return self._send(200, data, "text/html; charset=utf-8")
+
+        def _favicon(self):
+            icon = HERE / "static" / "favicon.svg"
+            try:
+                data = icon.read_bytes()
+            except OSError:
+                raise ApiError(404, "NOT_FOUND", "favicon.svg 不存在")
+            return self._send(200, data, "image/svg+xml")
 
         def _kinds(self, consumer):
             out = []
