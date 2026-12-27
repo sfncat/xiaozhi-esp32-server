@@ -1,0 +1,11 @@
+# 日常栈设计规范豁免（guard v1.6）
+# 仅排除第三方框架模板 / 构建产物 / 静态协议页；
+# 自研 UI（his-console / info-hub / main/digital-human）不在此列，仍受守卫约束。
+main/manager-mobile/
+main/manager-web/public/generator/
+main/manager-web/public/index.html
+main/manager-web/public/offline.html
+main/manager-web/public/privacy-policy.html
+main/manager-web/public/privacy-policy-en.html
+main/manager-web/public/user-agreement.html
+main/manager-web/public/user-agreement-en.html

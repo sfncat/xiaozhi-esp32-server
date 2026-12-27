@@ -121,3 +121,30 @@ uv run python app.py  # 起服务；data/.config.yaml 现在只有一个空 {}�
 
 新规则先判影响范围：影响几乎每个任务放这里，只影响某目录放最近的子目录 `AGENTS.md`（或该子项目 README 的「开发纪律」节）。
 能由测试或检查拦住的规则，从这里删掉，只留一句指路。
+
+<!-- design-system:begin -->
+## 视觉规范（日常栈设计规范 v1.5 · 强制）
+
+本项目 UI 遵循「暖纸面 + 编辑排版」规范，完整版见 `../design-system/DESIGN.md`（DESIGN.md / USAGE.md）。
+
+**动手前先引三个文件**（按此顺序），并在 `<head>` 声明 favicon：
+```html
+<link rel="stylesheet" href="../design-system/tokens.css">
+<link rel="stylesheet" href="../design-system/fonts.css">
+<link rel="stylesheet" href="../design-system/base.css">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+```
+拷贝 `favicon.svg` 换成本站名首字（多站禁止复用同一个字，禁止 emoji）。
+
+**铁律（不写死数值，一律 var(--*)）**
+1. 底色 `var(--paper)`、卡片 `var(--card)`、正文 `var(--ink)`、次级 `var(--muted)`、边框 `var(--line)`。
+2. 主色 `var(--plum)`，一屏只留一个 `.btn.primary`；`--terra` 是 focus/进行中，不作主按钮、不作正文。
+3. 圆角只有 22 / 12 / 11 / 99px（走 `var(--radius*)`）；阴影只有一层 `var(--shadow)`。
+4. 字号 15/13/11/10 阶梯（走 `var(--fs-*)`）；标题 `var(--font-display)`（宋体，≥24px），正文 `var(--font-body)`。
+5. 骨架四件套：纸底 + 22px `.panel` + `.eyebrow` + 宋体 `h1`；控件用 `.btn` / `.field` / `.input` / `.alert`；图标统一 SVG `.icon`（20px / 1.8 描边）。
+6. 每站配 `favicon.svg`；主题切换走 `data-theme` + `localStorage` + `meta[name=theme-color]` 三件套，主题清单与色值映射一一对应。
+
+**禁止**：纯黑/纯白大面积底、科技蓝紫渐变、玻璃拟态（backdrop-filter）、霓虹、三层以上阴影、复制粘贴 token 色值、用 emoji 当图标。
+
+**自检**：改完必须跑 `python3 tools/design_guard.py .`（ERROR 为 0 才算完成；`--strict` 会让 WARN 也阻断）。
+<!-- design-system:end -->
