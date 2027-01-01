@@ -2,12 +2,98 @@
 
 > 本页只固化**已有事实**与**已拍板结论**。标 ⚠ 的是未定项，不要当成设计输入。
 > 详细依据：`docs/design/本地AI统一入口-开源调研.md`（选型与实读）、`docs/design/小智二次开发规范.md`（怎么改）。
+> **§0 是 2026-12-31 的现网全链架构图（现行）**；§1–§5 是 2026-12-12 小智入口时期的整理，仅作背景，现状以 §0 与各子项目 README 为准。
+
+## 0. 现网全链架构图（2026-12-31 · Mermaid）
+
+> 口径：IH `1.6.3`，阶段 1（HISC 七页 + 10099 管理接口 + 页面签发令牌）已部署；阶段 2–5（送数据入口、视图主动送、发送出口搬进 IH、飞书三路改适配器）未做。
+> 对外入口只有 `https://ih.669915.xyz`（nginx → `127.0.0.1:10098`）；`10099` 仅本机回环；双机 HA（VIP `192.168.5.100` → 230 主 / 212 备），unit 随 VIP 漂移。
+
+```mermaid
+flowchart LR
+    %% ===== 业务事实源 =====
+    subgraph BIZ["业务事实源（只产出领域事实，不改上游代码）"]
+        DS["DailyStack 日程 / 待办<br/>:10052"]
+        AM["AirMonitor 空气 / 预报<br/>:10057"]
+        FS["飞书文档 / 多维表<br/>展览 · 活动速报 · 游戏"]
+        MTL["摩天轮演出<br/>motianlun.cn"]
+        NW["network · netwatch<br/>route50"]
+    end
+
+    %% ===== HIS 侧适配层 =====
+    subgraph ADAPT["HIS 侧适配层（只读接入 · 不改业务）"]
+        BR["dailystack-bridge<br/>SSE 主通道 + pull 兜底"]
+        SV["schedule-view :10091<br/>折叠当前状态 · 口径在服务端"]
+        AV["airmonitor-view :10092<br/>AM 归一 /api/view · /api/weather"]
+        MTA["motianlun 适配器<br/>抓取 · 比价 · 拼卡 · 落快照"]
+        PUSH["feishu 定时推送<br/>展览 / 速报 / 游戏"]
+    end
+
+    DS -->|"SSE ?kind=todo + pull"| BR
+    BR -->|"events.jsonl"| SV
+    AM --> AV
+    MTL --> MTA
+    FS --> PUSH
+
+    %% ===== IH 信息中心 =====
+    subgraph IH["IH · InfoHub 1.6.3（127.0.0.1:10098 · HA 230/212 · https://ih.669915.xyz）"]
+        direction TB
+        ING["写入<br/>① connector 拉取：飞书×3 · air_view 15s · weather_view · schedule_view + wake · shows_motianlun<br/>② fact 推入 POST /api/info/fact（netwatch）<br/>③ 写闸门 POST /api/write/&lt;route&gt;（write scope 令牌 + allow_write）"]
+        PROC["归一 · 字段映射 · 新鲜度 · 变更序号 seq"]
+        DB[("SQLite<br/>items · events · source 水位<br/>delivery_intents · facts · tokens（哈希）")]
+        OUT["出口<br/>只读查询 /api/info/query · /preset/{name} · /voice/answer<br/>变更门铃 SSE /api/info/events（帧只当闹钟）<br/>投递闸门 POST /api/info/deliver（指纹 + 投递日去重）"]
+        ADM["管理接口 127.0.0.1:10099<br/>summary / config / items / timeline / consumers / deliveries / facts / tokens"]
+        ING --> PROC --> DB --> OUT
+        DB --- ADM
+    end
+
+    FS -->|"拉：feishu_bitable / docx"| ING
+    AV -->|"拉：air_view / weather_view"| ING
+    SV -->|"拉：schedule_view + wake SSE"| ING
+    MTA -->|"拉：shows_motianlun 快照"| ING
+    NW -->|"推：fact 事件"| ING
+
+    %% ===== 消费方 =====
+    HB["HomeBrief 展示平台 :10060<br/>Pi · 网页 · Android"]
+    VOICE["语音入口 · 小智 :10095<br/>query_info 插件"]
+    HISC["HISC 业务管理台 :10090<br/>https://his.669915.xyz · 七页"]
+
+    OUT -->|"只读查询 + 变更门铃"| HB
+    OUT -->|"voice/answer"| VOICE
+    ADM <-->|"服务端转调 /api/admin/*"| HISC
+    HISC -.->|"运维：视图重启 · 配置发布 · 手动拉取"| ADAPT
+    HB -->|"POST /api/write/todo/done（已办写回）"| ING
+    ING -->|"todo_done 执行器 · baseRev 写回"| DS
+
+    %% ===== 通知出口 =====
+    subgraph OUTLET["唯一通知出口（现状：闸门在 IH，发送实现仍在网关 notifier）"]
+        NP["notifier.deliver_or_publish()<br/>feishu_gateway/notifier.py"]
+        PUB["notifier.publish()<br/>HTTP 主路 → 重试 → MQTT 兜底 → outbox + 审计"]
+    end
+    PUSH -->|"cron 生成通知卡"| NP
+    MTA -->|"cron 生成通知卡"| NP
+    NP -->|"闸门开启：POST /api/info/deliver（投递令牌）"| OUT
+    OUT -->|"去重后调用 publish"| PUB
+    PUB -->|"POST /panel/notice"| HB
+    PUB -.->|"MQTT 兜底 :10066"| HB
+    PUB -->|"双失败"| OBOX[("outbox + 审计")]
+```
+
+**读图要点**
+
+- **信息只走一条主链**：业务事实 → HIS 适配/视图（只读）→ IH（汇总/归一/查询/闸门）→ 展示层（HB）/ 语音 / 管理台；业务不直推展示层。
+- **IH 四件事**：收（拉 + fact 推 + 写闸门）→ 存（SQLite：条目 / 变更序号 / 源水位 / 投递账本 / fact / 令牌哈希）→ 处理（归一、新鲜度）→ 出（只读查询、变更门铃、投递闸门）；管理接口只绑 `127.0.0.1:10099`，由 HISC 服务端转调。
+- **变更门铃与上游订阅**：SSE 帧只当闹钟，内容一律回拉快照（`schedule_view` 订 schedule-view、HB 订 IH）；帧不带业务内容。
+- **通知出口现状**：四路推送（展览 / 速报 / 游戏 / 摩天轮）先经 IH 投递闸门做「该不该发 + 内容指纹按日去重 + 审计」，实际发送仍调网关 `notifier.publish()`（HTTP 主路 → 重试 → MQTT 兜底 → outbox + 审计）；阶段 4 才把发送实现搬进 IH。
+- **写控制收在 IH**：写回只走 `POST /api/write/<route>`（`scope=write` 令牌 ∧ 消费方 `allow_write`），当前路由 `todo/done`（HB 待办已办写回 DailyStack，带 `baseRev` 防盲覆盖）；env 令牌永远只读。
+- **凭据**：管理 / 推送 / 飞书密钥在 `/etc/*.env`（600）；页面签发令牌只存哈希在 IH 库（明文仅签发响应出现一次）。
+- **相邻系统**：HA 管双机 VIP 与 unit 启停、222 模型层（20001–20005）供语音 LLM / OCR / 向量 / 人脸，均不在信息主链上。
 
 ## 1. 定位
 
 HomeInfoServer = 家庭信息中枢。四个环节对应四种动作，**入口只有一个**（小智），不为每个环节另造网关。
 
-> **名词口径（2026-12-18 钉死）**：**HIS** 指整个 HomeInfoServer 系统；其信息中心组件是 **IH（InfoHub）**；**HIS 控制台**（his-console）是 **HIS 业务管理台**（当前实现为只读看板，升级方案评审中）。定位唯一真值见 `docs/design/HIS定位与名词口径-2026-12-18.md`。
+> **名词口径（2026-12-18 钉死）**：**HIS** 指整个 HomeInfoServer 系统；其信息中心组件是 **IH（InfoHub）**；**HIS 控制台**（his-console）是 **HIS 业务管理台**（已上线，写动作按放行登记开放）。定位唯一真值见 `docs/design/HIS定位与名词口径-2026-12-18.md`。
 
 | 环节 | 做什么 | 承载者 | 现状 |
 |---|---|---|---|
